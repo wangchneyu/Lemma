@@ -10,7 +10,7 @@ import { openApp } from "../src/app.ts";
 import { readCredential } from "../src/credentials.ts";
 import { applyOnboardingPlan } from "../src/onboarding.ts";
 import { editSettings } from "../src/settings.ts";
-import { createOrchestratorModel } from "../src/models.ts";
+import { createOrchestratorModel, resolveOrchestratorKey } from "../src/models.ts";
 import { startAdmin } from "../src/admin.ts";
 import { buildChangeDeliveryDraft, formatChangeRevisionPrompt } from "../src/change-ops.ts";
 import { cleanEnv, detectCliRuntimeState } from "../src/cli-runner.ts";
@@ -786,7 +786,38 @@ try {
 		writeFileSync(cfgPath, JSON.stringify({ workdir, storage: join(workdir, "onboard.sqlite"), orchestrator: { type: "anthropic-compatible", modelId: "claude-sonnet-5-5", apiKeyFromClaudeSettings: false } }));
 
 		try {
+			check(
+				resolveOrchestratorKey({
+					type: "openai-compatible",
+					modelId: "deepseek-chat",
+					baseUrl: "https://api.deepseek.com",
+					apiKeyEnv: [],
+					apiKeyFromClaudeSettings: true,
+				}) === undefined,
+				"openai-compatible 总控不回退读取 ~/.claude/settings.json 的 Claude 令牌",
+			);
+
 			const draft = editSettings(cfgPath);
+			const initWithClaudeFallback = {
+				...initCfg,
+				orchestrator: {
+					...initCfg.orchestrator,
+					apiKeyFromClaudeSettings: true,
+					credential: "stale-anthropic-cred",
+				},
+			};
+			const emptySecretNext = applyOnboardingPlan(editSettings(cfgPath), initWithClaudeFallback, {
+				mode: "byok",
+				preset: "deepseek",
+				secret: "",
+			}).next;
+			check(
+				emptySecretNext.orchestrator.apiKeyFromClaudeSettings === false &&
+					emptySecretNext.orchestrator.credential === undefined &&
+					(emptySecretNext.orchestrator.apiKeyEnv ?? []).includes("DEEPSEEK_API_KEY"),
+				"applyOnboardingPlan 从 Anthropic 切到 DeepSeek 且留空密钥时清除旧凭据、关闭 Claude 回退并填入 DEEPSEEK_API_KEY",
+			);
+
 			const { next, summary } = applyOnboardingPlan(draft, initCfg, {
 				mode: "byok",
 				preset: "deepseek",
@@ -802,6 +833,8 @@ try {
 				!rawSaved.includes("sk-onboard-key-1") &&
 					!rawSaved.includes("sk-onboard-key-2") &&
 					summary.includes("DeepSeek") &&
+					next.orchestrator.apiKeyFromClaudeSettings === false &&
+					(next.orchestrator.apiKeyEnv?.length ?? 0) === 0 &&
 					next.proxy?.enabled === true &&
 					next.proxy?.anthropicBridge?.enabled === true &&
 					next.proxy?.groups?.openai?.strategy === "order" &&

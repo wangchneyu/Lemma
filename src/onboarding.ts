@@ -13,6 +13,7 @@ export interface OnboardingPreset {
 	baseUrl: string;
 	defaultModel: string;
 	compactModel?: string;
+	apiKeyEnv?: string[];
 	price?: Price;
 }
 
@@ -25,6 +26,7 @@ export const ONBOARDING_PRESETS: OnboardingPreset[] = [
 		baseUrl: "https://api.deepseek.com",
 		defaultModel: "deepseek-chat",
 		compactModel: "deepseek-chat",
+		apiKeyEnv: ["DEEPSEEK_API_KEY", "PI_ORCHESTRATOR_API_KEY"],
 		price: { input: 0.27, output: 1.1, cacheRead: 0.07 },
 	},
 	{
@@ -35,6 +37,7 @@ export const ONBOARDING_PRESETS: OnboardingPreset[] = [
 		baseUrl: "https://api.anthropic.com",
 		defaultModel: "claude-sonnet-5-5",
 		compactModel: "claude-haiku-5-5",
+		apiKeyEnv: ["ANTHROPIC_API_KEY", "PI_ORCHESTRATOR_API_KEY"],
 		price: { input: 3, output: 15, cacheRead: 0.3 },
 	},
 	{
@@ -45,6 +48,7 @@ export const ONBOARDING_PRESETS: OnboardingPreset[] = [
 		baseUrl: "https://api.openai.com/v1",
 		defaultModel: "gpt-4.1",
 		compactModel: "gpt-4.1-mini",
+		apiKeyEnv: ["OPENAI_API_KEY", "PI_ORCHESTRATOR_API_KEY"],
 		price: { input: 2, output: 8, cacheRead: 0.5 },
 	},
 	{
@@ -55,6 +59,7 @@ export const ONBOARDING_PRESETS: OnboardingPreset[] = [
 		baseUrl: "https://open.bigmodel.cn/api/paas/v4",
 		defaultModel: "glm-5.3",
 		compactModel: "glm-5.3-flash",
+		apiKeyEnv: ["ZHIPU_API_KEY", "GLM_API_KEY", "PI_ORCHESTRATOR_API_KEY"],
 	},
 	{
 		id: "kimi",
@@ -64,6 +69,7 @@ export const ONBOARDING_PRESETS: OnboardingPreset[] = [
 		baseUrl: "https://api.moonshot.cn/v1",
 		defaultModel: "kimi-k2.5",
 		compactModel: "moonshot-v1-8k",
+		apiKeyEnv: ["MOONSHOT_API_KEY", "KIMI_API_KEY", "PI_ORCHESTRATOR_API_KEY"],
 	},
 	{
 		id: "custom",
@@ -72,6 +78,7 @@ export const ONBOARDING_PRESETS: OnboardingPreset[] = [
 		protocol: "openai",
 		baseUrl: "",
 		defaultModel: "",
+		apiKeyEnv: ["PI_ORCHESTRATOR_API_KEY"],
 	},
 ];
 
@@ -140,15 +147,24 @@ export function applyOnboardingPlan(
 			const relayUrl = input.relayUrl?.trim().replace(/\/+$/, "");
 			if (!relayUrl) throw new Error("托管中转模式需要填写云端 Relay 地址（relayUrl）。");
 			const type = input.type ?? current.orchestrator.type ?? "anthropic-compatible";
-			const modelId = input.modelId?.trim() || (type === "anthropic-compatible" ? "claude-sonnet-5-5" : "gpt-4.1");
-			const cred = credIds[0] ?? current.proxy?.relay.credential;
-			raw.orchestrator = {
+			const effectiveType = type === "builtin" ? "anthropic-compatible" : type;
+			const targetBase = `${relayUrl}/${effectiveType === "openai-compatible" ? "openai" : "anthropic"}`;
+			const sameEndpoint =
+				current.orchestrator.type === effectiveType &&
+				(current.orchestrator.baseUrl ?? "").replace(/\/+$/, "") === targetBase;
+			const modelId = input.modelId?.trim() || (effectiveType === "anthropic-compatible" ? "claude-sonnet-5-5" : "gpt-4.1");
+			const cred = credIds[0] ?? current.proxy?.relay.credential ?? (sameEndpoint ? current.orchestrator.credential : undefined);
+			const nextOrch: AppConfig["orchestrator"] = {
 				...rawOrch,
-				type: type === "builtin" ? "anthropic-compatible" : type,
-				baseUrl: `${relayUrl}/${type === "openai-compatible" ? "openai" : "anthropic"}`,
+				type: effectiveType,
+				baseUrl: targetBase,
 				modelId,
-				...(cred ? { credential: cred } : {}),
+				apiKeyFromClaudeSettings: false,
+				apiKeyEnv: cred ? [] : ["LEMMA_RELAY_TOKEN", "PI_ORCHESTRATOR_API_KEY"],
 			};
+			if (cred) nextOrch.credential = cred;
+			else delete nextOrch.credential;
+			raw.orchestrator = nextOrch;
 			raw.proxy = {
 				...(current.proxy!),
 				...rawProxy,
@@ -171,16 +187,23 @@ export function applyOnboardingPlan(
 			const modelId = input.modelId?.trim() || preset.defaultModel;
 			if (!modelId) throw new Error("请填写默认模型 ID。");
 			const protocol = type === "anthropic-compatible" ? "anthropic" : "openai";
-			const primaryCred = credIds[0] ?? current.orchestrator.credential;
+			const sameEndpoint =
+				current.orchestrator.type === type &&
+				(current.orchestrator.baseUrl ?? "").replace(/\/+$/, "") === baseUrl;
+			const primaryCred = credIds[0] ?? (sameEndpoint ? current.orchestrator.credential : undefined);
 
-			raw.orchestrator = {
+			const nextOrch: AppConfig["orchestrator"] = {
 				...rawOrch,
 				type,
 				baseUrl,
 				modelId,
-				...(primaryCred ? { credential: primaryCred } : {}),
+				apiKeyFromClaudeSettings: type === "anthropic-compatible" && credIds.length === 0 ? Boolean(rawOrch.apiKeyFromClaudeSettings) : false,
+				apiKeyEnv: credIds.length > 0 ? [] : (preset.apiKeyEnv ?? ["PI_ORCHESTRATOR_API_KEY"]),
 				...(preset.price ? { price: preset.price } : {}),
 			};
+			if (primaryCred) nextOrch.credential = primaryCred;
+			else delete nextOrch.credential;
+			raw.orchestrator = nextOrch;
 
 			const prevUpstreams = rawProxy.upstreams ?? current.proxy!.upstreams;
 			const nextUpstreams = {

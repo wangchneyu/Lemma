@@ -112,7 +112,14 @@ export function applyOrchestratorDraft(draft: SettingsDraft, current: AppConfig,
 	const secret = input.secret?.trim();
 	const local = secret ? saveCredential(secret) : current.orchestrator.credential;
 	return draft.apply((raw) => {
-		raw.orchestrator = { ...current.orchestrator, ...api, modelId, credential: local, ...(local ? { apiKeyFromClaudeSettings: false, apiKeyEnv: [] } : {}) };
+		raw.orchestrator = {
+			...current.orchestrator,
+			...api,
+			modelId,
+			credential: local,
+			...(api.type !== "anthropic-compatible" ? { apiKeyFromClaudeSettings: false } : {}),
+			...(local ? { apiKeyFromClaudeSettings: false, apiKeyEnv: [] } : {}),
+		};
 	});
 }
 

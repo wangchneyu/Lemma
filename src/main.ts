@@ -689,7 +689,7 @@ async function command(line: string): Promise<boolean> {
 		await assertConfigIdle();
 		log(await harness.commit((tx) => resolveOperation(tx, id, outcome as "succeeded" | "not_applied", parts.join(" "), Date.now()), context)); return true;
 	}
-	if (line === "/help") { log(MEMBER_HELP); log(TASK_HELP); log("/fast [成员ID|readonly] <任务> 单跳快路直连 · /projects 项目管理 · /project use|init|remove · /sessions 管理会话 · /tasks 分工 · /jobs 后台任务 · /model 选择当前总控模型 · /web 网页 · /exit 退出"); log("/ready 就绪队列 · /workflow status|pause|resume 协作控制 · Enter 发送 · Ctrl+J 换行 · 滚轮/PgUp/PgDn 翻阅 · Ctrl+Home/End 到顶/最新 · Alt+End 最新 · Ctrl+K 会话 · Alt+C 关系树 · Ctrl+L 模型 · Ctrl+T 任务面板 · Ctrl+E 工具详情 · Alt+T 思考"); log("/history 补载更早记录 · /thinking 展开/收起思考 · Ctrl+Shift+F 搜索已加载记录；思考仅展示服务实际返回的内容。"); return true; }
+	if (line === "/help") { log(MEMBER_HELP); log(TASK_HELP); log("/fast [成员ID|readonly] <任务> 单跳快路直连 · /projects 项目管理 · /project use|init|remove · /clear 新空会话（旧会话保留在 /resume）· /resume 恢复会话 · /sessions 管理会话 · /tasks 分工 · /jobs 后台任务 · /model 选择当前总控模型 · /web 网页 · /exit 退出"); log("/ready 就绪队列 · /workflow status|pause|resume 协作控制 · Enter 发送 · Ctrl+J 换行 · 滚轮/PgUp/PgDn 翻阅 · Ctrl+Home/End 到顶/最新 · Alt+End 最新 · Ctrl+K 会话 · Alt+C 关系树 · Ctrl+L 模型 · Ctrl+T 任务面板 · Ctrl+E 工具详情 · Alt+T 思考"); log("/history 补载更早记录 · /thinking 展开/收起思考 · Ctrl+Shift+F 搜索已加载记录；思考仅展示服务实际返回的内容。"); return true; }
 	if (/^\/projects?(?:\s|$)/.test(line)) {
 		const [, sub = "list", ...rest] = line.split(/\s+/);
 		const targetQuery = rest.join(" ").trim();
@@ -739,6 +739,17 @@ async function command(line: string): Promise<boolean> {
 		finally { configuring = false; }
 	}
 	if (/^\/sessions?(?:\s|$)/.test(line)) { await sessionCommand(line); return true; }
+	if (line === "/clear" || line.startsWith("/clear ")) {
+		const rest = line.slice(6).trim();
+		await sessionCommand(rest ? `/session new ${rest}` : "/session new");
+		return true;
+	}
+	if (line === "/resume" || line.startsWith("/resume ")) {
+		const target = line.slice(7).trim();
+		if (target) await sessionCommand(`/session use ${target}`);
+		else await showTerminalConversations();
+		return true;
+	}
 	if (line === "/conversations") { await showTerminalConversations(); return true; }
 	if (line === "/tree") { await showTerminalConversations(true); return true; }
 	if (line === "/model" || line.startsWith("/model ")) { await modelCommand(line.slice(6).trim()); return true; }
@@ -1103,9 +1114,9 @@ async function startTui() {
 						if (closing || generation !== terminalGeneration) return;
 						if (switchingSession && text !== "/exit" && text !== "/quit") return log(c.dim("正在切换，命令未执行，请稍后重试。"));
 						// Task-owned 子对话由原派工管理，只允许查看或返回，不改变它的执行。
-						const readCommand = /^(?:\/help|\/history|\/thinking|\/ready|\/main|\/conversations|\/tree|\/taskgraph|\/conversation|\/id|\/projects?|\/sessions?|\/members|\/tasks|\/goal|\/jobs|\/changes|\/diff|\/usage|\/agents|\/web|\/learn|\/repair|\/exit|\/quit)(?:\s|$)/.test(text) && !/^\/jobs\s+cancel/.test(text);
+						const readCommand = /^(?:\/help|\/history|\/thinking|\/ready|\/main|\/clear|\/resume|\/conversations|\/tree|\/taskgraph|\/conversation|\/id|\/projects?|\/sessions?|\/members|\/tasks|\/goal|\/jobs|\/changes|\/diff|\/usage|\/agents|\/web|\/learn|\/repair|\/exit|\/quit)(?:\s|$)/.test(text) && !/^\/jobs\s+cancel/.test(text);
 						if (readingChild && !readCommand) return log(c.yellow("子对话为只读查看；请先 /main 返回总控再执行控制命令。"));
-						const bindsView = /^\/(?:sessions?|conversations|tree|main)(?:\s|$)/.test(text);
+						const bindsView = /^\/(?:sessions?|conversations|tree|main|clear|resume)(?:\s|$)/.test(text);
 						if (!bindsView) activeTerminalCommands++;
 						try { if (!(await command(text))) log(c.red(`未知命令：${text}`)); } catch (error) { report(error); }
 						finally { if (!bindsView) activeTerminalCommands--; }

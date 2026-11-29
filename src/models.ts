@@ -24,7 +24,7 @@ export function resolveOrchestratorKey(config: OrchestratorConfig): string | und
 	}
 	const local = readCredential(config.credential);
 	if (local) return local;
-	if (config.apiKeyFromClaudeSettings) return claudeSettingsEnv().token;
+	if (config.apiKeyFromClaudeSettings && config.type === "anthropic-compatible") return claudeSettingsEnv().token;
 	return undefined;
 }
 
@@ -33,7 +33,7 @@ function keySource(config: OrchestratorConfig): string {
 	if (config.type === "builtin") return `${config.provider ?? "?"} 的标准环境变量`;
 	for (const name of config.apiKeyEnv ?? []) if (process.env[name]) return `环境变量 ${name}`;
 	if (readCredential(config.credential)) return "本机凭据文件";
-	if (config.apiKeyFromClaudeSettings) {
+	if (config.apiKeyFromClaudeSettings && config.type === "anthropic-compatible") {
 		const claude = claudeSettingsEnv();
 		if (claude.token) return "~/.claude/settings.json（与 Claude CLI 共用）";
 		if (claude.error) return `~/.claude/settings.json 解析失败：${claude.error}`;
@@ -43,7 +43,7 @@ function keySource(config: OrchestratorConfig): string {
 
 export function orchestratorKeyWarning(config: OrchestratorConfig): string | undefined {
 	if (config.type === "builtin" || resolveOrchestratorKey(config)) return undefined;
-	if (config.apiKeyFromClaudeSettings) {
+	if (config.apiKeyFromClaudeSettings && config.type === "anthropic-compatible") {
 		const claude = claudeSettingsEnv();
 		if (claude.error) return `总控无法从 ~/.claude/settings.json 读取密钥（JSON 语法错误：${claude.error}）；请修复该文件或运行 /setup 配置总控凭据。`;
 	}
