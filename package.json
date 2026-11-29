@@ -1,14 +1,30 @@
 {
-  "name": "lemma",
+  "name": "lemma-agent",
   "version": "1.0.0",
-  "description": "Lemma: durable local multi-agent orchestration with isolated conversations and verified repair",
+  "description": "Lemma: durable local multi-agent coding orchestration with isolated worktrees, blind review, and verified integration",
+  "bin": {
+    "lemma": "bin/lemma.mjs"
+  },
+  "files": [
+    "bin/",
+    "dist/",
+    "web/",
+    "README.md",
+    "package.json"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/wangchneyu/Lemma-pi-durable.git"
+    "url": "git+https://github.com/wangchneyu/Lemma.git"
   },
   "scripts": {
     "start": "node --no-warnings src/main.ts --tui",
     "tui": "node --no-warnings src/main.ts --tui",
+    "build": "node --no-warnings -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc -p tsconfig.build.json",
+    "prepack": "npm run typecheck && npm run build",
     "check": "node --no-warnings scripts/check-agents.ts",
     "bench:context": "node --no-warnings scripts/benchmark-context.ts",
     "bench:collaboration": "node --no-warnings scripts/benchmark-collaboration.ts",
@@ -33,8 +49,15 @@
     "test:custom-agents": "node --no-warnings test/custom-agent-config.ts && node --no-warnings test/custom-agents.ts",
     "test:settings": "node --no-warnings test/member-settings.ts"
   },
-  "keywords": [],
-  "author": "",
+  "keywords": [
+    "ai-agent",
+    "multi-agent",
+    "coding-agent",
+    "orchestration",
+    "cli",
+    "pi-durable"
+  ],
+  "author": "wangchneyu",
   "license": "ISC",
   "type": "module",
   "devDependencies": {
@@ -50,7 +73,6 @@
     "@earendil-works/pi-tui": "1.6.0",
     "@modelcontextprotocol/sdk": "1.32.2"
   },
-  "private": true,
   "engines": {
     "node": ">=22.19.0"
   }

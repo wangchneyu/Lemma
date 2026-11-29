@@ -38,13 +38,24 @@
 - **成员准备**：支持 Claude / Codex / Gemini 本机 CLI（需提前各自登录），也支持直接配置 OpenAI / Anthropic 兼容 API 成员（见 [成员使用说明](docs/custom-agents.md)）。
 
 ```bash
-git clone https://github.com/wangchneyu/Lemma-pi-durable.git pi-agent
+# 方式一：通过 npm 全局安装（任意项目目录直接敲 lemma 启动）
+npm install -g lemma-agent
+cd your-project && lemma
+
+# 若本机默认使用国内镜像且尚未同步新版本，可显式指定官方源安装
+npm install -g lemma-agent --registry=https://registry.npmjs.org/
+
+# 或免安装直接运行
+npx lemma-agent
+
+# 方式二：从源码克隆本地开发（Node 原生 TypeScript 直跑）
+git clone https://github.com/wangchneyu/Lemma.git pi-agent
 cd pi-agent
 npm install
 npm start
 ```
 
-> `npm start` 默认使用真实模式并同时启动本地网页（`--no-web` 可关闭，`--plain` 切换纯文本，`npm start -- "任务"` 单次运行后退出）。直接由 Node TypeScript 原生运行，无需额外构建步骤。
+> 直接运行 `lemma` 或 `npm start` 均默认启动交互终端与本地后台网页（`--no-web` 关闭网页，`--plain` 切换纯文本，`lemma "任务"` 单次运行后退出，`lemma --help` / `lemma --version` 查看说明与版本）。
 
 首次使用在终端执行 `/setup` 配置总调度模型与凭据，用 `/agent add` 管理 API 成员；可用 `npm run check`（会产生真实调用）验证各成员连通性。API 密钥经隐藏输入存入本机 `~/.lemma/credentials.json`，配置文件与网页响应仅保留引用。
 
@@ -112,3 +123,16 @@ npm run bench:chart        # 扫描 data/benchmarks/ 刷新 SVG 图表与评测�
 ```
 
 详细数据与评测文档：[评测规范](docs/benchmarks/evaluation-spec.md) · [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md) · [上下文裁剪记录](docs/benchmarks/initial-context-ablation.md) · [自定义成员说明](docs/custom-agents.md)
+
+## 构建与发布（npm · [`lemma-agent`](https://www.npmjs.com/package/lemma-agent)）
+
+- **打包结构**：[tsconfig.build.json](tsconfig.build.json) 启用 `rewriteRelativeImportExtensions` 将 `src/` 编译为 `dist/*.js`，由 [bin/lemma.mjs](bin/lemma.mjs) 对外暴露全局命令 `lemma`；`package.json` 的 `files` 仅包含 `bin/`、`dist/`、`web/`、`README.md` 与 `package.json`。
+- **发包配置**：`publishConfig.registry` 已固定为 `https://registry.npmjs.org/`（避免误发至只读镜像），发包需账号已启用 2FA（或配置免 2FA 的 Granular Access Token）。
+
+```bash
+npm run build              # 清理并编译 src/ -> dist/
+npm run prepack            # 依次执行 typecheck 与 build
+npm pack --dry-run         # 预览待发布压缩包内容
+npm login --registry=https://registry.npmjs.org/
+npm publish                # 自动触发 prepack 并发布到 npmjs.org
+```
