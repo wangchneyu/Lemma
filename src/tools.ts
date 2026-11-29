@@ -42,6 +42,7 @@ import { createRepoGitTool } from "./git-workbench.ts";
 import { readyTasks } from "./task-readiness.ts";
 import { createTaskWorkflow } from "./task-workflow.ts";
 import { createIntegrations, type IntegrationHooks } from "./integrations.ts";
+import { appendUxEvent } from "./ux-telemetry.ts";
 
 export { AgentSessions, estimateCost, RunBudget } from "./dispatch.ts";
 
@@ -599,7 +600,7 @@ function createRequestApplyTool(config: AppConfig, changes: ChangeStore, getConf
 			summary: opt(str({ description: "向用户简要说明这些改动包含什么、为何建议保留这几项" })),
 		}),
 		replay: "safe",
-		execute: async (args) => {
+		execute: async (args, api, context) => {
 			const ids = [...new Set(args.changes.map((x) => x.trim()).filter(Boolean))];
 			const fail = (message: string) => ({ output: [{ type: "text" as const, text: message }], isError: true });
 			if (!ids.length || ids.length > 8) return fail("request_apply 需要提供 1–8 个不重复的改动编号。");
@@ -648,6 +649,15 @@ function createRequestApplyTool(config: AppConfig, changes: ChangeStore, getConf
 			for (const id of chosen) {
 				const r = await applyChange(changes, id);
 				results.push({ id, ok: r.ok, message: r.message });
+				if (r.ok) {
+					const ch = changes.get(id);
+					await api.commit((tx) => appendUxEvent(tx, {
+						sessionId: String(api.conversationId),
+						eventType: "APPLIED",
+						payload: { changeId: id, lines: (ch?.add ?? 0) + (ch?.del ?? 0) },
+						createdAt: api.now(),
+					}), context);
+				}
 			}
 			const unchosen = ids.filter((id) => !chosen.includes(id));
 			const anyFailed = results.some((r) => !r.ok);

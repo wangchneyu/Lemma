@@ -197,8 +197,25 @@ const gemini: AgentAdapter = {
 		return {};
 	},
 	parse(stdout, stderr, exitCode) {
-		const start = stdout.indexOf("{");
-		const parsed = start >= 0 ? tryJson(stdout.slice(start)) : undefined;
+		let parsed: Record<string, any> | undefined;
+		for (let i = 0; i >= 0; ) {
+			const idx = stdout.indexOf("{", i);
+			if (idx < 0) break;
+			const candidate = tryJson(stdout.slice(idx));
+			if (candidate && (typeof candidate.response === "string" || candidate.error || candidate.session_id || candidate.stats)) {
+				parsed = candidate;
+				break;
+			}
+			for (const line of stdout.slice(idx).split(/\r?\n/)) {
+				const one = tryJson(line);
+				if (one && (typeof one.response === "string" || one.error || one.session_id || one.stats)) {
+					parsed = one;
+					break;
+				}
+			}
+			if (parsed) break;
+			i = idx + 1;
+		}
 		// stats.models 形如 { "<模型>": { tokens: { prompt, candidates, cached } } }
 		const entries = parsed?.stats?.models && typeof parsed.stats.models === "object" ? Object.entries<any>(parsed.stats.models) : [];
 		const model = entries[0]?.[0];

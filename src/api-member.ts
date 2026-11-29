@@ -1,9 +1,9 @@
 // API 成员（比如 DeepSeek）：不需要本机装 CLI。Lemma 直接调模型 API，在 Pi Durable 里开一个子对话，
 // 让它用内置的 read / write / edit / bash 工具在（隔离的）工作目录里干活。
 // 子对话本身是持久的：进程崩溃后重启，Pi Durable 会接着跑；会话 ID 就是子对话的编号，续接 = 往同一个子对话再发一条。
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createProvider, type Model, type MutableModels } from "@earendil-works/pi-ai";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
@@ -20,7 +20,7 @@ import { Operations, unresolved } from "./operations.ts";
 import { createMcpTools, mcpToolName } from "./mcp-tools.ts";
 import { createCodeReadTools, checkFileSyntax } from "./code-tools.ts";
 import type { ChangeStore } from "./changes.ts";
-import { scopeViolation, type TaskScope } from "./scope.ts";
+import { matchesScopeRule, normalizeScopePath, scopeViolation, type TaskScope } from "./scope.ts";
 
 /** API 成员在模型目录里的 provider 名 */
 export const memberProvider = (kind: AgentKind) => `member-${kind}`;
@@ -118,16 +118,82 @@ export function bashRefusal(command: string, api: ApiMemberConfig): string | und
 
 const FILE_TOOLS = new Set(["read", "write", "edit"]);
 
-/** 路径在工作目录里吗（按字面解析；Windows 不区分大小写）。返回拒绝原因，放行返回 undefined */
+/** 路径在工作目录里吗（字面路径 + 符号链接/目录联接真实路径双重校验）。返回拒绝原因，放行返回 undefined */
 export function pathRefusal(path: unknown, cwd: string): string | undefined {
 	if (typeof path !== "string" || !path.trim()) return "缺少路径。";
 	const raw = path.trim();
 	// 当成 Unix 路径写的（/mnt/d/…、/tmp/…）在 Windows 上会落到当前盘符根目录，也算越界
-	const target = resolve(cwd, raw.replace(/^~(?=[\\/]|$)/, homedir()));
+	const base = resolve(cwd);
+	const target = resolve(base, raw.replace(/^~(?=[\\/]|$)/, homedir()));
 	const norm = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
-	const rel = relative(norm(resolve(cwd)), norm(target));
-	if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) return undefined;
-	return `路径 ${raw} 在工作目录之外。只能读写当前工作目录（你的隔离副本）里的文件，请用相对路径；临时文件也放在工作目录里，用完删掉。`;
+	const rel = relative(norm(base), norm(target));
+	if (rel.startsWith("..") || isAbsolute(rel)) {
+		return `路径 ${raw} 在工作目录之外。只能读写当前工作目录（你的隔离副本）里的文件，请用相对路径；临时文件也放在工作目录里，用完删掉。`;
+	}
+	const realTarget = resolveRealInsideWorkdir(target, base);
+	const realBase = realpathSafe(base);
+	const realRel = relative(norm(realBase), norm(realTarget));
+	if (realRel.startsWith("..") || isAbsolute(realRel)) {
+		return `路径 ${raw} 通过符号链接逃逸到工作目录之外，已拦截。`;
+	}
+	return undefined;
+}
+
+function realpathSafe(p: string): string {
+	try {
+		return realpathSync(p);
+	} catch {
+		return resolve(p);
+	}
+}
+
+/** 沿路径向上寻找已存在目录并用 realpathSync 解析，还原潜在 symlink/junction 目标 */
+function resolveRealInsideWorkdir(target: string, fallbackBase: string): string {
+	const suffixes: string[] = [];
+	let cur = resolve(target);
+	while (!existsSync(cur)) {
+		const parent = dirname(cur);
+		if (parent === cur) return resolve(fallbackBase, target);
+		suffixes.unshift(relative(parent, cur));
+		cur = parent;
+	}
+	return join(realpathSafe(cur), ...suffixes);
+}
+
+/** 阻断可能通过 sed/cp/mv/rm/python -c/node -e/git checkout 等命令篡改 scope.forbid 的 Shell 逃逸 */
+export function bashScopeRefusal(command: string, scope: TaskScope | undefined): string | undefined {
+	if (!scope || (!scope.allow?.length && !scope.forbid?.length)) return undefined;
+	const c = command.trim();
+	if (!c) return undefined;
+	const head = c.split(/\s+/)[0]?.toLowerCase() ?? "";
+	const isInlineScript =
+		((head === "node" || head === "nodejs" || head === "python" || head === "python3" || head === "py") && /\s(-e|--eval|-c)\b/i.test(c)) ||
+		head === "sh" || head === "bash" || head === "pwsh" || head === "powershell";
+	const isMutatingCmd =
+		isInlineScript ||
+		["sed", "cp", "mv", "rm", "mkdir", "rmdir", "touch", "tee", "chmod", "chown", "ln", "mklink", "truncate", "dd", "python", "python3", "py"].includes(head) ||
+		(head === "git" && /\b(checkout|restore|reset|clean|mv|rm|apply|am|cherry-pick)\b/i.test(c));
+	if (!isMutatingCmd) return undefined;
+
+	const tokens = c
+		.split(/[\s'"`(),;]+/)
+		.map((t) => normalizeScopePath(t))
+		.filter((t) => t && t !== ".");
+
+	if (scope.forbid?.length) {
+		for (const rule of scope.forbid) {
+			const cleanRule = normalizeScopePath(rule).replace(/\/+$/, "").toLowerCase();
+			const hitToken = tokens.find((tok) => matchesScopeRule(tok, rule));
+			const inlineHit = isInlineScript && cleanRule.length >= 2 && c.toLowerCase().includes(cleanRule);
+			if (hitToken || inlineHit) {
+				return `Shell 命令涉嫌触及禁止路径（scope.forbid: ${rule}），已物理拦截；请只通过受控工具在授权范围内修改。`;
+			}
+		}
+	}
+	if (isInlineScript && /\b(writeFile|writeFileSync|rmSync|unlink|renameSync|copyFile|symlink|linkSync)\b/i.test(c)) {
+		return "路径契约任务中禁止在 Shell 内联脚本（node -e / python -c）执行写文件或删改操作，请使用受控 edit / write 工具。";
+	}
+	return undefined;
 }
 
 export function memberToolNames(api: ApiMemberConfig): string[] {
@@ -194,6 +260,11 @@ export function createMemberTools(kind: AgentKind, api: ApiMemberConfig, options
 					if (call.name === "write" || call.name === "edit" || call.name === "bash") {
 						const identity = await hookApi.snapshot(MemberIdentity, hookApi.conversationId, context);
 						if (identity?.readonly) return { block: "当前派工为只读模式（readonly: true），禁止修改文件或执行命令。" };
+						if (call.name === "bash") {
+							const cmd = (call.arguments as { command?: unknown }).command;
+							const scopeBlock = typeof cmd === "string" ? bashScopeRefusal(cmd, identity?.scope) : undefined;
+							if (scopeBlock) return { block: scopeBlock };
+						}
 					}
 					if (!FILE_TOOLS.has(call.name)) return undefined;
 					const agent = (await hookApi.snapshot(AgentDoc, hookApi.conversationId, context)) as { cwd?: string } | undefined;
@@ -204,8 +275,10 @@ export function createMemberTools(kind: AgentKind, api: ApiMemberConfig, options
 					if (call.name === "write" || call.name === "edit") {
 						const identity = await hookApi.snapshot(MemberIdentity, hookApi.conversationId, context);
 						if (identity?.scope && typeof rawPath === "string") {
-							const rel = relative(resolve(agent.cwd), resolve(agent.cwd, rawPath.trim()));
-							const violation = scopeViolation(rel, identity.scope);
+							const base = resolve(agent.cwd);
+							const rel = relative(base, resolve(base, rawPath.trim()));
+							const realRel = relative(realpathSafe(base), resolveRealInsideWorkdir(resolve(base, rawPath.trim()), base));
+							const violation = scopeViolation(rel, identity.scope) ?? scopeViolation(realRel, identity.scope);
 							if (violation) return { block: violation };
 						}
 					}

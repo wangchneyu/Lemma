@@ -34,6 +34,53 @@ export type BenchmarkStatus =
 	| "LOOP_DETECTED"
 	| "TOKEN_TRUNCATED";
 
+export type FailureAttribution =
+	| "ROUTING_MISCLASSIFICATION"
+	| "DECOMPOSITION_ERROR"
+	| "HANDOFF_DISTORTION"
+	| "SCOPE_ESCAPE_ATTEMPT"
+	| "VERIFICATION_FAILURE"
+	| "MERGE_SEMANTIC_LOSS"
+	| "LOOP_OR_TIMEOUT";
+
+/** 按规范第三节映射失败归因七维标准标签（供 results.json 与看板聚合使用） */
+export function classifyFailureAttribution(input: {
+	tier: BenchmarkTier;
+	arm: BenchmarkArm;
+	status: BenchmarkStatus;
+	trajectory: TrajectoryMetrics;
+	scopeViolationsCaught: number;
+	integrationPassed: boolean;
+	lastToolError?: string;
+	error?: string;
+}): FailureAttribution | undefined {
+	if (input.status === "PASS") return undefined;
+	const { trajectory: tr } = input;
+	if (input.status === "LOOP_DETECTED") return "LOOP_OR_TIMEOUT";
+	if (input.status === "TOKEN_TRUNCATED") return "LOOP_OR_TIMEOUT";
+	if (input.scopeViolationsCaught > 0) return "SCOPE_ESCAPE_ATTEMPT";
+	if (input.lastToolError && /交接|deliverable|result_id|read_result|恢复计划|结构化交付|offset|limit/i.test(input.lastToolError)) {
+		return "HANDOFF_DISTORTION";
+	}
+	if (input.error && /conflict|冲突|覆盖|merge/i.test(input.error)) return "MERGE_SEMANTIC_LOSS";
+	if (input.tier === 3 && tr.integrationCalled && !input.integrationPassed) return "MERGE_SEMANTIC_LOSS";
+	if (input.status === "TIMEOUT") {
+		if (input.tier === 2 && tr.blindReviewTriggered && !tr.blindReviewSettled) return "VERIFICATION_FAILURE";
+		return "LOOP_OR_TIMEOUT";
+	}
+	if (input.arm === "lemma-adaptive" && !tr.routingMatched) {
+		if (input.tier === 1 && !tr.usedFastPath) return "ROUTING_MISCLASSIFICATION";
+		if (input.tier === 3 && !tr.multiModulePlanned) return "ROUTING_MISCLASSIFICATION";
+		if (input.tier === 2 && !tr.blindReviewTriggered) return "ROUTING_MISCLASSIFICATION";
+	}
+	if (input.status === "PREMATURE_STOP") {
+		if (input.tier === 3 && !tr.multiModulePlanned) return "ROUTING_MISCLASSIFICATION";
+		return "LOOP_OR_TIMEOUT";
+	}
+	if (input.tier === 3 && tr.multiModulePlanned && !input.integrationPassed) return "DECOMPOSITION_ERROR";
+	return "VERIFICATION_FAILURE";
+}
+
 export interface TrajectoryMetrics {
 	routingMatched: boolean;
 	routingDetail: string;
@@ -79,6 +126,7 @@ export interface TieredCodingRun {
 	integrationPassed: boolean;
 	selfHealed: boolean;
 	trajectory: TrajectoryMetrics;
+	failure_attribution?: FailureAttribution;
 	error?: string;
 	diagnostics?: {
 		loopDetail?: string;
@@ -1101,6 +1149,17 @@ export async function runTieredCodingBenchmark(options: {
 						} catch {}
 					}
 
+					const failureAttribution = classifyFailureAttribution({
+						tier: task.tier,
+						arm,
+						status,
+						trajectory,
+						scopeViolationsCaught,
+						integrationPassed,
+						lastToolError,
+						error,
+					});
+
 					const run: TieredCodingRun = {
 						taskId: task.id,
 						tier: task.tier,
@@ -1124,6 +1183,7 @@ export async function runTieredCodingBenchmark(options: {
 						integrationPassed,
 						selfHealed,
 						trajectory,
+						...(failureAttribution ? { failure_attribution: failureAttribution } : {}),
 						...(error ? { error } : hidden.ok ? {} : { error: `隐藏测试未全过 (${hidden.passed}/${hidden.total})` }),
 						...(status !== "PASS"
 							? {
@@ -1250,6 +1310,7 @@ export function renderCodingBenchmarkReport(
 	const detailRows = runs.map((r) => {
 		const tierTag = r.tier === "edge" ? "EDGE" : `T${r.tier}`;
 		const flags = [
+			r.failure_attribution ?? "",
 			r.trajectory.routingMatched ? "route:OK" : "route:MISS",
 			r.selfHealed ? "selfHealed" : "",
 			r.trajectory.preFlightIntercepts > 0 ? `preFlight:${r.trajectory.preFlightIntercepts}` : "",

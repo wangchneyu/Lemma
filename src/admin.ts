@@ -38,6 +38,7 @@ import { LEAD_TOOL } from "./lead.ts";
 import { editSettings, type SettingsDraft } from "./settings.ts";
 import { prepareRecovery, type RecoveryRequest } from "./task-recovery.ts";
 import { AgentSessions, RunBudget } from "./tools.ts";
+import { UxTelemetry, computeUxMetrics } from "./ux-telemetry.ts";
 import { Learning } from "./learning.ts";
 import { Integrations, integrationSummary } from "./integrations.ts";
 import { readyTasks } from "./task-readiness.ts";
@@ -770,6 +771,7 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 			budget: { ...config.budget, ...((await harness.snapshot(RunBudget, context)) as any) },
 			resources: resourceSnapshot(await harness.snapshot(Resources, context)),
 			costLedger: Object.values((await harness.snapshot(CostLedger, context))?.entries ?? {}),
+			uxTelemetry: computeUxMetrics(((await harness.snapshot(UxTelemetry, context))?.events ?? []) as any),
 			modelStats: modelStats(),
 			project: {
 				goal: project.goal() ?? null,

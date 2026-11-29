@@ -15,6 +15,7 @@ import { prepareRecovery } from "./task-recovery.ts";
 import { Integrations } from "./integrations.ts";
 import { integrationStale } from "./integration-git.ts";
 import { checkFilesScope, formatScopeSummary } from "./scope.ts";
+import { appendUxEvent } from "./ux-telemetry.ts";
 
 export const Workflow = defineDoc<{ controllers: Record<string, { taskId?: string; paused?: boolean; summaryKey?: string }> }>({ kind: "lemma.task-workflow", version: 1, scope: "session", initial: () => ({ controllers: {} }), checkpointWhen: () => false });
 export type EnqueueWorkflowJob = (tx: Tx, controller: ConversationId, key: string, member: string, args: DispatchArgs, model?: string) => Promise<JobRecord>;
@@ -115,7 +116,9 @@ export function createTaskWorkflow(deps: DispatchDeps, available: Set<string>, e
 		if ((await tx.doc(Workflow)).controllers[String(controller)]?.paused) return false;
 		const board = await tx.doc(Board), jobs = await tx.doc(Jobs);
 		const tasks = board.order.map((id) => board.tasks[id]).filter((item): item is BoardTask => !!item && own(item, String(controller)));
+		const prevStatus = new Map(tasks.map((item) => [item.id, item.status]));
 		let waiting = false;
+		let progressed = false;
 		for (const item of tasks) {
 			const execution = item.workflowJobs?.findLast((job) => job.kind === "execute");
 			if (execution && jobs.jobs[execution.jobId]?.status === "running") { waiting = true; continue; }
@@ -214,12 +217,33 @@ export function createTaskWorkflow(deps: DispatchDeps, available: Set<string>, e
 				}
 				args = { task_id: item.id, task: `${item.title}\n${item.detail ?? ""}\n验收标准：${item.acceptance ?? "提供可核对的结果与依据"}`, inputs, ...(basedOn ? { based_on: basedOn } : {}), ...(item.automation.model ? { model: item.automation.model } : {}) };
 			}
+			const firstDispatch = item.dispatches.length === 0;
 			const job = await enqueue(tx, controller, `workflow:${item.id}:${item.dispatches.length}:${item.latestResult ?? "initial"}`, item.automation.member, args, args.model);
 			item.activeDispatch = job.callId; item.status = "doing";
 			if (!item.dispatches.includes(job.callId)) item.dispatches.push(job.callId);
-			item.workflowJobs ??= []; item.workflowJobs.push({ jobId: job.id, kind: "execute" }); board.updatedAt = at; return true;
+			item.workflowJobs ??= []; item.workflowJobs.push({ jobId: job.id, kind: "execute" }); board.updatedAt = at;
+			await appendUxEvent(tx, {
+				sessionId: String(controller),
+				taskId: item.id,
+				eventType: firstDispatch ? "TASK_START" : "HUMAN_RESUMED",
+				payload: { member: item.automation.member },
+				createdAt: at,
+			});
+			progressed = true;
+			break;
 		}
-		return waiting;
+		for (const item of tasks) {
+			if (prevStatus.get(item.id) !== "blocked" && item.status === "blocked") {
+				await appendUxEvent(tx, {
+					sessionId: String(controller),
+					taskId: item.id,
+					eventType: "BLOCKED_FOR_HUMAN",
+					payload: { reason: item.notes.at(-1) ?? "blocked" },
+					createdAt: at,
+				});
+			}
+		}
+		return progressed || waiting;
 	}
 	const task = defineTask<{ controller: string }, { phase: "scan" }, { stopped: boolean }>({
 		name: "lemma.task-workflow", version: 1, initial: () => ({ phase: "scan" }),
