@@ -34,6 +34,7 @@ import { readyTasks, taskReadiness } from "./task-readiness.ts";
 import { Integrations, integrationSummary } from "./integrations.ts";
 import { listNativeConversations, watchTerminalState } from "./terminal-state.ts";
 import { SessionCatalog } from "./sessions.ts";
+import { findRepoRoot, initProjectConfig, ProjectCatalog, projectIdForPath, resolveStartupWorkspace } from "./projects.ts";
 import { liveDigest, storedDigest } from "./digest.ts";
 
 export interface MainOverrides {
@@ -46,8 +47,15 @@ export async function startMain(overrides?: MainOverrides): Promise<void> {
 const context = BACKGROUND_CONTEXT;
 const argv = process.argv.slice(2);
 const flags = new Set(argv.filter((a) => a.startsWith("--")));
-const configPath = resolve(process.env.PI_AGENT_CONFIG ?? "pi-agent.config.json");
-const baseConfig = loadConfig(configPath);
+const projectArg = argv.find((a) => a.startsWith("--project="))?.slice(10);
+const projectCatalog = new ProjectCatalog();
+const startup = resolveStartupWorkspace({
+	envConfigPath: process.env.PI_AGENT_CONFIG,
+	projectArg,
+	catalog: projectCatalog,
+});
+const configPath = startup.configPath;
+const baseConfig = startup.baseConfig;
 const sessionCatalog = new SessionCatalog(overrides?.config ? overrides.config(baseConfig) : baseConfig);
 let sessionId = argv.find((a) => a.startsWith("--session="))?.slice(10) ?? sessionCatalog.selected();
 if (sessionId !== "default" && !sessionCatalog.list().some((s) => s.id === sessionId)) sessionCatalog.create(sessionId);
@@ -297,6 +305,7 @@ async function printBanner() {
 	log(c.cyan(`会话：${sessionId} · ${sessionCatalog.get(sessionId).title}（/sessions 管理与切换）`));
 	log(c.cyan(`当前输入 → 总控对话 ${root.id}；成员各用独立 session_id（/conversation 查看隔离边界）`));
 	log(c.dim(`工作目录：${config.workdir}`));
+	log(c.dim(`配置文件：${configPath}`));
 	log(c.dim(`会话存储：${config.storage}`));
 	log(c.dim("/setup 配置总控 · /agent add 添加成员 · /agents 查看成员 · /help 操作帮助"));
 	if (admin) log(`${c.dim("后台网页：")}${c.cyan(admin.url)}`);
@@ -628,7 +637,49 @@ async function command(line: string): Promise<boolean> {
 		await assertConfigIdle();
 		log(await harness.commit((tx) => resolveOperation(tx, id, outcome as "succeeded" | "not_applied", parts.join(" "), Date.now()), context)); return true;
 	}
-	if (line === "/help") { log(MEMBER_HELP); log(TASK_HELP); log("/fast [成员ID|readonly] <任务> 单跳快路直连 · /sessions 管理会话 · /tasks 分工 · /jobs 后台任务 · /model 选择当前总控模型 · /web 网页 · /exit 退出"); log("/ready 就绪队列 · /workflow status|pause|resume 协作控制 · Enter 发送 · Ctrl+J 换行 · 滚轮/PgUp/PgDn 翻阅 · Ctrl+Home/End 到顶/最新 · Alt+End 最新 · Ctrl+K 会话 · Alt+C 关系树 · Ctrl+L 模型 · Ctrl+T 任务面板 · Ctrl+E 工具详情 · Alt+T 思考"); log("/history 补载更早记录 · /thinking 展开/收起思考 · Ctrl+Shift+F 搜索已加载记录；思考仅展示服务实际返回的内容。"); return true; }
+	if (line === "/help") { log(MEMBER_HELP); log(TASK_HELP); log("/fast [成员ID|readonly] <任务> 单跳快路直连 · /projects 项目管理 · /project use|init|remove · /sessions 管理会话 · /tasks 分工 · /jobs 后台任务 · /model 选择当前总控模型 · /web 网页 · /exit 退出"); log("/ready 就绪队列 · /workflow status|pause|resume 协作控制 · Enter 发送 · Ctrl+J 换行 · 滚轮/PgUp/PgDn 翻阅 · Ctrl+Home/End 到顶/最新 · Alt+End 最新 · Ctrl+K 会话 · Alt+C 关系树 · Ctrl+L 模型 · Ctrl+T 任务面板 · Ctrl+E 工具详情 · Alt+T 思考"); log("/history 补载更早记录 · /thinking 展开/收起思考 · Ctrl+Shift+F 搜索已加载记录；思考仅展示服务实际返回的内容。"); return true; }
+	if (/^\/projects?(?:\s|$)/.test(line)) {
+		const [, sub = "list", ...rest] = line.split(/\s+/);
+		const targetQuery = rest.join(" ").trim();
+		if (sub === "list" || !sub || line.trim() === "/projects") {
+			const list = projectCatalog.list();
+			if (!list.length) {
+				log("暂无全局项目记录；在任意项目目录下运行 lemma 即可自动纳管。");
+			} else {
+				list.forEach((p, idx) => {
+					const active = (process.platform === "win32" ? p.path.toLowerCase() === resolve(config.workdir).toLowerCase() : p.path === resolve(config.workdir)) ? "●" : "○";
+					log(`${active} [${idx + 1}] ${p.name} · ${p.path}`);
+				});
+			}
+			log("/project use <编号|名称|路径> 切换项目 · /project init 为当前项目生成独立配置（自动侦测栈，零污染运行库） · /project remove <编号|名称>");
+			return true;
+		}
+		if (sub === "init") {
+			const force = rest.includes("--force");
+			const created = initProjectConfig(config.workdir, { force });
+			log(`已生成项目配置文件：${created.path}（自动探测 ${created.checks} 条验收检查，linkDirs=${created.linkDirs.join("、")}；运行库继续保留于集中目录，不会污染仓库）`);
+			return true;
+		}
+		if (sub === "remove" || sub === "rm") {
+			if (!targetQuery) throw new Error("用法：/project remove <编号|名称|路径>");
+			const removed = projectCatalog.remove(targetQuery);
+			if (!removed) throw new Error(`找不到项目记录：${targetQuery}`);
+			log(`已从全局项目列表移除 ${removed.name}（${removed.path}），源码未受影响。`);
+			return true;
+		}
+		if (sub === "use" || sub === "switch" || sub === "open") {
+			if (!targetQuery) throw new Error("用法：/project use <编号|名称|路径>");
+			const hit = projectCatalog.resolve(targetQuery);
+			const rawPath = hit?.path ?? resolve(config.workdir, targetQuery.replace(/^["']|["']$/g, ""));
+			const targetRoot = findRepoRoot(rawPath);
+			const id = `proj-${projectIdForPath(targetRoot)}`;
+			projectCatalog.touch(targetRoot);
+			if (sessionCatalog.list().some((s) => s.id === id)) await sessionCommand(`/session use ${id}`);
+			else await sessionCommand(`/session new ${id} "${targetRoot}"`);
+			return true;
+		}
+		throw new Error("用法：/projects | /project use <编号|名称|路径> | /project init [--force] | /project remove <编号|名称>");
+	}
 	if (/^\/(?:agent|setup|tool|limits|mcp)(?:\s|$)/.test(line)) {
 		if (configuring) throw new Error("配置正在进行中。");
 		configuring = true;
@@ -1000,7 +1051,7 @@ async function startTui() {
 						if (closing || generation !== terminalGeneration) return;
 						if (switchingSession && text !== "/exit" && text !== "/quit") return log(c.dim("正在切换，命令未执行，请稍后重试。"));
 						// Task-owned 子对话由原派工管理，只允许查看或返回，不改变它的执行。
-						const readCommand = /^(?:\/help|\/history|\/thinking|\/ready|\/main|\/conversations|\/tree|\/taskgraph|\/conversation|\/id|\/sessions?|\/members|\/tasks|\/goal|\/jobs|\/changes|\/diff|\/usage|\/agents|\/web|\/learn|\/repair|\/exit|\/quit)(?:\s|$)/.test(text) && !/^\/jobs\s+cancel/.test(text);
+						const readCommand = /^(?:\/help|\/history|\/thinking|\/ready|\/main|\/conversations|\/tree|\/taskgraph|\/conversation|\/id|\/projects?|\/sessions?|\/members|\/tasks|\/goal|\/jobs|\/changes|\/diff|\/usage|\/agents|\/web|\/learn|\/repair|\/exit|\/quit)(?:\s|$)/.test(text) && !/^\/jobs\s+cancel/.test(text);
 						if (readingChild && !readCommand) return log(c.yellow("子对话为只读查看；请先 /main 返回总控再执行控制命令。"));
 						const bindsView = /^\/(?:sessions?|conversations|tree|main)(?:\s|$)/.test(text);
 						if (!bindsView) activeTerminalCommands++;

@@ -45,8 +45,10 @@ cd your-project && lemma
 # 若本机默认使用国内镜像且尚未同步新版本，可显式指定官方源安装
 npm install -g lemma-agent --registry=https://registry.npmjs.org/
 
-# 或免安装直接运行
+# 或免安装直接运行 / 查看与直达本机纳管项目
 npx lemma-agent
+lemma projects
+lemma --project=<编号|名称|路径>
 
 # 方式二：从源码克隆本地开发（Node 原生 TypeScript 直跑）
 git clone https://github.com/wangchneyu/Lemma.git pi-agent
@@ -64,6 +66,7 @@ npm start
 | 类别 | 常用命令与快捷键 |
 |---|---|
 | 任务与协作 | `/tasks` `/ready` `/jobs` `/jobs cancel <ID\|all>` `/workflow pause\|resume` `/task inspect\|resume\|supply\|reassign\|cancel` `/goal` |
+| 项目管理与隔离 | `/projects` `/project use <编号\|名\|路径>` `/project init` `/project remove <名称>`（未配局部 `storage` 时运行库集中存 `~/.lemma/projects/`） |
 | 代码隔离与集成 | `/changes` `/diff <ID>` `/apply [ID\|all]`（交互确认）/ `/drop <ID>` `/clean` `/integrate create\|list\|show\|rerun\|repair\|cancel` |
 | 成员与规范 | `/setup` `/agents` `/agent add\|edit\|enable\|disable\|model\|key` `/tool` `/mcp` `/rules [init\|sync]` `/limits edit` |
 | 会话与终端交互 | `/session new\|use\|rename` `/sessions` `/abort [all]` `/continue` `/compact` `/usage` `/web`<br>`Ctrl+K` 会话与只读子对话 · `Ctrl+L` (`/model`) 切换模型 · `Alt+C` (`/tree`) 关系树 · `Ctrl+T` (`/taskgraph`) 原生任务面板 · `Ctrl+N`/`Ctrl+O` 新建/切换会话 · `Ctrl+E` 展开输出 · `Alt+T` 思考块 |
