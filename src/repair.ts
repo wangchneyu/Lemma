@@ -2,7 +2,8 @@
 import type { AgentKind } from "./config.ts";
 import { createHash } from "node:crypto";
 import { checkBudget, RunBudget, runDispatch, type DispatchArgs, type DispatchDeps, type DispatchIO, type DispatchResult } from "./dispatch.ts";
-import { Learning } from "./learning.ts";
+import { Learning, type VerifiedLesson } from "./learning.ts";
+import { promoteLessonToRepoMemory } from "./repo-memory.ts";
 import { Results } from "./results.ts";
 
 export async function managedDispatch(kind: AgentKind, command: string[], deps: DispatchDeps, args: DispatchArgs, io: DispatchIO, label?: string): Promise<DispatchResult> {
@@ -69,11 +70,19 @@ export async function managedDispatch(kind: AgentKind, command: string[], deps: 
 	if (attempts) {
 		const change = result.summary?.changeId ? deps.changes.get(result.summary.changeId) : undefined;
 		if (!result.isError && change?.verification?.passed && change.verification.head === change.head) {
+			let promoted: VerifiedLesson | undefined;
 			await io.commit(async (tx) => {
 				const state = await tx.doc(Learning);
-				if (!state.lessons.some((l) => l.key === key)) state.lessons.push({ key, kind: "repair", task: args.task.slice(0, 200), files: change.files.map((f) => f.path).slice(0, 20), checks: change.verification!.checks, repairs: attempts, at: io.now(), failure: firstFailure, resolution: result.summary?.body.slice(0, 800) ?? "", changeId: change.id, head: change.head });
+				const nextLesson: VerifiedLesson = { key, kind: "repair", task: args.task.slice(0, 200), files: change.files.map((f) => f.path).slice(0, 20), checks: change.verification!.checks, repairs: attempts, at: io.now(), failure: firstFailure, resolution: result.summary?.body.slice(0, 800) ?? "", changeId: change.id, head: change.head };
+				if (!state.lessons.some((l) => l.key === key)) {
+					state.lessons.push(nextLesson);
+					promoted = nextLesson;
+				}
 				state.lessons = state.lessons.slice(-50);
 			});
+			if (promoted) {
+				try { promoteLessonToRepoMemory(change.root, promoted); } catch {}
+			}
 		}
 		const note = `\n\n[自动修复 ${attempts}/${policy.maxRepairAttempts}；${result.isError ? "尚未通过，停止重试并交回调度" : "派工完成，仍需对照任务验收"}；本次派工已知累计 $${totalCost.toFixed(4)}${completeCost ? "" : "，含费用未知的执行"}]`;
 		result.text += note;

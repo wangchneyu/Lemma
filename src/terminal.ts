@@ -78,6 +78,7 @@ export const TERMINAL_COMMANDS = [
 	["main", "返回总控"],
 	["members", "成员上下文"],
 	["learn", "已验证的修复记录"],
+	["memory", "list / add / forget / clear 管理跨会话仓库记忆"],
 	["repair", "自动修复状态"],
 	["conversation", "总控对话 ID 与隔离边界"],
 	["id", "当前对话 ID"],

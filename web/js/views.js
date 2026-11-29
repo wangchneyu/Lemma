@@ -266,25 +266,47 @@ function overview() {
 				since: j.startedAt,
 				last: (j.output ?? []).at(-1) ?? "",
 				tag: j.id,
+				rtState: j.runtimeState ?? "",
 				rt: j.runtimeState && RT_BADGE[j.runtimeState] ? RT_BADGE[j.runtimeState] : "",
+				canInput: Boolean(j.canInput),
 			}));
 			const rows = [...sync, ...jobs];
 			box.hidden = !rows.length;
 			if (!rows.length) return;
 			box.innerHTML = `<span class="strip-head"><span class="pulse-dot"></span>正在执行 ${rows.length}</span>${rows
-				.map(
-					(r) => `<button type="button" class="strip-item" data-call="${esc(r.key)}" style="--c:${agentColor(r.agent)}">
+				.map((r) => {
+					const acts =
+						r.tag && r.rt
+							? `<span class="row-actions">${r.canInput && r.rtState === "waiting_input" ? `<span class="linkish tiny" role="button" tabindex="0" data-job-respond="${esc(r.tag)}" data-act="approve">放行</span><span class="linkish tiny" role="button" tabindex="0" data-job-respond="${esc(r.tag)}" data-act="deny">拒绝</span>` : ""}<span class="linkish tiny" role="button" tabindex="0" data-job-respond="${esc(r.tag)}" data-act="cancel">中止</span></span>`
+							: "";
+					return `<button type="button" class="strip-item" data-call="${esc(r.key)}" style="--c:${agentColor(r.agent)}">
 						<b>${esc(AGENT_LABEL[r.agent] ?? r.agent)}${r.tag ? ` · ${esc(r.tag)}` : ""}${r.rt ? ` <span class="pill" data-s="pending">${esc(r.rt)}</span>` : ""}</b>
 						<span class="strip-task">${esc(short(r.task, 40))}</span>
 						<span class="strip-last">${esc(short(r.last, 50))}</span>
+						${acts}
 						<time>${r.since ? duration(Date.now() - r.since) : ""}</time>
-					</button>`,
-				)
+					</button>`;
+				})
 				.join("")}`;
 			if (!box.dataset.bound) {
 				box.dataset.bound = "1";
-				box.addEventListener("click", (e) => {
-					const b = e.target instanceof Element ? e.target.closest("[data-call]") : null;
+				box.addEventListener("click", async (e) => {
+					const el = e.target instanceof Element ? e.target : null;
+					const respond = el?.closest("[data-job-respond]");
+					if (respond) {
+						e.preventDefault();
+						e.stopPropagation();
+						const id = respond.dataset.jobRespond;
+						const action = respond.dataset.act;
+						try {
+							await post(`/api/jobs/${encodeURIComponent(id)}/respond`, { action });
+							toast(`已向 ${id} 发送 ${action}`);
+						} catch (err) {
+							toast(err.message);
+						}
+						return;
+					}
+					const b = el?.closest("[data-call]");
 					if (b) openDispatch(b.dataset.call);
 				});
 			}

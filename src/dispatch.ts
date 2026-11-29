@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "nod
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { defineDoc, LiveDoc, type ConversationId, type Extension, type JsonObject, type Tx } from "@earendil-works/pi-durable";
-import { agentAdapter, type TokenUsage } from "./agents.ts";
+import { agentAdapter, permissionArgsFor, type TokenUsage } from "./agents.ts";
 import { Board, taskBrief, type BoardState, type ProjectFiles } from "./board.ts";
 import type { ChangeRecord, ChangeStore } from "./changes.ts";
 import { cleanEnv, detectCliRuntimeState, runCli, type CliRuntimeState } from "./cli-runner.ts";
@@ -14,6 +14,7 @@ import { autonomyChecksForRoot, type AgentKind, type AppConfig, type ModelOption
 import { WORKTREE_CONVENTION_FILES } from "./conventions.ts";
 import { addWorktree, commitAll, git, linkIgnoredDirs, numstat, repoRoot, snapshot } from "./git.ts";
 import { Learning, relevantLessons } from "./learning.ts";
+import { retrieveRepoMemory } from "./repo-memory.ts";
 import { summarizeResult } from "./result-summary.ts";
 import { Results, storeResult } from "./results.ts";
 import { verifyReport } from "./acceptance.ts";
@@ -101,6 +102,7 @@ export interface DispatchIO {
 	memo<T extends JsonValue>(name: string, candidate?: T): Promise<T | undefined>;
 	output(chunk: string): void;
 	onRuntimeState?: (state: CliRuntimeState, detail?: string) => void;
+	onStdinReady?: (writer: (text: string) => boolean) => void;
 	details(value: JsonObject): Promise<void>;
 }
 
@@ -489,6 +491,10 @@ export async function runDispatch(kind: AgentKind, command: string[], deps: Disp
 		const targetFiles = [...(taskScope?.allow ?? []), ...(change?.files.map((f) => f.path) ?? [])];
 		const relevant = relevantLessons(lessons, args.task, targetFiles);
 		if (relevant) prompt = `【相关已验证记录，仅供参考】\n${relevant}\n\n${prompt}`;
+		try {
+			const repoMem = retrieveRepoMemory(config.workdir, args.task, targetFiles);
+			if (repoMem) prompt = `【本仓库跨会话长期记忆，复用前请以当前代码为准】\n${repoMem}\n\n${prompt}`;
+		} catch {}
 	}
 	// API 成员的子对话本身是持久的：重放时按同一个提交接着等，不需要「中断后续接」的提示
 	if (startedBefore && adapter.canResume && !agent.api) {
@@ -561,7 +567,11 @@ export async function runDispatch(kind: AgentKind, command: string[], deps: Disp
 				onSession: noteSession,
 			});
 		} else {
-			const argv = [...command.slice(1), ...adapter.buildArgs({ resumeId, newSessionId: resumeId ? undefined : presetSession, model, extraArgs: agent.extraArgs })];
+			const effectivePermissionMode = readonlyMode ? "readonly" : agent.permissionMode;
+			const effectiveExtraArgs = effectivePermissionMode
+				? permissionArgsFor(kind, effectivePermissionMode, agent.extraArgs)
+				: agent.extraArgs;
+			const argv = [...command.slice(1), ...adapter.buildArgs({ resumeId, newSessionId: resumeId ? undefined : presetSession, model, extraArgs: effectiveExtraArgs })];
 			const cliPrompt = readonlyMode ? `【只读模式】仅查阅与分析代码，不要修改工作区文件或提交更改。\n\n${prompt}` : prompt;
 			const proxyInjected = deps.proxy?.cliEnvFor(kind, {
 				taskId: args.task_id ?? io.taskId,

@@ -96,6 +96,7 @@ export class JobHub extends EventEmitter {
 	private controllers = new Map<string, { controller: AbortController; by?: "user" | "orchestrator" }>();
 	private lines = new Map<string, string[]>();
 	private states = new Map<string, { state: CliRuntimeState; detail?: string; updatedAt: number }>();
+	private stdinWriters = new Map<string, (text: string) => boolean>();
 	/** 正在执行的会话：同一个会话不能同时被两次派工续接 */
 	readonly busySessions = new Map<string, string>();
 	/** 进程正在关闭：被打断的派工不收尾，重启后续接 */
@@ -112,7 +113,36 @@ export class JobHub extends EventEmitter {
 		const entry = this.controllers.get(id);
 		this.controllers.delete(id);
 		this.states.delete(id);
+		this.stdinWriters.delete(id);
 		return entry?.by;
+	}
+
+	attachStdin(id: string, writer: (text: string) => boolean): void {
+		this.stdinWriters.set(id, writer);
+	}
+
+	canSendInput(id: string): boolean {
+		return this.running(id) && this.stdinWriters.has(id);
+	}
+
+	sendInput(id: string, text: string): boolean {
+		const writer = this.stdinWriters.get(id);
+		if (!writer || !this.running(id)) return false;
+		const sent = writer(text);
+		if (!sent) return false;
+		const preview = text.replace(/\r?\n/g, " ").trim().slice(0, 60);
+		if (preview) this.output(id, `[人工响应] 已向子进程写入：${preview}`);
+		this.setRuntimeState(id, "working");
+		return true;
+	}
+
+	blockedJobs(): Array<{ id: string; state: CliRuntimeState; detail?: string; canInput: boolean; updatedAt: number }> {
+		const out: Array<{ id: string; state: CliRuntimeState; detail?: string; canInput: boolean; updatedAt: number }> = [];
+		for (const [id, st] of this.states.entries()) {
+			if (!this.running(id) || st.state === "working") continue;
+			out.push({ id, state: st.state, ...(st.detail ? { detail: st.detail } : {}), canInput: this.stdinWriters.has(id), updatedAt: st.updatedAt });
+		}
+		return out;
 	}
 
 	setRuntimeState(id: string, state: CliRuntimeState, detail?: string): void {

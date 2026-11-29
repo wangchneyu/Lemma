@@ -64,11 +64,15 @@ export interface ModelOption {
 	price?: Price;
 }
 
+export type CliPermissionMode = "readonly" | "workspace" | "auto";
+
 export interface AgentConfig {
 	name?: string;
 	instructions?: string;
 	/** code: existing worktree/check flow; none: conversation and results only. */
 	workspace?: "code" | "none";
+	/** CLI 权限模式：readonly 只读检查 / workspace 隔离目录放行编辑 / auto 全自动确认 */
+	permissionMode?: CliPermissionMode;
 	enabled: boolean;
 	/** 给总调度看的角色说明 */
 	description: string;
@@ -408,6 +412,7 @@ export function normalizeConfig(raw: Partial<AppConfig>, path = "pi-agent.config
 		if (!["code", "none"].includes(merged.workspace!)) throw new Error(`成员 ${kind} 的 workspace 需要 code 或 none。`);
 		if (!Array.isArray(merged.models) || merged.models.some((m) => !m || typeof m.id !== "string" || !m.id.trim() || !["economy", "standard", "premium"].includes(m.tier))) throw new Error(`成员 ${kind} 的 models 需要有效模型 ID 和 tier。`);
 		if (typeof merged.enabled !== "boolean" || typeof merged.description !== "string" || !Array.isArray(merged.extraArgs) || merged.extraArgs.some((arg) => typeof arg !== "string")) throw new Error(`成员 ${kind} 的开关、说明或附加参数无效。`);
+		if (merged.permissionMode !== undefined && !["readonly", "workspace", "auto"].includes(merged.permissionMode)) throw new Error(`成员 ${kind} 的 permissionMode 需要为 readonly、workspace 或 auto。`);
 		if (merged.defaultModel !== undefined && (typeof merged.defaultModel !== "string" || !merged.defaultModel.trim())) throw new Error(`成员 ${kind} 需要有效 defaultModel。`);
 		if (!Number.isFinite(merged.timeoutMinutes) || merged.timeoutMinutes <= 0 || !Number.isSafeInteger(merged.maxOutputChars) || merged.maxOutputChars < 1) throw new Error(`成员 ${kind} 的超时和结果长度需要为正数。`);
 		if (merged.api) {

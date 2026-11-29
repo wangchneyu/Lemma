@@ -7,9 +7,12 @@ export interface RunOptions {
 	args: string[];
 	cwd: string;
 	stdin?: string;
+	keepStdinOpen?: boolean;
 	env?: NodeJS.ProcessEnv;
 	timeoutMs?: number;
 	signal?: AbortSignal;
+	/** 仅 keepStdinOpen=true 时触发：提供向子进程安全写入确认/输入的函数 */
+	onReady?: (controls: { writeStdin: (text: string) => boolean; closeStdin: () => void }) => void;
 	/** 每收到一行 stdout / stderr 调用一次 */
 	onLine?: (line: string, stream: "stdout" | "stderr") => void;
 }
@@ -130,12 +133,15 @@ export function runCli(options: RunOptions): Promise<RunResult> {
 		};
 		options.signal?.addEventListener("abort", onAbort, { once: true });
 
+		let childClosed = false;
 		child.on("error", (error) => {
+			childClosed = true;
 			if (timer) clearTimeout(timer);
 			options.signal?.removeEventListener("abort", onAbort);
 			reject(error);
 		});
 		child.on("close", (code) => {
+			childClosed = true;
 			if (timer) clearTimeout(timer);
 			options.signal?.removeEventListener("abort", onAbort);
 			for (const stream of ["stdout", "stderr"] as const) {
@@ -147,7 +153,27 @@ export function runCli(options: RunOptions): Promise<RunResult> {
 		child.stdin.on("error", () => {
 			/* 子进程可能不读 stdin 就退出了 */
 		});
-		child.stdin.end(options.stdin ?? "");
+		if (options.keepStdinOpen) {
+			if (options.stdin) child.stdin.write(options.stdin);
+			options.onReady?.({
+				writeStdin: (text: string) => {
+					if (childClosed || child.stdin.destroyed || !child.stdin.writable) return false;
+					try {
+						child.stdin.write(text);
+						return true;
+					} catch {
+						return false;
+					}
+				},
+				closeStdin: () => {
+					if (!childClosed && !child.stdin.destroyed) {
+						try { child.stdin.end(); } catch {}
+					}
+				},
+			});
+		} else {
+			child.stdin.end(options.stdin ?? "");
+		}
 	});
 }
 

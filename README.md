@@ -30,65 +30,77 @@
 | **并行改完代码手动合并冲突灾难** | **多 Worktree 三方联合集成（`wait: true`）**<br>并行任务在独立 Git worktree 推进，通过 `integrate_changes(..., wait: true)` 基于 Pi Durable `sleep`/`checkpoint` 原生阻塞完成三方合流、`autonomy.checks` 联合测试与 `repair_integration` | 将冲突检测与联合验证收束至独立可回退集成分支 |
 | **跑一半崩溃丢状态、或 CLI / API 混用割裂** | **Durable 持久化 + 异构 CLI/API 混编 + 人工闸门**<br>全量状态与 `lemma.delivery.v1` 结构化交接（按需分页 `read_result`）存于 Pi Durable + SQLite；支持重推理总控 + 高吞吐 Flash + 本机 CLI 混编；合并与推送由终端人类拍板 | 进程中断后可通过 `/task inspect\|resume\|supply\|reassign` 无损续接 |
 
+### 生态位对比：为什么选 Lemma？
+
+| 维度 | 单个编码 CLI | 桌面多开工作台（ADE） | **Lemma（引理）** |
+|---|---|---|---|
+| **协作方式** | 1 人 ↔ 1 个 Agent | 1 人同时盯 N 个独立窗口、手动拆单 | **1 人 → 总控 → DAG 团队协同**（拆单、并行、盲审、集成） |
+| **可靠性与持久化** | 会话中断易丢上下文 | 依赖前端/PTY 存活 | **Pi Durable 状态机 + SQLite**（断点续跑 + 跨会话仓库记忆） |
+| **代码合并** | 手动合并或直接改工作区 | 独立 worktree + 人工逐个合并 | **独立 worktree + 三方联合集成检查 + 人工拍板合并** |
+| **模型与限流** | 绑定单一订阅或单一厂商 | 手动查看额度并切号 | **内置本地统一网关**（多 Key 粘性轮转、429 冷却降级、跨协议桥接、出站脱敏） |
+
 > 核心架构图示、消融对照见下方**可视化分析**，完整数据记录见 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)。
 
-## 快速开始
+## 60 秒快速开始
 
 - **环境要求**：Node.js ≥ 22.19、Git（worktree 隔离需要）；Windows 建议使用 Windows Terminal + PowerShell 7。
-- **成员准备**：支持 Claude / Codex / Gemini 本机 CLI（需提前各自登录），也支持直接配置 OpenAI / Anthropic 兼容 API 成员（见 [成员使用说明](docs/custom-agents.md)）。
+- **成员支持**：Claude / Codex / Gemini 本机 CLI（提前各自登录），以及任意 OpenAI / Anthropic 兼容 API（DeepSeek、GLM、Kimi、中转站，见 [成员使用说明](docs/custom-agents.md)）。
 
 ```bash
-# 方式一：通过 npm 全局安装（任意项目目录直接敲 lemma 启动）
+# 1. 全局安装（国内镜像若未同步可加 --registry=https://registry.npmjs.org/）
 npm install -g lemma-agent
+
+# 2. 进入任意项目目录启动（自动打开 ⊢ 终端与本地后台网页，零污染集中隔离数据至 ~/.lemma/）
 cd your-project && lemma
 
-# 若本机默认使用国内镜像且尚未同步新版本，可显式指定官方源安装
-npm install -g lemma-agent --registry=https://registry.npmjs.org/
-
-# 或免安装直接运行 / 查看与直达本机纳管项目
-npx lemma-agent
-lemma projects
-lemma --project=<编号|名称|路径>
-
-# 方式二：从源码克隆本地开发（Node 原生 TypeScript 直跑）
-git clone https://github.com/wangchneyu/Lemma.git pi-agent
-cd pi-agent
-npm install
-npm start
+# 3. 首次使用执行底栏向导 /onboarding，↑↓ 选择服务商或导入多把 Key 组成防 429 池即可开干！
 ```
 
-> 直接运行 `lemma` 或 `npm start` 均默认启动交互终端与本地后台网页（`--no-web` 关闭网页，`--plain` 切换纯文本，`lemma "任务"` 单次运行后退出，`lemma --help` / `lemma --version` 查看说明与版本）。
+<details>
+<summary>其他启动方式与源码开发命令（npx / --project / --resume / npm start）</summary>
 
-首次使用在终端执行 `/setup` 配置总调度模型与凭据，用 `/agent add` 管理 API 成员；可用 `npm run check`（会产生真实调用）验证各成员连通性。API 密钥经隐藏输入存入本机 `~/.lemma/credentials.json`，配置文件与网页响应仅保留引用。
+```bash
+npx lemma-agent                    # 免安装直接运行
+lemma --resume <sessionId>         # 恢复指定历史会话（退出 TUI 后也会打印恢复命令）
+lemma projects                     # 查看本机已纳管项目清单
+lemma --project=<编号|名称|路径>    # 直达指定项目（--no-web 关网页 · --plain 纯文本）
+
+# 源码开发模式（Node 原生 TypeScript 直跑）
+git clone https://github.com/wangchneyu/Lemma.git pi-agent
+cd pi-agent && npm install && npm start
+```
+
+</details>
+
+> **零明文泄漏安全约定**：API Key 与 Relay Token 通过掩码输入加密/隔离保存在 `~/.lemma/credentials.json`，配置文件与后台接口仅保留引用。
 
 ## 终端速查
 
 | 类别 | 常用命令与快捷键 |
 |---|---|
-| 任务与协作 | `/tasks` `/ready` `/jobs` `/jobs cancel <ID\|all>` `/workflow pause\|resume` `/task inspect\|resume\|supply\|reassign\|cancel` `/goal` |
-| 项目管理与隔离 | `/projects` `/project use <编号\|名\|路径>` `/project init` `/project remove <名称>`（未配局部 `storage` 时运行库集中存 `~/.lemma/projects/`） |
-| 代码隔离与集成 | `/changes` `/diff <ID>` `/apply [ID\|all]`（交互确认）/ `/drop <ID>` `/clean` `/integrate create\|list\|show\|rerun\|repair\|cancel` |
-| 成员与规范 | `/setup` `/agents` `/agent add\|edit\|enable\|disable\|model\|key` `/tool` `/mcp` `/rules [init\|sync]` `/limits edit` |
-| 会话与终端交互 | `/session new\|use\|rename` `/sessions` `/abort [all]` `/continue` `/compact` `/usage` `/web`<br>`Ctrl+K` 会话与只读子对话 · `Ctrl+L` (`/model`) 切换模型 · `Alt+C` (`/tree`) 关系树 · `Ctrl+T` (`/taskgraph`) 原生任务面板 · `Ctrl+N`/`Ctrl+O` 新建/切换会话 · `Ctrl+E` 展开输出 · `Alt+T` 思考块 |
+| 引导与网关 | `/onboarding`（底部交互引导：多 Key 轮转池 / 云端托管 / 跨协议桥接） `/setup` `/model`（`Ctrl+L`） |
+| 会话与记忆 | `/clear`（新空上下文会话，旧会话保留在 `/resume`） `/resume`（`Ctrl+K` 搜索/切回会话） `/new` `/sessions` `/session new\|use\|rename` `/memory [list\|add\|forget\|clear]` `/learn` |
+| 任务与协作 | `/fast [成员ID\|readonly] <任务>` `/tasks` `/ready` `/jobs` `/jobs cancel <ID\|all>` `/workflow pause\|resume` `/task inspect\|resume\|supply\|reassign\|cancel` `/goal` |
+| 改动与集成 | `/changes` `/diff <ID>` `/apply [ID\|all]`（底部交互确认，不自动 commit）/ `/drop <ID>` `/clean` `/integrate create\|list\|show\|rerun\|repair\|cancel` |
+| 成员与规范 | `/agents` `/agent add\|edit\|enable\|disable\|model\|key` `/tool` `/mcp` `/rules [init\|sync]` `/limits edit` |
+| 快捷操作 | `Enter` 发送 · `Ctrl+J` 换行 · 滚轮/`PgUp`/`PgDn` 翻阅 · `Alt+End` 回最新 · `Ctrl+K` 会话 · `Ctrl+L` 模型 · `Alt+C` 关系树 · `Ctrl+T` 任务面板 · `Ctrl+E` 展开输出 · `Alt+T` 思考块 · `/exit` 干净退屏 |
 
 ## 本地后台网页
 
-网页与终端共享同一套 Harness 状态（仅监听 `127.0.0.1` 并校验 Host/Origin，不可跨站控制或从网页直接派发新任务）：
+网页与终端共享同一套 Harness 状态（仅监听 `127.0.0.1` 并校验 Host/Origin，不可跨站控制）：
 
-- **工作台**：**总览**（桑基流向图、实时派工与执行中状态）、**项目**（四格控制台、自适应分工看板、目标与角色分工）、**任务图谱 (`#/dag`)**、**协作时间线 (`#/topology`)**、**运行记录**。
-- **明细与版本管理**：**派工明细**（实时输出/详情抽屉）、**改动**（GitLens 风格多仓库提交图谱、差异审阅与受控推送管理）、**成员会话**、**用量**。
-- **团队与设置**：**成员**（启停与模型切换）、**Agent 规范**（项目/用户级规则一致性扫描与只读查看）、**配置**（模型、预算与按仓库匹配的自动验收编辑器）。
+- **总览与项目**：总览页实时展示**本地代理网关观测**（TTFT/TPS 中位、缓存命中率、通道健康与 429 冷却倒计时、脱敏审计与本机发现账号）和 CLI 运行子状态（等待输入/需登录/触发限流）；项目页含四格控制台、自适应分工看板、目标与角色分工。
+- **Git 工作台 (`#/changes`)**：GitLens 风格多仓库地铁提交图谱、Diff 代码行 `+` **行级批注一键打回修改**、**Commit / PR / `gh` 一键草稿**、联合集成检查与受控推送人工闸门。
+- **可观测与设置**：任务图谱 (`#/dag`)、协作时间线 (`#/topology`)、运行记录、派工明细、成员会话、用量、成员、Agent 规范扫描，以及含首次引导弹窗的配置面板。
 
 ## 本地统一模型代理网关（可选）
 
-在 `pi-agent.config.json` 中启用 `proxy`（默认关闭，不干扰原生 CLI OAuth 登录态）后，Lemma 会在本机回环地址 `127.0.0.1:8787` 挂载统一模型代理路由（`--no-web` 或单轮命令模式下自动退回轻量独立回环监听）：
+启用 `proxy`（可通过 `/onboarding` 一键开启）后，Lemma 在 `127.0.0.1:8787` 挂载统一模型代理网关（`--no-web` 或单轮命令模式下自动使用独立回环端口）：
 
-- **多协议网关入口**：暴露 `/proxy/anthropic/*`、`/proxy/openai/*`、`/proxy/gemini/*` 及 `/proxy/member/<kind>/*`，支持非流式 JSON 与 SSE 响应透传（保留 Host 防 DNS 重绑定与本地占位令牌校验）。
-- **双路由模式（BYOK 粘性轮转 & Hosted Relay）**：
-  - `byok`（本地多 Key 池）：在 `proxy.upstreams.<protocol>.apiKeys` 或成员 `api.credentials` 配置多个密钥后，按任务/会话做 Prompt Cache 粘性路由；遇到 `429`/额度错误时自动记录 `Retry-After` 冷却并无缝切换下一个健康密钥。
-  - `relay`（托管中转）：配置 `proxy.relay.url` 与鉴权令牌后，自动附加 `x-lemma-task-id`、`x-lemma-session-id`、`x-lemma-member` 与 `Authorization` 请求头转发至远端中转池。
-- **CLI 流量接管（`captureCli`）**：启动 `claude`、`codex`、`gemini` 子进程时临时注入 `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` / `GOOGLE_GEMINI_BASE_URL` 与本地占位令牌，不修改用户全局 `~/.claude` / `~/.codex` / `~/.gemini` 配置。
-- **出站脱敏与实时预算熔断**：发送上游前使用 HMAC 确定性占位符（`{{LEMMA_SECRET_*}}`）脱敏 API Key、私钥、`.env` 凭据与连接串密码（保持 Prompt Cache 命中）；同时实时提取 SSE/JSON 用量写入 `CostLedger` / `RunBudget`，超出 `budget.perRunUsd` 直接在代理层返回 `429` 熔断。
+- **多通道路由与跨协议故障切换（`proxy.groups`）**：支持 `rotate`（按会话 Prompt Cache 粘性轮转 + SHA-256 哈希落盘）与 `order`（主备容灾）；主上游遇 `429` 自动记录 `Retry-After` 冷却，支持同类多 Key 切换或**跨协议降级**（如 Anthropic 主通道 429 自动降级至 DeepSeek/OpenAI 兼容渠道）。
+- **轻量协议桥接 & 模型映射（`anthropicBridge` / `modelMap` / `compactModel`）**：支持用 OpenAI 兼容 API（如 DeepSeek、GLM、Kimi）无缝驱动本机 Claude CLI，支持保留 `tool_use` SSE 流及压缩请求降级到轻量模型，并自动在 400 签名报错时剥离跨渠道思考签名重发。
+- **本机账号发现 & 出站防泄密（`mask` / `warn` / `block`）**：自动识别 `~/.claude`、`~/.codex`、`~/.gemini`、`.env`（绝不暴露明文）；请求出站前通过 HMAC 占位符脱敏 API Key、私钥与连接串密码；超出 `budget.perRunUsd` 直接在代理层返回 `429` 熔断。
+- **Hosted Relay & `/proxy/member/<kind>`**：支持接入云端托管平台，单一 Token 驱动全部 CLI/API 成员并按通道汇总花费。
 
 ```jsonc
 {
@@ -97,11 +109,15 @@ npm start
     "mode": "byok", // 或 "relay"
     "captureCli": { "claude": true, "codex": true, "gemini": true },
     "sticky": { "enabled": true, "ttlSeconds": 300, "cooldownSeconds": 60 },
-    "redact": { "enabled": true, "restoreInResponse": false, "allowlist": [] },
-    "upstreams": {
-      "anthropic": { "baseUrl": "https://api.anthropic.com", "apiKeys": [] },
-      "openai": { "baseUrl": "https://api.openai.com", "apiKeys": [] },
-      "gemini": { "baseUrl": "https://generativelanguage.googleapis.com", "apiKeys": [] }
+    "redact": { "enabled": true, "action": "mask", "restoreInResponse": false, "allowlist": [] },
+    "groups": {
+      "anthropic": {
+        "strategy": "order",
+        "targets": [
+          { "name": "claude-main", "protocol": "anthropic" },
+          { "name": "deepseek-backup", "protocol": "openai", "baseUrl": "https://api.deepseek.com", "model": "deepseek-chat" }
+        ]
+      }
     }
   }
 }

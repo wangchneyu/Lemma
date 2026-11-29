@@ -1,5 +1,5 @@
 // 成员执行适配器：保留 CLI 协议，API 成员通过独立的 Durable 子会话执行。
-import type { AgentConfig, AgentKind, BuiltinAgentKind } from "./config.ts";
+import type { AgentConfig, AgentKind, BuiltinAgentKind, CliPermissionMode } from "./config.ts";
 
 export interface Invocation {
 	/** 新会话时预先指定的会话 ID（仅 Claude 支持） */
@@ -38,6 +38,56 @@ export interface AgentAdapter {
 	/** 解析一行实时输出：返回给人看的进度摘要，以及其中出现的会话 ID */
 	progress(line: string): { summary?: string; sessionId?: string; model?: string };
 	parse(stdout: string, stderr: string, exitCode: number | null): ParsedResult;
+}
+
+/** 按声明式 permissionMode 安全重写各 CLI 的权限/沙箱参数，清除冲突的旧标志 */
+export function permissionArgsFor(kind: AgentKind, mode: CliPermissionMode, extraArgs: string[]): string[] {
+	const cleaned: string[] = [];
+	for (let i = 0; i < extraArgs.length; i++) {
+		const arg = extraArgs[i]!;
+		if (kind === "claude") {
+			if (arg === "--dangerously-skip-permissions") continue;
+			if (arg === "--permission-mode") {
+				i++;
+				continue;
+			}
+			if (arg.startsWith("--permission-mode=")) continue;
+		} else if (kind === "codex") {
+			if (arg === "--full-auto") continue;
+			if (arg === "--sandbox" || arg === "-s") {
+				i++;
+				continue;
+			}
+			if (arg.startsWith("--sandbox=")) continue;
+			if (arg === "-c" && /^sandbox_mode\s*=/.test(extraArgs[i + 1] ?? "")) {
+				i++;
+				continue;
+			}
+		} else if (kind === "gemini") {
+			if (arg === "--yolo" || arg === "-y") continue;
+			if (arg === "--approval-mode") {
+				i++;
+				continue;
+			}
+			if (arg.startsWith("--approval-mode=")) continue;
+		}
+		cleaned.push(arg);
+	}
+	if (kind === "claude") {
+		const mapped = mode === "readonly" ? "plan" : mode === "auto" ? "bypassPermissions" : "acceptEdits";
+		return ["--permission-mode", mapped, ...cleaned];
+	}
+	if (kind === "codex") {
+		if (mode === "auto") return ["--full-auto", ...cleaned];
+		const mapped = mode === "readonly" ? 'sandbox_mode="read-only"' : 'sandbox_mode="workspace-write"';
+		return ["-c", mapped, ...cleaned];
+	}
+	if (kind === "gemini") {
+		const mapped = mode === "readonly" ? "default" : mode === "auto" ? "yolo" : "auto_edit";
+		if (!cleaned.includes("--skip-trust")) cleaned.push("--skip-trust");
+		return ["--approval-mode", mapped, ...cleaned];
+	}
+	return [...extraArgs];
 }
 
 function short(value: unknown, max = 100): string {

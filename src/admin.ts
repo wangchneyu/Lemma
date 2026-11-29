@@ -40,6 +40,7 @@ import { prepareRecovery, type RecoveryRequest } from "./task-recovery.ts";
 import { AgentSessions, RunBudget } from "./tools.ts";
 import { UxTelemetry, appendUxEvent, computeUxMetrics } from "./ux-telemetry.ts";
 import { Learning } from "./learning.ts";
+import { addRepoMemory, loadRepoMemory, removeRepoMemory, type RepoMemoryKind } from "./repo-memory.ts";
 import { Integrations, integrationSummary } from "./integrations.ts";
 import { readyTasks } from "./task-readiness.ts";
 import { Workflow } from "./task-workflow.ts";
@@ -543,10 +544,12 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 			.sort((a, b) => Number(b.status === "running") - Number(a.status === "running") || b.startedAt - a.startedAt)
 			.map((j) => {
 				const rt = j.status === "running" ? app.jobs.runtimeState(j.id) : undefined;
+				const canInput = j.status === "running" ? app.jobs.canSendInput(j.id) : false;
 				return {
 					...j,
 					waiter: undefined,
 					output: j.status === "running" ? app.jobs.recent(j.id).slice(-20) : undefined,
+					canInput,
 					...(rt ? { runtimeState: rt.state, runtimeDetail: rt.detail } : {}),
 				};
 			});
@@ -769,6 +772,7 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 			storage: config.storage,
 			conversation: { ...(options.session ?? { id: "default", title: "默认会话" }), controllerId: String(root.id) },
 			autonomy: { ...config.autonomy, learning: await harness.snapshot(Learning, context) },
+			repoMemoryCount: loadRepoMemory(config.workdir).entries.length,
 			lead: config.lead,
 			execution: { maxConcurrent: 8, perMember: 4, perService: 8, ...config.execution },
 			entries: entryCount,
@@ -1063,6 +1067,30 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				return sendJson(res, 200, { file: meta, text: file.text, truncated: file.truncated });
 			}
 			if (url.pathname === "/api/topology" && req.method === "GET") return sendJson(res, 200, await topology(Math.min(Math.max(Number(url.searchParams.get("limit")) || 40, 5), 200)));
+			if (url.pathname === "/api/memory" && req.method === "GET") {
+				return sendJson(res, 200, loadRepoMemory(config.workdir));
+			}
+			if (url.pathname === "/api/memory" && req.method === "POST") {
+				const body = await readControlBody(req, 16384);
+				const kind = String(body.kind ?? "convention").trim() as RepoMemoryKind;
+				if (!["command", "pitfall", "convention"].includes(kind)) {
+					throw new HttpError(400, "kind 需要为 command、pitfall 或 convention");
+				}
+				const summary = typeof body.summary === "string" ? body.summary.trim() : "";
+				if (!summary) throw new HttpError(400, "summary 不能为空");
+				const files = Array.isArray(body.files) ? body.files.map((x) => String(x).trim()).filter(Boolean) : undefined;
+				const entry = addRepoMemory(config.workdir, { kind, summary, files, source: "manual" });
+				options.notify?.(`后台网页：已保存仓库记忆 ${entry.id}`);
+				return sendJson(res, 200, { ok: true, entry });
+			}
+			const memDel = url.pathname.match(/^\/api\/memory\/([^/]+)$/);
+			if (memDel && req.method === "DELETE") {
+				const id = decodeURIComponent(memDel[1]!);
+				const ok = removeRepoMemory(config.workdir, id);
+				if (!ok) throw new HttpError(404, `找不到记忆 ${id}`);
+				options.notify?.(`后台网页：已删除仓库记忆 ${id}`);
+				return sendJson(res, 200, { ok: true });
+			}
 			if (url.pathname === "/api/jobs" && req.method === "GET") return sendJson(res, 200, { jobs: jobList() });
 			// 取消后台派工（控制操作，和「中止本轮」同级）
 			const jobCancel = url.pathname.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
@@ -1074,6 +1102,29 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				const r = await app.jobs.cancel(id, "user", context);
 				if (r === "cancelled") options.notify?.(`后台网页：已取消后台派工 ${id}`);
 				return sendJson(res, r === "not_found" ? 404 : 200, { ok: r === "cancelled", result: r });
+			}
+			const jobRespond = url.pathname.match(/^\/api\/jobs\/([^/]+)\/respond$/);
+			if (jobRespond && req.method === "POST") {
+				const body = await readControlBody(req, 4096);
+				const id = decodeURIComponent(jobRespond[1]!);
+				const action = String(body.action ?? "").trim();
+				if (!["approve", "deny", "input", "cancel"].includes(action)) {
+					throw new HttpError(400, "action 需要为 approve、deny、input 或 cancel");
+				}
+				if (action === "cancel") {
+					const r = await app.jobs.cancel(id, "user", context);
+					if (r === "not_found") throw new HttpError(404, `找不到后台派工 ${id}`);
+					if (r === "cancelled") options.notify?.(`后台网页：已取消受阻派工 ${id}`);
+					return sendJson(res, 200, { ok: r === "cancelled", action, result: r });
+				}
+				const payload = action === "approve" ? "y\n" : action === "deny" ? "n\n" : `${String(body.text ?? "").replace(/\r?\n/g, " ")}\n`;
+				if (action === "input" && !payload.trim()) throw new HttpError(400, "action=input 需要提供 text");
+				const sent = app.jobs.sendInput(id, payload);
+				if (!sent) {
+					throw new HttpError(409, "该成员当前为非交互模式（stdin 已关闭），无法直接写入确认；可点击中止后调整 permissionMode 重试。");
+				}
+				options.notify?.(`后台网页：已向后台派工 ${id} 发送交互响应（${action}）`);
+				return sendJson(res, 200, { ok: true, action });
 			}
 			if (url.pathname === "/api/changes" && req.method === "GET") return sendJson(res, 200, { changes: changes.list() });
 			if (url.pathname === "/api/git/repos" && req.method === "GET") {

@@ -27,6 +27,7 @@ import { controllerModels, nativeModelCatalog, selectControllerModel, restoreCon
 import { colors as c, follow, setOutputSink, writeLine as log } from "./printer.ts";
 import { AgentSessions, RunBudget } from "./dispatch.ts";
 import { Learning } from "./learning.ts";
+import { addRepoMemory, clearRepoMemory, loadRepoMemory, removeRepoMemory, type RepoMemoryKind } from "./repo-memory.ts";
 import { Results, resultPage } from "./results.ts";
 import { Operations, operationList, resolveOperation } from "./operations.ts";
 import { CostLedger, Resources, resourceSnapshot } from "./resources.ts";
@@ -479,6 +480,20 @@ async function jobsCommand(arg: string) {
 	const targetApp = app, targetHarness = harness;
 	const [sub, target = ""] = arg.split(/\s+/, 2);
 	const jobs = await jobList(targetHarness);
+	if (sub === "respond") {
+		const parts = arg.trim().split(/\s+/).slice(1);
+		const id = parts[0] ?? "";
+		const replyRaw = parts.slice(1).join(" ").trim();
+		if (!id || !replyRaw) return log(c.dim("用法：/jobs respond <编号> <y|n|cancel|文本>"));
+		if (replyRaw === "cancel") {
+			const r = await targetApp.jobs.cancel(id, "user", context);
+			return log(r === "cancelled" ? c.yellow(`已取消 ${id}`) : r === "not_running" ? c.dim(`${id} 已经结束`) : c.red(`没有后台派工 ${id}`));
+		}
+		const payload = replyRaw === "y" || replyRaw === "yes" ? "y\n" : replyRaw === "n" || replyRaw === "no" ? "n\n" : `${replyRaw}\n`;
+		if (targetApp.jobs.sendInput(id, payload)) log(c.green(`已向 ${id} 写入交互响应。`));
+		else log(c.yellow(`${id} 当前 stdin 已关闭，无法直接写入确认；可执行 /jobs cancel ${id} 中止后调整 permissionMode 重试。`));
+		return;
+	}
 	if (sub === "cancel") {
 		const ids = target === "all" ? jobs.filter((j) => j.status === "running").map((j) => j.id) : [target];
 		if (!ids[0]) return log(c.dim(target === "all" ? "没有进行中的后台派工。" : "用法：/jobs cancel <编号|all>"));
@@ -820,6 +835,47 @@ async function command(line: string): Promise<boolean> {
 		for (const lesson of learning?.lessons.slice(-5) ?? []) log(`已验证记录：${lesson.task} · ${lesson.checks.join("、")} · ${lesson.repairs} 次修复 · 改动 ${lesson.changeId ?? "未知"}${lesson.resolution ? `\n  ${lesson.resolution.slice(0, 200)}` : ""}`);
 		return true;
 	}
+	if (line === "/memory" || line.startsWith("/memory ")) {
+		const tokens = line.slice(7).trim().split(/\s+/).filter(Boolean);
+		const sub = tokens[0] ?? "list";
+		if (sub === "list") {
+			const doc = loadRepoMemory(config.workdir);
+			if (!doc.entries.length) {
+				log(c.dim("当前仓库暂无跨会话长期记忆（可通过 /memory add <说明> 手动记录，或由自动修复通过验证后自动沉淀）。"));
+				return true;
+			}
+			log(c.cyan(`跨会话仓库记忆（${doc.entries.length} 条）：`));
+			doc.entries.forEach((e, i) => {
+				const files = e.files?.length ? c.dim(` (${e.files.slice(0, 3).join(", ")})`) : "";
+				log(`  ${i + 1}. [${e.kind}] ${c.dim(e.id)} · ${e.summary}${files}`);
+			});
+			return true;
+		}
+		if (sub === "add") {
+			const restTokens = tokens.slice(1);
+			const maybeKind = restTokens[0];
+			const hasKind = maybeKind === "command" || maybeKind === "pitfall" || maybeKind === "convention";
+			const kind: RepoMemoryKind = hasKind ? maybeKind : "convention";
+			const text = (hasKind ? restTokens.slice(1) : restTokens).join(" ").trim();
+			if (!text) throw new Error("用法：/memory add [command|pitfall|convention] <内容>");
+			const entry = addRepoMemory(config.workdir, { kind, summary: text, source: "manual" });
+			log(c.green(`已记住 [${entry.kind}] ${entry.id} · ${entry.summary}`));
+			return true;
+		}
+		if (sub === "forget" || sub === "del" || sub === "rm") {
+			const target = tokens[1] ?? "";
+			if (!target) throw new Error("用法：/memory forget <编号或ID>");
+			const ok = removeRepoMemory(config.workdir, target);
+			log(ok ? c.yellow(`已遗忘记忆 ${target}。`) : c.red(`未找到记忆 ${target}。`));
+			return true;
+		}
+		if (sub === "clear") {
+			const removed = clearRepoMemory(config.workdir);
+			log(c.yellow(`已清空当前仓库的 ${removed} 条跨会话记忆。`));
+			return true;
+		}
+		throw new Error("用法：/memory [list | add [command|pitfall|convention] <内容> | forget <编号或ID> | clear]");
+	}
 	if (await changeCommand(line)) return true;
 	const [head, ...rest] = line.split(/\s+/);
 	const arg = rest.join(" ").trim();
@@ -1142,7 +1198,7 @@ async function startTui() {
 						if (closing || generation !== terminalGeneration) return;
 						if (switchingSession && text !== "/exit" && text !== "/quit") return log(c.dim("正在切换，命令未执行，请稍后重试。"));
 						// Task-owned 子对话由原派工管理，只允许查看或返回，不改变它的执行。
-						const readCommand = /^(?:\/help|\/history|\/thinking|\/ready|\/main|\/clear|\/resume|\/conversations|\/tree|\/taskgraph|\/conversation|\/id|\/projects?|\/sessions?|\/members|\/tasks|\/goal|\/jobs|\/changes|\/diff|\/usage|\/agents|\/web|\/learn|\/repair|\/exit|\/quit)(?:\s|$)/.test(text) && !/^\/jobs\s+cancel/.test(text);
+						const readCommand = /^(?:\/help|\/history|\/thinking|\/ready|\/main|\/clear|\/resume|\/conversations|\/tree|\/taskgraph|\/conversation|\/id|\/projects?|\/sessions?|\/members|\/tasks|\/goal|\/jobs|\/changes|\/diff|\/usage|\/agents|\/web|\/learn|\/memory(?:\s+list)?|\/repair|\/exit|\/quit)(?:\s|$)/.test(text) && !/^\/jobs\s+(?:cancel|respond)/.test(text);
 						if (readingChild && !readCommand) return log(c.yellow("子对话为只读查看；请先 /main 返回总控再执行控制命令。"));
 						const bindsView = /^\/(?:sessions?|conversations|tree|main|clear|resume)(?:\s|$)/.test(text);
 						if (!bindsView) activeTerminalCommands++;
