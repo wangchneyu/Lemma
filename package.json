@@ -1,6 +1,6 @@
 {
   "name": "lemma-agent",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "description": "Lemma: durable local multi-agent coding orchestration with isolated worktrees, blind review, and verified integration",
   "bin": {
     "lemma": "bin/lemma.mjs"

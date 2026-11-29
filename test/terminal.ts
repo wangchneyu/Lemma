@@ -87,8 +87,8 @@ try {
 	assert.ok(ui.editor instanceof CustomEditor);
 	check(terminal.active && frame().includes("Lemma") && !frame().includes("演示模式"), "新版终端可以启动并显示 Lemma 品牌");
 	check(
-		frame().includes("frontend") && frame().includes("总控 CID:controller-123"),
-		"固定栏显示会话名称与总控对话 ID，区分会话与成员上下文",
+		frame().includes("frontend") && frame().includes("faux-orchestrator"),
+		"欢迎区显示当前会话名称与总控模型",
 	);
 	ui.editor.setText("中文草稿🙂，不要被日志覆盖");
 	const cursor = ui.editor.getCursor();
@@ -493,8 +493,24 @@ try {
 	check(true, "协作卡片隐藏长参数并可原生展开，中断与未配置模型显示对应下一步");
 	for (const width of [1, 2, 8, 18, 42, 80, 120]) {
 		assert(visibleWidth(terminalRow("中文🙂会话标题", "模型与预算 $0.000", width)) <= width);
-		assert(conversationWelcome(width, false).every((line) => visibleWidth(line) <= width));
+		assert(conversationWelcome(width, false, {
+			version: "1.1.4",
+			model: "orchestrator/deepseek-chat",
+			keySource: "环境变量 DEEPSEEK_API_KEY",
+			workdir: process.cwd(),
+			agents: ["claude", "deepseek"],
+			proxyEnabled: true,
+		}).every((line) => visibleWidth(line) <= width));
 	}
+	const fullWelcome = conversationWelcome(100, false, {
+		version: "1.1.4",
+		model: "orchestrator/deepseek-chat",
+		keySource: "环境变量 DEEPSEEK_API_KEY",
+		workdir: process.cwd(),
+		agents: ["claude", "deepseek"],
+		proxyEnabled: true,
+	}).join("\n");
+	assert(fullWelcome.includes("Lemma") && fullWelcome.includes("/onboarding") && fullWelcome.includes("/clear") && fullWelcome.includes("/resume"));
 	const previews = resolve("data/terminal-preview"); mkdirSync(previews, { recursive: true });
 	ui.bind(binding); ui.applyConversation({ items: [{ id: 1300, type: "user", text: "请核对这份报告的数据，再整理需要补充的资料。" }, { id: 1301, type: "assistant", text: "已核对现有资料。\n\n- 已确认：金额与来源一致。\n- 待补充：第二条记录的日期。\n\n补充日期后可继续原任务，无需重做已验收部分。", toolCalls: [] }], live: idle });
 	ui.setStatus({ busy: false, jobs: ["J1 claude [等输入]"], spent: 0.12, budget: 3, pending: 1, proxy: { enabled: true, cooled: 2, retries: 1, blocked: 0 } });
@@ -517,4 +533,8 @@ try {
 	ui.stop();
 	ui.stop();
 }
-check(!terminal.active && terminal.output.includes("\x1b[?1049l"), "退出可重复清理，恢复终端主屏幕");
+const exitSeqIdx = terminal.output.lastIndexOf("\x1b[?1049l");
+check(
+	!terminal.active && exitSeqIdx >= 0 && !terminal.output.slice(exitSeqIdx).includes("输入消息"),
+	"退出可重复清理，恢复终端主屏幕且不向主屏幕吐出残影",
+);

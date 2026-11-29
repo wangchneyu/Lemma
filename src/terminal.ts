@@ -242,6 +242,10 @@ export interface TerminalBinding {
 	session?: string;
 	conversationId?: string;
 	conversationLabel?: string;
+	version?: string;
+	keySource?: string;
+	agents?: string[];
+	proxyEnabled?: boolean;
 }
 export interface TerminalTask {
 	id: string;
@@ -323,7 +327,7 @@ export class AgentTerminal {
 		};
 		const document = new Container();
 		document.addChild(new Line(() => c.dim(this.view?.history?.loading ? " 正在加载更早记录…" : this.view?.history?.hasEarlier ? " 向上滚动加载更早记录 · /history" : this.view?.items.length ? " 已到对话开头" : "")));
-		document.addChild({ render: (width) => !this.view?.items.length && !this.status.busy && !this.view?.live.partial && !this.view?.live.runFailure && !(this.view?.tools ?? this.view?.live.tools)?.length ? conversationWelcome(width, this.readOnly) : [], invalidate() {} });
+		document.addChild({ render: (width) => !this.view?.items.length && !this.status.busy && !this.view?.live.partial && !this.view?.live.runFailure && !(this.view?.tools ?? this.view?.live.tools)?.length ? conversationWelcome(width, this.readOnly, this.binding) : [], invalidate() {} });
 		document.addChild(this.transcript);
 		document.addChild({ render: (width) => this.view?.live.partial || this.view?.partialMessage?.content.some((block) => block.type === "thinking") ? [truncateToWidth(c.dim(this.readOnly ? " 成员 · 正在回答" : " Lemma · 正在回答"), Math.max(1, width))] : [], invalidate() {} });
 		document.addChild(this.partial);
@@ -336,26 +340,6 @@ export class AgentTerminal {
 		});
 		this.tui.setLayoutRoot(
 			new VStack([
-				{
-					component: new Line((width) => {
-						const b = this.binding;
-						return terminalRow(
-							c.cyan(
-								` Lemma${b.session ? ` · ${terminalLabel(b.session)}` : ""}${b.conversationId ? ` · ${terminalLabel(b.conversationLabel ?? "总控 CID")}:${terminalLabel(b.conversationId)}` : ""}`,
-							), c.dim(terminalLabel(b.model)), width
-						);
-					}),
-					shrink: 0,
-				},
-				{
-					component: new Line(() =>
-						c.dim(
-							` ${terminalLabel(this.binding.workdir, 500)}${this.binding.web ? `  后台网页：${terminalLabel(this.binding.web, 200)}` : ""}`,
-						),
-					),
-					shrink: 0,
-					visible: ({ height }) => height >= 10,
-				},
 				{ component: this.scroll, basis: 0, grow: 1, minSize: 1 },
 				{
 					component: this.taskPanel,
@@ -488,7 +472,8 @@ export class AgentTerminal {
 	private statusLine(width: number): string {
 		const s = this.status,
 			label = this.binding.conversationLabel?.includes("只读") ? "子对话" : "总调度",
-			state = this.view?.live.retry ? c.yellow(`${label}重试等待`) : s.busy ? c.yellow(`${label}运行中`) : this.readOnly ? c.dim("子对话只读") : this.view?.live.runFailure ? c.red("本轮未完成") : c.green(`${label}空闲`),
+			readOnlyTag = `${terminalLabel(this.binding.conversationLabel ?? "子对话 CID · 只读")}${this.binding.conversationId ? `:${terminalLabel(this.binding.conversationId)}` : ""}`,
+			state = this.view?.live.retry ? c.yellow(`${label}重试等待`) : s.busy ? c.yellow(`${label}运行中`) : this.readOnly ? c.dim(readOnlyTag) : this.view?.live.runFailure ? c.red("本轮未完成") : c.green(`${label}空闲`),
 			budget = `$${s.spent.toFixed(3)}${s.budget === null ? "" : ` / $${s.budget.toFixed(2)}`}`;
 		const tools = (this.view?.tools ?? this.view?.live.tools ?? []).filter((tool) => !["done", "error", "aborted", "interrupted"].includes(tool.status)), queued = tools.filter((tool) => ["waiting", "sleeping", "pending"].includes(tool.status)).length;
 		const inbox = this.view?.live.inbox.length ?? 0;
@@ -854,6 +839,6 @@ export class AgentTerminal {
 		if (this.stopped) return;
 		this.closePicker();
 		this.stopped = true;
-		if (this.started) this.tui.stop();
+		if (this.started) this.tui.stop({ preserveScreen: true });
 	}
 }

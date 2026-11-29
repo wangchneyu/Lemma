@@ -3,6 +3,7 @@
 //   npm start -- "你的问题"    单次提问，答完退出（不开后台）
 //   npm run tui               新版终端，真实模型；--plain 回到普通模式
 //   --no-web                  不开后台网页
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -32,12 +33,18 @@ import { CostLedger, Resources, resourceSnapshot } from "./resources.ts";
 import { resultExcerpt } from "./deliverables.ts";
 import { taskCommand, TASK_HELP } from "./task-commands.ts";
 import { AgentTerminal, type ApplyPromptDecision, type ApplyPromptRequest } from "./terminal.ts";
+import { conversationWelcome } from "./terminal-layout.ts";
 import { readyTasks, taskReadiness } from "./task-readiness.ts";
 import { Integrations, integrationSummary } from "./integrations.ts";
 import { listNativeConversations, watchTerminalState } from "./terminal-state.ts";
 import { SessionCatalog } from "./sessions.ts";
 import { findRepoRoot, initProjectConfig, ProjectCatalog, projectIdForPath, resolveStartupWorkspace } from "./projects.ts";
 import { liveDigest, storedDigest } from "./digest.ts";
+
+const APP_VERSION = (() => {
+	try { return String(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version ?? "1.1.4"); }
+	catch { return "1.1.4"; }
+})();
 
 export interface MainOverrides {
 	config?: (base: AppConfig) => AppConfig;
@@ -59,7 +66,11 @@ const startup = resolveStartupWorkspace({
 const configPath = startup.configPath;
 const baseConfig = startup.baseConfig;
 const sessionCatalog = new SessionCatalog(overrides?.config ? overrides.config(baseConfig) : baseConfig);
-let sessionId = argv.find((a) => a.startsWith("--session="))?.slice(10) ?? sessionCatalog.selected();
+const resumeEq = argv.find((a) => a.startsWith("--resume="))?.slice(9);
+const resumeFlagIdx = argv.indexOf("--resume");
+const resumeValIdx = resumeFlagIdx >= 0 && argv[resumeFlagIdx + 1] && !argv[resumeFlagIdx + 1]!.startsWith("-") ? resumeFlagIdx + 1 : -1;
+const resumeArg = resumeEq || (resumeValIdx >= 0 ? argv[resumeValIdx] : undefined);
+let sessionId = resumeArg ?? argv.find((a) => a.startsWith("--session="))?.slice(10) ?? sessionCatalog.selected();
 if (sessionId !== "default" && !sessionCatalog.list().some((s) => s.id === sessionId)) sessionCatalog.create(sessionId);
 let config = sessionCatalog.config(sessionId);
 let orchestrator = overrides?.createOrchestrator ? overrides.createOrchestrator(config) : createOrchestratorModel(config.orchestrator, `${config.storage}.models.json`);
@@ -334,17 +345,21 @@ async function sessionCommand(line: string) {
 
 async function printBanner() {
 	const controller = await root.agent(context);
-	log(c.green("Lemma · 引理 · 多 Agent 协作（Pi Durable）"));
-	log(c.dim(`总调度模型：${orchestrator.info?.type ?? config.orchestrator.type} · ${controller.model ? `${controller.model.provider}/${controller.model.modelId}` : orchestrator.describe}`));
-	log(c.cyan(`会话：${sessionId} · ${sessionCatalog.get(sessionId).title}（/sessions 管理与切换）`));
-	log(c.cyan(`当前输入 → 总控对话 ${root.id}；成员各用独立 session_id（/conversation 查看隔离边界）`));
-	log(c.dim(`工作目录：${config.workdir}`));
-	log(c.dim(`配置文件：${configPath}`));
-	log(c.dim(`会话存储：${config.storage}`));
-	log(c.dim("/onboarding 引导初始化 · /setup 配置总控 · /agent add 添加成员 · /agents 查看成员 · /help 操作帮助"));
-	if (admin) log(`${c.dim("后台网页：")}${c.cyan(admin.url)}`);
-	for (const a of agents) {
-		log(`  ${a.available ? c.green("●") : c.red("○")} ${a.label ?? a.kind}${a.label && a.label !== a.kind ? ` (${a.kind})` : ""} · ${a.transport ?? (config.agents[a.kind].api ? "api" : "cli")}${a.available ? "" : c.dim(` — ${a.reason}`)}`);
+	const modelDesc = controller.model ? `${controller.model.provider}/${controller.model.modelId}` : orchestrator.describe;
+	const width = process.stdout.columns || 90;
+	for (const line of conversationWelcome(width, false, {
+		version: APP_VERSION,
+		model: modelDesc,
+		keySource: orchestrator.info?.keySource,
+		workdir: config.workdir,
+		web: admin?.url,
+		agents: agents.filter((a) => a.available).map((a) => a.kind),
+		proxyEnabled: Boolean(config.proxy?.enabled),
+	})) log(line);
+	log(c.cyan(`会话：${sessionId} · ${sessionCatalog.get(sessionId).title} · 总控 CID:${root.id}`));
+	log(c.dim(`总调度：${orchestrator.info?.type ?? config.orchestrator.type} · 配置文件：${configPath} · 会话存储：${config.storage}`));
+	for (const a of agents.filter((item) => !item.available)) {
+		log(`  ${c.red("○")} ${a.label ?? a.kind} (${a.kind}) — ${a.reason}`);
 	}
 	const authWarn = orchestratorKeyWarning(config.orchestrator);
 	if (authWarn) log(c.yellow(`⚠ ${authWarn}（可执行 /onboarding 快速初始化）`));
@@ -358,8 +373,12 @@ async function shutdown(code = 0): Promise<void> {
 	setTimeout(() => process.exit(code), 4000).unref();
 	for (const runtime of sessions.values()) runtime.app.jobs.closing = true;
 	stopTerminalStatus();
+	const hadTui = Boolean(terminalUI);
 	terminalUI?.stop();
 	setOutputSink(undefined);
+	if (hadTui && sessionId) {
+		process.stdout.write(`\n${c.dim("恢复本次会话：")}\n${c.dim(`lemma --resume ${sessionId}`)}\n`);
+	}
 	// readline 可能正在同步分发同一批粘贴进来的多行，推迟到分发完再关
 	setImmediate(() => rl?.close());
 	await admin?.close().catch(() => {});
@@ -1102,9 +1121,18 @@ async function selectTerminalConversation(id: string) {
 async function startTui() {
 	const report = (error: unknown) => { if (!closing) log(c.red(`出错：${error instanceof Error ? error.message : String(error)}`)); };
 	const creating = !terminalUI;
+	const readyAgents = () => agents.filter((a) => a.available).map((a) => a.kind);
 	if (!terminalUI) {
 		const ui = new AgentTerminal({
-			workdir: config.workdir, model: orchestrator.describe, web: admin?.url, session: sessionId, conversationId: String(root.id),
+			workdir: config.workdir,
+			model: orchestrator.describe,
+			web: admin?.url,
+			session: sessionId,
+			conversationId: String(root.id),
+			version: APP_VERSION,
+			keySource: orchestrator.info?.keySource,
+			agents: readyAgents(),
+			proxyEnabled: Boolean(config.proxy?.enabled),
 			onSubmit(text) {
 				if (closing) return;
 				const generation = terminalGeneration;
@@ -1175,12 +1203,21 @@ async function startTui() {
 	if (closing || generation !== terminalGeneration) return;
 	terminalConversation = conversation;
 	const current = () => !closing && activeId === sessionId && generation === terminalGeneration;
-	ui.bind({ workdir: currentAgent.cwd ?? config.workdir, model: currentAgent.model ? `${currentAgent.model.provider}/${currentAgent.model.modelId}` : orchestrator.describe, web: admin?.url, session: sessionId,
-		conversationId: String(conversation.id), conversationLabel: String(conversation.id) === String(root.id) ? "总控 CID" : "子对话 CID · 只读",
+	ui.bind({
+		workdir: currentAgent.cwd ?? config.workdir,
+		model: currentAgent.model ? `${currentAgent.model.provider}/${currentAgent.model.modelId}` : orchestrator.describe,
+		web: admin?.url,
+		session: sessionId,
+		conversationId: String(conversation.id),
+		conversationLabel: String(conversation.id) === String(root.id) ? "总控 CID" : "子对话 CID · 只读",
+		version: APP_VERSION,
+		keySource: orchestrator.info?.keySource,
+		agents: readyAgents(),
+		proxyEnabled: Boolean(config.proxy?.enabled),
 	}, drafts.get(terminalDraftKey()) ?? "");
 	if (creating) log(c.dim(`${orchestrator.info?.type ?? config.orchestrator.type} · 会话存储：${config.storage}`));
 	const authWarn = orchestratorKeyWarning(config.orchestrator);
-	if (authWarn) log(c.yellow(`⚠ ${authWarn}`));
+	if (authWarn) log(c.yellow(`⚠ ${authWarn}（可执行 /onboarding 快速初始化）`));
 	if (pendingChanges(activeApp.changes).length) printChanges(false);
 	let busy = false;
 	let refreshing = false;
@@ -1239,7 +1276,7 @@ async function startTui() {
 }
 
 const oneShot = argv
-	.filter((a) => !a.startsWith("--"))
+	.filter((a, idx) => !a.startsWith("--") && idx !== resumeValIdx)
 	.join(" ")
 	.trim();
 if (oneShot) {
