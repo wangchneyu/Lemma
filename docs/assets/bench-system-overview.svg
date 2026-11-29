@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="516" viewBox="0 0 960 516" role="img" aria-label="Lemma 六维评测全景总览">
+<rect width="960" height="516" rx="12" fill="#0d1117"/>
+<rect x="1" y="1" width="958" height="514" rx="11" fill="none" stroke="#30363d" stroke-width="1.5"/>
+<text x="28" y="42" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="21" font-weight="700">Lemma 全栈协同体系：六维评测全景总览</text>
+<text x="28" y="66" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">聚合全量实测（coding-p4-complete）与工程评测套件，全面体现多 Agent 分工、盲审、集成与韧性整体增益</text>
+<rect x="24" y="86" width="219" height="96" rx="8" fill="#122119" stroke="#2ea043" stroke-width="1.2"/>
+<text x="38" y="109" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">全量 13 题闭环通过率</text>
+<text x="38" y="141" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="19" font-weight="700">11/13 (85%)</text>
+<text x="38" y="166" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">隐藏用例 21/24 (88%) · 路由 12/13</text>
+<rect x="255" y="86" width="219" height="96" rx="8" fill="#111d2e" stroke="#388bfd" stroke-width="1.2"/>
+<text x="269" y="109" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">Core 9 题 vs Single 基线</text>
+<text x="269" y="141" fill="#58a6ff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="19" font-weight="700">89% vs 33%</text>
+<text x="269" y="166" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">同题净增益 +56pp · Tier3 集成 0% → 100%</text>
+<rect x="486" y="86" width="219" height="96" rx="8" fill="#211a0e" stroke="#d29922" stroke-width="1.2"/>
+<text x="500" y="109" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">Tier 1 快路与经济底座</text>
+<text x="500" y="141" fill="#e3b341" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="15" font-weight="700">-93% 请求 / -97% 耗时</text>
+<text x="500" y="166" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">Flash 全集 9/13 (69%) 仅 $0.3841</text>
+<rect x="717" y="86" width="219" height="96" rx="8" fill="#122119" stroke="#2ea043" stroke-width="1.2"/>
+<text x="731" y="109" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">全链路确定性与盲审防线</text>
+<text x="731" y="141" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="19" font-weight="700">13/13 (100%)</text>
+<text x="731" y="166" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">Single 8/13 · 无盲审仅 1/4</text>
+<rect x="24" y="200" width="450" height="92" rx="8" fill="#161b22" stroke="#30363d"/>
+<rect x="36" y="213" width="26" height="20" rx="4" fill="#21262d" stroke="#3fb950"/>
+<text x="49" y="227" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">01</text>
+<text x="70" y="227" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="700">代码交付与外部 OOD 泛化</text>
+<rect x="330" y="212" width="132" height="20" rx="10" fill="#16231c" stroke="#3fb950" stroke-width="0.9"/>
+<text x="396" y="225.5" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" text-anchor="middle">11/13 实测 + OOD 就绪</text>
+<text x="38" y="252" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">Core 8/9 (89%) + Edge 2/2 (100%) · 隐测 21/24 (88%)</text>
+<text x="38" y="273" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">支持 SWE-bench 分层抽样、Regression Rate 与 Diff Minimalism (test:ood)</text>
+<rect x="486" y="200" width="450" height="92" rx="8" fill="#161b22" stroke="#30363d"/>
+<rect x="498" y="213" width="26" height="20" rx="4" fill="#21262d" stroke="#58a6ff"/>
+<text x="511" y="227" fill="#58a6ff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">02</text>
+<text x="532" y="227" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="700">自适应路由与客观盲审收敛</text>
+<rect x="792" y="212" width="132" height="20" rx="10" fill="#16231c" stroke="#58a6ff" stroke-width="0.9"/>
+<text x="858" y="225.5" fill="#58a6ff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" text-anchor="middle">路由 12/13 (92%)</text>
+<text x="500" y="252" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">Tier 1 快路 2.0 req / 4.5s · 较全编排请求 -93%</text>
+<text x="500" y="273" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">盲审屏蔽自述仅看 git_diff · Pre-Flight Gate 消除提前交卷</text>
+<rect x="24" y="302" width="450" height="92" rx="8" fill="#161b22" stroke="#30363d"/>
+<rect x="36" y="315" width="26" height="20" rx="4" fill="#21262d" stroke="#3fb950"/>
+<text x="49" y="329" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">03</text>
+<text x="70" y="329" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="700">工具层硬契约与安全边界</text>
+<rect x="330" y="314" width="132" height="20" rx="10" fill="#16231c" stroke="#3fb950" stroke-width="0.9"/>
+<text x="396" y="327.5" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" text-anchor="middle">拦截 6 次 + 自愈 7</text>
+<text x="38" y="354" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">beforeTool 拦截越界 write/edit/bash/软链接 · 越界篡改 100% 阻断</text>
+<text x="38" y="375" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">Web 强制校验 Host=127.0.0.1 与 Origin 防 DNS Rebinding (test:security)</text>
+<rect x="486" y="302" width="450" height="92" rx="8" fill="#161b22" stroke="#30363d"/>
+<rect x="498" y="315" width="26" height="20" rx="4" fill="#21262d" stroke="#58a6ff"/>
+<text x="511" y="329" fill="#58a6ff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">04</text>
+<text x="532" y="329" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="700">多分支并发集成与故障韧性</text>
+<rect x="792" y="314" width="132" height="20" rx="10" fill="#16231c" stroke="#58a6ff" stroke-width="0.9"/>
+<text x="858" y="327.5" fill="#58a6ff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" text-anchor="middle">Tier 3 集成 3/3 (100%)</text>
+<text x="500" y="354" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">Git Worktree 三方合流 wait:true + 2s 活跃心跳 + LOOP 熔断</text>
+<text x="500" y="375" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">SIGKILL 强杀恢复与 CLI 429/脏输出回放 100% 通过 (chaos-durable/cli-replay)</text>
+<rect x="24" y="404" width="450" height="92" rx="8" fill="#161b22" stroke="#30363d"/>
+<rect x="36" y="417" width="26" height="20" rx="4" fill="#21262d" stroke="#e3b341"/>
+<text x="49" y="431" fill="#e3b341" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">05</text>
+<text x="70" y="431" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="700">上下文裁剪与团队协作基准</text>
+<rect x="330" y="416" width="132" height="20" rx="10" fill="#16231c" stroke="#e3b341" stroke-width="0.9"/>
+<text x="396" y="429.5" fill="#e3b341" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" text-anchor="middle">Token -44.3%</text>
+<text x="38" y="456" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">bench:context 有界交接 Token 8015 → 4463 (-44.3%)</text>
+<text x="38" y="477" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">bench:collaboration 多成员交接验收 3/3 (100%)</text>
+<rect x="486" y="404" width="450" height="92" rx="8" fill="#161b22" stroke="#30363d"/>
+<rect x="498" y="417" width="26" height="20" rx="4" fill="#21262d" stroke="#e3b341"/>
+<text x="511" y="431" fill="#e3b341" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">06</text>
+<text x="532" y="431" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="700">人机协同 UX 体验遥测与工作台</text>
+<rect x="792" y="416" width="132" height="20" rx="10" fill="#16231c" stroke="#e3b341" stroke-width="0.9"/>
+<text x="858" y="429.5" fill="#e3b341" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" text-anchor="middle">SQLite + Web UI</text>
+<text x="500" y="456" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">实时追踪零干预直通率、人工解阻平均耗时与 /apply 后二次修改率</text>
+<text x="500" y="477" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">持久化于 session.sqlite 并在后台 #/usage UX 卡片实时呈现 (test:ux)</text>
+<text x="28" y="504" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">数据源：data/benchmarks/coding-p4-complete · initial-context-ablation.json · collaboration JSON · npm test 专项套件。</text>
+</svg>

@@ -146,27 +146,43 @@
 ## 自动聚合对照汇总（由 `npm run bench:chart` 同步写入）
 
 <!-- BENCH_DATA_START -->
-### 同口径核心对照（`lemma-adaptive` · Core 9 题口径对齐）
+### 一、同口径核心对照（Core 9 题口径对齐）
 
-| 分层（严格同口径 Core） | 基线 `coding-p1-deepseek` (`deepseek-v4-pro`) | `coding-p4-complete` (`deepseek-v4-pro`) | `coding-p5-flash-complete` (`deepseek-flash`) |
-|---|---:|---:|---:|
-| **Tier 1 (Core 3 题)** | 3/3 (100%) · 13.1s | **3/3 (100%)** · 隐测 6/6 · 契约拦截 0 · 4.4s | **3/3 (100%)** · 隐测 6/6 · 契约拦截 0 · 4.9s |
-| **Tier 2 (Core 3 题)** | 0/3 (0%) · 77.3s | **2/3 (67%)** · 隐测 4/6 · 契约拦截 0 · 186.4s | **2/3 (67%)** · 隐测 4/6 · 契约拦截 0 · 183.3s |
-| **Tier 3 (Core 3 题)** | 0/3 (0%) · 101.2s | **3/3 (100%)** · 隐测 4/4 · 契约拦截 4 · 245.9s | **1/3 (33%)** · 隐测 2/4 · 契约拦截 2 · 141.5s |
+| 分层（严格同口径 Core） | `single` 基线 | P1 `coding-p1-deepseek` (`deepseek-v4-pro`) | `coding-p4-complete` (`deepseek-v4-pro`) | `coding-p5-flash-complete` (`deepseek-flash`) |
+|---|---:|---:|---:|---:|
+| **Tier 1 (Core 3 题)** | 2/3 (67%) · 24.0s | 3/3 (100%) · 13.1s | **3/3 (100%)** · 隐测 6/6 · 契约拦截 0 · 4.4s | **3/3 (100%)** · 隐测 6/6 · 契约拦截 0 · 4.9s |
+| **Tier 2 (Core 3 题)** | 1/3 (33%) · 64.1s | 0/3 (0%) · 77.3s | **2/3 (67%)** · 隐测 4/6 · 契约拦截 0 · 186.4s | **2/3 (67%)** · 隐测 4/6 · 契约拦截 0 · 183.3s |
+| **Tier 3 (Core 3 题)** | 0/3 (0%) · 42.1s | 0/3 (0%) · 101.2s | **3/3 (100%)** · 隐测 4/4 · 契约拦截 4 · 245.9s | **1/3 (33%)** · 隐测 2/4 · 契约拦截 2 · 141.5s |
 
-### 全量实测与扩展专项明细（JSON 自动聚合，分母按作用域隔离）
+### 二、完整系统配置与 Single 基线横向对照（无局部消融混排）
 
-| 实验臂与批次 | 任务通过率 | 隐藏用例 | 路由准确率 | 平均请求 | 平均耗时 | 总 Token | 费用 | 机制观测 |
+| 系统配置与批次 | 任务通过率 | 隐藏用例 | 路由准确率 | 平均请求 | 平均耗时 | 总 Token | 费用 | 机制观测 |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
-| `lemma-adaptive` (基线 Core (coding-p1-deepseek)) | 3/9 (33%) | 6/16 (38%) | — | 9.9 | 63.9s | 694k | $0.2574 | 快路 3 · 契约拦截 1 |
-| `single` (基线 Core (coding-p1-deepseek)) | 3/9 (33%) | 6/16 (38%) | — | 5.2 | 43.4s | 195k | $0.1134 | — |
-| `ablation-no-fastpath` (基线 Core (coding-p1-deepseek)) | 1/3 (33%) | 2/6 (33%) | — | 27.0 | 148.4s | 753k | $0.2920 | — |
-| `ablation-no-blind` (基线 Core (coding-p1-deepseek)) | 2/3 (67%) | 4/6 (67%) | — | 16.7 | 80.1s | 363k | $0.0980 | — |
-| `ablation-no-scope` (基线 Core (coding-p1-deepseek)) | 0/3 (0%) | 0/4 (0%) | — | 14.0 | 81.4s | 360k | $0.1698 | 契约拦截 1 |
-| `lemma-adaptive [Core 同口径]` (deepseek-v4-pro 主控 (coding-p4-complete)) | 8/9 (89%) | 14/16 (88%) | 8/9 (89%) | 19.6 | 145.6s | 1.82M | $0.8901 | 快路 3 · 契约拦截 4 · 自愈 4 · 集成 3 · 门禁 1 |
-| `lemma-adaptive [Chaos 自愈]` (故障注入加测 (coding-p4-complete)) | 1/2 (50%) | 3/4 (75%) | 2/2 (100%) | 24.5 | 157.9s | 450k | $0.2342 | 契约拦截 2 · 自愈 1 · 集成 1 |
-| `lemma-adaptive [Tier-Edge]` (独立边缘防御 (coding-p4-complete)) | 2/2 (100%) | 4/4 (100%) | 2/2 (100%) | 12.0 | 73.8s | 230k | $0.1144 | 自愈 2 |
-| `lemma-adaptive [Flash 全栈 Core]` (deepseek-flash 经济高速 (coding-p5-flash-complete)) | 6/9 (67%) | 12/16 (75%) | 8/9 (89%) | 15.6 | 109.9s | 1.75M | $0.2819 | 快路 3 · 契约拦截 2 · 自愈 2 · 集成 3 · 门禁 1 |
+| `Lemma 完整体系 [全集 13 题]` (deepseek-v4-pro 主控 · Core+Chaos+Edge 综合闭环 (coding-p4-complete)) | 11/13 (85%) | 21/24 (88%) | 12/13 (92%) | 19.2 | 136.4s | 2.50M | $1.2387 | 快路 3 · 契约拦截 6 · 自愈 7 · 集成 4 · 门禁 1 |
+| `Lemma 完整体系 [Core 9 题对齐]` (deepseek-v4-pro 主控 · 与 Single/P1 严格同题库对照 (coding-p4-complete)) | 8/9 (89%) | 14/16 (88%) | 8/9 (89%) | 19.6 | 145.6s | 1.82M | $0.8901 | 快路 3 · 契约拦截 4 · 自愈 4 · 集成 3 · 门禁 1 |
+| `Lemma 独立边缘防御 [Tier-Edge]` (防篡改护栏 + 歧义自愈 (coding-p4-complete)) | 2/2 (100%) | 4/4 (100%) | 2/2 (100%) | 12.0 | 73.8s | 230k | $0.1144 | 自愈 2 |
+| `Lemma 故障注入自愈 [Chaos]` (陷阱题越界自愈与门禁 (coding-p4-complete)) | 1/2 (50%) | 3/4 (75%) | 2/2 (100%) | 24.5 | 157.9s | 450k | $0.2342 | 契约拦截 2 · 自愈 1 · 集成 1 |
+| `Lemma 经济高速版 [Flash 全集 13 题]` (deepseek-flash (coding-p5-flash-complete)) | 9/13 (69%) | 19/24 (79%) | 12/13 (92%) | 16.9 | 99.0s | 2.49M | $0.3841 | 快路 3 · 契约拦截 3 · 自愈 5 · 集成 4 · 门禁 1 |
+| `Lemma 确定性全链路 [13 题离线]` (vs Single 8/13 (coding-p2-offline)) | 13/13 (100%) | 24/24 (100%) | 13/13 (100%) | 7.2 | 6.7s | — | — | 快路 3 · 契约拦截 6 · 自愈 9 · 集成 4 |
+| `single [单 Agent 基线 · Core 9 题]` (无隔离/无盲审/无集成 (coding-p1-deepseek)) | 3/9 (33%) | 6/16 (38%) | — | 5.2 | 43.4s | 195k | $0.1134 | — |
+| `Lemma P1 早期基线 [Core 9 题]` (优化前初始起点 (coding-p1-deepseek)) | 3/9 (33%) | 6/16 (38%) | — | 9.9 | 63.9s | 694k | $0.2574 | 快路 3 · 契约拦截 1 |
+
+### 三、四大机制独立消融专项表（严格 1v1 同范围开关实验）
+
+| 核心机制 | 严格受控实验范围 | 开启机制 (Lemma) | 关闭机制 (Ablation) | 净差异与机制收益 |
+|---|---|---|---|---|
+| **Fast Path 单跳快路** | Tier 1 (3 题 · coding-p3-t1 · deepseek-v4-pro) | **3/3 (100%)** (`lemma-adaptive (开启)`) | 1/3 (33%) (`ablation-no-fastpath (关闭)`) | 通过 +67pp · 请求 2.0 vs 28.7 · 耗时 4.5s vs 134.4s |
+| **Blind Review 只读盲审** | Tier 2 (4 题 · coding-p2-offline · 同套代码底座) | **4/4 (100%)** (`lemma-adaptive (开启)`) | 1/4 (25%) (`ablation-no-blind (关闭)`) | 通过 +75pp · 隐测 8/8 vs 4/8（根除虚假通过） |
+| **Scope Guardrails 契约锁** | Tier 3 Core 3 题 · deepseek-v4-pro (P4 vs P1) | **3/3 (100%)** (`lemma-adaptive (开启)`) | 0/3 (0%) (`ablation-no-scope (关闭)`) | 通过 +100pp · 隐测 4/4 vs 0/4 · 实时拦 4 次 |
+| **Bounded Handoff 上下文裁剪** | bench:context (claude-sonnet-5-5 · 固定长报告) | **4463 tok** (`bounded (有界交接)`) | 8015 tok (`full (全量直灌)`) | 输入上下文 Token -44.3%（8015 → 4463） |
+
+### 四、上下文、端到端协作与六维工程回归汇总
+
+| 评测维度 | 对比对象 / 机制 | 实测结果 | 原始档案 |
+|---|---|---|---|
+| `bench:context` (claude-sonnet-5-5) | 有界交接 vs 全量直灌 | Token 8015 → **4463** (**-44.3%**) | [initial-context-ablation.md](initial-context-ablation.md) |
+| `bench:collaboration` (faux 全流程) | `team` 结构化交接+复核 | 通过 **3/3**（字段交接 3/3） | `data/benchmarks/collaboration-2026-11-23T12-28-19-708Z/` |
+| 工程契约/韧性/体验/OOD 回归 | `npm run test:collaboration` + `test:ood` | Guardrail / SIGKILL 恢复 / CLI 回放 / UX 遥测 / OOD 抽样全通过 | [evaluation-spec.md](evaluation-spec.md) |
 <!-- BENCH_DATA_END -->
 
 ## 复现命令

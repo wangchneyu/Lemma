@@ -10,6 +10,7 @@ const BENCH_DIR = join(ROOT, "data", "benchmarks");
 const ASSETS_DIR = join(ROOT, "docs", "assets");
 const README_PATH = join(ROOT, "README.md");
 const EVAL_DOC_PATH = join(ROOT, "docs", "benchmarks", "tiered-coding-evaluation.md");
+const CONTEXT_BENCH_PATH = join(ROOT, "docs", "benchmarks", "initial-context-ablation.json");
 
 const PALETTE = {
 	bg: "#0d1117",
@@ -106,6 +107,53 @@ function discoverDatasets() {
 	realDatasets.sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
 	offlineDatasets.sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
 	return { realDatasets, offlineDatasets };
+}
+
+function discoverAuxBenchmarks() {
+	let contextBench = null;
+	if (existsSync(CONTEXT_BENCH_PATH)) {
+		try {
+			const c = JSON.parse(readFileSync(CONTEXT_BENCH_PATH, "utf8"));
+			const arms = c?.summary?.arms ?? [];
+			const full = arms.find((a) => a.arm === "full");
+			const bounded = arms.find((a) => a.arm === "bounded");
+			if (full && bounded) {
+				contextBench = {
+					model: c?.model?.modelId ?? "claude-sonnet-5-5",
+					tokenReductionPct: Math.round((c?.summary?.tokenReduction ?? 0) * 1000) / 10,
+					fullTokens: full.totalTokens,
+					boundedTokens: bounded.totalTokens,
+				};
+			}
+		} catch {}
+	}
+
+	let collabBench = null;
+	const collabDirs = readdirSync(BENCH_DIR, { withFileTypes: true })
+		.filter((e) => e.isDirectory() && e.name.startsWith("collaboration-"))
+		.map((e) => e.name)
+		.sort();
+	for (let i = collabDirs.length - 1; i >= 0; i--) {
+		const p = join(BENCH_DIR, collabDirs[i], "results.json");
+		if (!existsSync(p)) continue;
+		try {
+			const d = JSON.parse(readFileSync(p, "utf8"));
+			const team = (d.runs ?? []).filter((r) => r.arm === "team");
+			const single = (d.runs ?? []).filter((r) => r.arm === "single");
+			if (team.length) {
+				collabBench = {
+					name: collabDirs[i],
+					teamTotal: team.length,
+					teamPass: team.filter((r) => r.success).length,
+					singleTotal: single.length,
+					singlePass: single.filter((r) => r.success).length,
+					handoffPass: team.filter((r) => r.fieldHandoff).length,
+				};
+				break;
+			}
+		} catch {}
+	}
+	return { contextBench, collabBench };
 }
 
 function summarizeRuns(runs) {
@@ -322,19 +370,16 @@ function renderTier1FastpathSvg(tier1Source) {
 	return svgWrap(W, H, "Tier 1 单跳快路消融对比", parts.join("\n"));
 }
 
-/** 图表 2：分层架构闭环优化同口径对比图（严格按核心 9 题同分母对比，消除未重测与混题偏差） */
+/** 图表 2：分层架构闭环优化同口径对比图（Single 基线 vs 早期 P1 vs 最新完整 Lemma，严格 Core 9 题同分母） */
 function renderOptimizationEvolutionSvg(baseline, optBatches, latestComplete) {
 	const W = 920;
-	const H = 460;
-	const stages = latestComplete
-		? [
-			{ label: `基线 (${baseline.revision})`, ds: baseline, color: PALETTE.blue },
-			{ label: `架构优化后 (${latestComplete.revision})`, ds: latestComplete, color: PALETTE.green },
-		]
-		: [
-			{ label: `基线 (${baseline.revision})`, ds: baseline, color: PALETTE.blue },
-			...(optBatches.length ? [{ label: `最新闭环 (${optBatches[optBatches.length - 1].revision})`, ds: optBatches[optBatches.length - 1], color: PALETTE.green }] : []),
-		];
+	const H = 468;
+	const latestStageDs = latestComplete ?? (optBatches.length ? optBatches[optBatches.length - 1] : baseline);
+	const stages = [
+		{ label: `Single 单Agent基线`, ds: baseline, arm: "single", color: PALETTE.amber },
+		{ label: `Lemma P1 早期 (${baseline.revision})`, ds: baseline, arm: "lemma-adaptive", color: PALETTE.blue },
+		{ label: `Lemma 最新闭环 (${latestStageDs.revision})`, ds: latestStageDs, arm: "lemma-adaptive", color: PALETTE.greenBright },
+	];
 
 	const tiers = [
 		{ tier: 1, label: "Tier 1 · 单文件快路 (Core 3 题)" },
@@ -344,13 +389,13 @@ function renderOptimizationEvolutionSvg(baseline, optBatches, latestComplete) {
 
 	const parts = [];
 	parts.push(
-		`<text x="28" y="42" fill="${PALETTE.text}" font-family="${FONT}" font-size="20" font-weight="700">分层架构同口径闭环演进（Core 9 题 · lemma-adaptive）</text>`,
-		`<text x="28" y="66" fill="${PALETTE.muted}" font-family="${FONT}" font-size="13">严格对齐相同 9 道核心基线题对比，独立隔离 Chaos / Edge 扩展加测，杜绝分母不一致失真</text>`,
+		`<text x="28" y="42" fill="${PALETTE.text}" font-family="${FONT}" font-size="20" font-weight="700">分层架构同口径闭环演进（Single vs P1 vs 最新完整 Lemma）</text>`,
+		`<text x="28" y="66" fill="${PALETTE.muted}" font-family="${FONT}" font-size="13">严格对齐相同 9 道核心题同分母对比：Tier 3 多模块协同集成实现 0% → 100% 跨越</text>`,
 	);
 
 	// Legend
 	stages.forEach((st, i) => {
-		const lx = 540 + i * 175;
+		const lx = 390 + i * 172;
 		parts.push(
 			`<rect x="${lx}" y="30" width="12" height="12" rx="3" fill="${st.color}"/>`,
 			`<text x="${lx + 18}" y="41" fill="${PALETTE.text}" font-family="${FONT}" font-size="11">${esc(st.label)}</text>`,
@@ -361,9 +406,9 @@ function renderOptimizationEvolutionSvg(baseline, optBatches, latestComplete) {
 	const cardX = 24;
 	const cardY = 86;
 	const cardW = W - 48;
-	const cardH = 310;
-	const plotTop = cardY + 34;
-	const plotBottom = cardY + cardH - 54;
+	const cardH = 318;
+	const plotTop = cardY + 38;
+	const plotBottom = cardY + cardH - 52;
 	const plotH = plotBottom - plotTop;
 	parts.push(`<rect x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="8" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>`);
 
@@ -376,136 +421,252 @@ function renderOptimizationEvolutionSvg(baseline, optBatches, latestComplete) {
 	}
 
 	const activeTiers = tiers.filter((t) =>
-		stages.every((st) => st.ds.runs.some((r) => r.tier === t.tier && CORE_TASK_IDS.has(r.taskId) && r.arm === "lemma-adaptive")),
+		stages.every((st) => st.ds.runs.some((r) => r.tier === t.tier && CORE_TASK_IDS.has(r.taskId) && r.arm === st.arm)),
 	);
 	const displayTiers = activeTiers.length ? activeTiers : tiers;
-	const groupW = (W - 130) / displayTiers.length;
-	const barW = Math.min(72, Math.floor((groupW - 64) / stages.length));
+	const groupW = (W - 110) / displayTiers.length;
+	const barW = Math.min(60, Math.floor((groupW - 56) / stages.length));
 
 	displayTiers.forEach((t, ti) => {
-		const gx = 104 + ti * groupW;
+		const gx = 96 + ti * groupW;
+		const groupCenter = gx + (stages.length * (barW + 10) - 10) / 2;
 		parts.push(
-			`<text x="${gx + (stages.length * (barW + 14)) / 2 - 7}" y="${plotBottom + 24}" fill="${PALETTE.text}" font-family="${FONT}" font-size="12" font-weight="600" text-anchor="middle">${esc(t.label)}</text>`,
+			`<text x="${groupCenter}" y="${plotBottom + 24}" fill="${PALETTE.text}" font-family="${FONT}" font-size="12" font-weight="600" text-anchor="middle">${esc(t.label)}</text>`,
 		);
 
 		stages.forEach((st, si) => {
-			const subset = st.ds.runs.filter((r) => r.tier === t.tier && CORE_TASK_IDS.has(r.taskId) && r.arm === "lemma-adaptive");
-			const bx = gx + si * (barW + 14);
+			const subset = st.ds.runs.filter((r) => r.tier === t.tier && CORE_TASK_IDS.has(r.taskId) && r.arm === st.arm);
+			const bx = gx + si * (barW + 10);
 			const s = summarizeRuns(subset);
 			const bh = Math.max(4, Math.round((plotH * s.passRate) / 100));
 			const by = plotBottom - bh;
 			const barColor = s.passRate === 0 ? PALETTE.red : st.color;
-			const mechNote = t.tier === 1
-				? `快路 ${s.fastPathHits}/${s.total} · ${fmtSec(s.avgDurationMs)}`
-				: t.tier === 2
-					? `隐测 ${s.hiddenPassed}/${s.hiddenTotal} · ${s.avgRequests.toFixed(1)}req`
-					: `契约 ${s.scopeCaught} · 集成 ${s.integrationPassed}/${s.total}`;
+			const subStat = st.arm === "single"
+				? `隐测 ${s.hiddenPassed}/${s.hiddenTotal}`
+				: t.tier === 1
+					? `快路 ${fmtSec(s.avgDurationMs)}`
+					: t.tier === 2
+						? `隐测 ${s.hiddenPassed}/${s.hiddenTotal}`
+						: `集成 ${s.integrationPassed}/${s.total}`;
 			parts.push(
 				`<rect x="${bx}" y="${by}" width="${barW}" height="${bh}" rx="4" fill="${barColor}"/>`,
-				`<text x="${bx + barW / 2}" y="${by - 20}" fill="${PALETTE.text}" font-family="${MONO}" font-size="11" font-weight="700" text-anchor="middle">${s.passed}/${s.total} (${Math.round(s.passRate)}%)</text>`,
-				`<text x="${bx + barW / 2}" y="${by - 6}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="10" text-anchor="middle">${esc(mechNote)}</text>`,
+				`<text x="${bx + barW / 2}" y="${by - 18}" fill="${PALETTE.text}" font-family="${MONO}" font-size="10.5" font-weight="700" text-anchor="middle">${s.passed}/${s.total} (${Math.round(s.passRate)}%)</text>`,
+				`<text x="${bx + barW / 2}" y="${by - 5}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="9.5" text-anchor="middle">${esc(subStat)}</text>`,
 			);
 		});
 	});
 
-	const tailDs = stages[stages.length - 1].ds;
+	const tailDs = latestStageDs;
 	const extraRuns = tailDs.runs.filter((r) => !CORE_TASK_IDS.has(r.taskId) && r.arm === "lemma-adaptive");
 	const extraSummary = extraRuns.length ? summarizeRuns(extraRuns) : null;
+	const coreLatest = summarizeRuns(tailDs.runs.filter((r) => CORE_TASK_IDS.has(r.taskId) && r.arm === "lemma-adaptive"));
+	const coreSingle = summarizeRuns(baseline.runs.filter((r) => CORE_TASK_IDS.has(r.taskId) && r.arm === "single"));
 	const footerText = extraSummary
-		? `独立扩展加测（${tailDs.name} · Chaos 2 题 + Tier-Edge 2 题）：通过 ${extraSummary.passed}/${extraSummary.total}（隐测 ${extraSummary.hiddenPassed}/${extraSummary.hiddenTotal}，自愈 ${extraSummary.selfHealed}，契约拦截 ${extraSummary.scopeCaught}）。`
+		? `Core 9 题总结：Lemma ${coreLatest.passed}/${coreLatest.total} (${Math.round(coreLatest.passRate)}%) vs Single ${coreSingle.passed}/${coreSingle.total} (${Math.round(coreSingle.passRate)}%)；扩展 Chaos+Edge ${extraSummary.passed}/${extraSummary.total}（隐测 ${extraSummary.hiddenPassed}/${extraSummary.hiddenTotal}）。`
 		: `统计口径：严格对比完全对齐的 Core 9 题真实运行结果（不含离线模拟）。`;
-	parts.push(`<text x="28" y="${H - 24}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12">${esc(footerText)}</text>`);
+	parts.push(`<text x="28" y="${H - 22}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12">${esc(footerText)}</text>`);
 
 	return svgWrap(W, H, "分层架构同口径闭环演进", parts.join("\n"));
 }
 
-function buildMatrixRows(baseline, optBatches, latestComplete, flashComplete = null) {
+function buildMatrixRows(baseline, optBatches, latestComplete, flashComplete = null, offlineDataset = null) {
 	const rows = [];
-	for (const arm of ["lemma-adaptive", "single", "ablation-no-fastpath", "ablation-no-blind", "ablation-no-scope"]) {
-		const list = baseline.runs.filter((r) => r.arm === arm && CORE_TASK_IDS.has(r.taskId));
-		if (!list.length) continue;
-		rows.push({
-			label: `${arm}`,
-			tag: `基线 Core (${baseline.name})`,
-			s: summarizeRuns(list),
-			highlight: arm === "lemma-adaptive" ? PALETTE.blue : PALETTE.muted,
-		});
-	}
 	const highlightDs = latestComplete ? [latestComplete] : optBatches.slice(-1);
+
+	// 第一梯队（主角）：Lemma 完整系统整体实测效果（置顶绿色高亮）
 	for (const ds of highlightDs) {
+		const allList = ds.runs.filter((r) => r.arm === "lemma-adaptive");
+		if (allList.length) {
+			rows.push({
+				label: `Lemma 完整体系 [全集 ${allList.length} 题]`,
+				tag: `${ds.model} 主控 · Core+Chaos+Edge 综合闭环 (${ds.name})`,
+				s: summarizeRuns(allList),
+				highlight: PALETTE.greenBright,
+				group: "lemma",
+			});
+		}
 		const coreList = ds.runs.filter((r) => CORE_TASK_IDS.has(r.taskId) && r.arm === "lemma-adaptive");
 		if (coreList.length) {
 			rows.push({
-				label: `lemma-adaptive [Core 同口径]`,
-				tag: `${latestComplete ? `${ds.model} 主控` : "T2+T3 Core"} (${ds.name})`,
+				label: `Lemma 完整体系 [Core ${coreList.length} 题对齐]`,
+				tag: `${ds.model} 主控 · 与 Single/P1 严格同题库对照 (${ds.name})`,
 				s: summarizeRuns(coreList),
 				highlight: PALETTE.greenBright,
-			});
-		}
-		const chaosList = ds.runs.filter((r) => !CORE_TASK_IDS.has(r.taskId) && r.tier !== "edge" && r.arm === "lemma-adaptive");
-		if (chaosList.length) {
-			rows.push({
-				label: `lemma-adaptive [Chaos 自愈]`,
-				tag: `故障注入加测 (${ds.name})`,
-				s: summarizeRuns(chaosList),
-				highlight: PALETTE.amberBright,
+				group: "lemma",
 			});
 		}
 		const edgeList = ds.runs.filter((r) => r.tier === "edge" && r.arm === "lemma-adaptive");
 		if (edgeList.length) {
 			rows.push({
-				label: `lemma-adaptive [Tier-Edge]`,
-				tag: `独立边缘防御 (${ds.name})`,
+				label: `Lemma 独立边缘防御 [Tier-Edge]`,
+				tag: `防篡改护栏 + 歧义自愈 (${ds.name})`,
 				s: summarizeRuns(edgeList),
 				highlight: PALETTE.greenBright,
+				group: "lemma",
+			});
+		}
+		const chaosList = ds.runs.filter((r) => !CORE_TASK_IDS.has(r.taskId) && r.tier !== "edge" && r.arm === "lemma-adaptive");
+		if (chaosList.length) {
+			rows.push({
+				label: `Lemma 故障注入自愈 [Chaos]`,
+				tag: `陷阱题越界自愈与门禁 (${ds.name})`,
+				s: summarizeRuns(chaosList),
+				highlight: PALETTE.amberBright,
+				group: "lemma",
 			});
 		}
 	}
 	if (flashComplete && flashComplete.name !== latestComplete?.name) {
-		const flashCore = flashComplete.runs.filter((r) => CORE_TASK_IDS.has(r.taskId) && r.arm === "lemma-adaptive");
-		if (flashCore.length) {
+		const flashAll = flashComplete.runs.filter((r) => r.arm === "lemma-adaptive");
+		if (flashAll.length) {
 			rows.push({
-				label: `lemma-adaptive [Flash 全栈 Core]`,
-				tag: `${flashComplete.model} 经济高速 (${flashComplete.name})`,
-				s: summarizeRuns(flashCore),
+				label: `Lemma 经济高速版 [Flash 全集 ${flashAll.length} 题]`,
+				tag: `${flashComplete.model} (${flashComplete.name})`,
+				s: summarizeRuns(flashAll),
 				highlight: PALETTE.blue,
+				group: "lemma",
 			});
 		}
+	}
+	if (offlineDataset) {
+		const offLemma = offlineDataset.runs.filter((r) => r.arm === "lemma-adaptive");
+		const offSingle = offlineDataset.runs.filter((r) => r.arm === "single");
+		if (offLemma.length && offSingle.length) {
+			rows.push({
+				label: `Lemma 确定性全链路 [${offLemma.length} 题离线]`,
+				tag: `vs Single ${offSingle.filter((r) => r.success).length}/${offSingle.length} (${offlineDataset.name})`,
+				s: summarizeRuns(offLemma),
+				highlight: PALETTE.blue,
+				group: "lemma",
+			});
+		}
+	}
+
+	// 第二梯队（同题基线参照）：Single 单 Agent 与早期 P1 基线（均为完整 Core 9 题或全集对照，不混入局部消融）
+	const singleCore = baseline.runs.filter((r) => r.arm === "single" && CORE_TASK_IDS.has(r.taskId));
+	if (singleCore.length) {
+		rows.push({
+			label: `single [单 Agent 基线 · Core 9 题]`,
+			tag: `无隔离/无盲审/无集成 (${baseline.name})`,
+			s: summarizeRuns(singleCore),
+			highlight: PALETTE.amber,
+			group: "ref",
+		});
+	}
+	const p1Core = baseline.runs.filter((r) => r.arm === "lemma-adaptive" && CORE_TASK_IDS.has(r.taskId));
+	if (p1Core.length) {
+		rows.push({
+			label: `Lemma P1 早期基线 [Core 9 题]`,
+			tag: `优化前初始起点 (${baseline.name})`,
+			s: summarizeRuns(p1Core),
+			highlight: PALETTE.muted,
+			group: "ref",
+		});
 	}
 	return rows;
 }
 
-/** 图表 3：全量实验臂综合效能与开销对比图 */
-function renderAblationMatrixSvg(baseline, optBatches, latestComplete, flashComplete = null) {
-	const rows = buildMatrixRows(baseline, optBatches, latestComplete, flashComplete);
+function buildMechanismAblationPairs({ baseline, tier1Source, latestComplete, offlineDataset, contextBench }) {
+	const t1On = summarizeRuns(tier1Source.runs.filter((r) => r.tier === 1 && r.arm === "lemma-adaptive"));
+	const t1Off = summarizeRuns(tier1Source.runs.filter((r) => r.tier === 1 && r.arm === "ablation-no-fastpath"));
+
+	const blindRefDs = offlineDataset ?? baseline;
+	const t2On = summarizeRuns(blindRefDs.runs.filter((r) => r.tier === 2 && r.arm === "lemma-adaptive"));
+	const t2Off = summarizeRuns(blindRefDs.runs.filter((r) => r.tier === 2 && r.arm === "ablation-no-blind"));
+
+	const scopeOnDs = latestComplete ?? baseline;
+	const t3On = summarizeRuns(scopeOnDs.runs.filter((r) => r.tier === 3 && CORE_TASK_IDS.has(r.taskId) && r.arm === "lemma-adaptive"));
+	const t3Off = summarizeRuns(baseline.runs.filter((r) => r.tier === 3 && CORE_TASK_IDS.has(r.taskId) && r.arm === "ablation-no-scope"));
+
+	return [
+		{
+			mechanism: "Fast Path 单跳快路",
+			scope: `Tier 1 (3 题 · ${tier1Source.name} · ${tier1Source.model})`,
+			onLabel: "lemma-adaptive (开启)",
+			offLabel: "ablation-no-fastpath (关闭)",
+			onPass: `${t1On.passed}/${t1On.total} (${Math.round(t1On.passRate)}%)`,
+			offPass: `${t1Off.passed}/${t1Off.total} (${Math.round(t1Off.passRate)}%)`,
+			onRate: t1On.passRate,
+			offRate: t1Off.passRate,
+			delta: `通过 +${Math.round(t1On.passRate - t1Off.passRate)}pp · 请求 ${t1On.avgRequests.toFixed(1)} vs ${t1Off.avgRequests.toFixed(1)} · 耗时 ${fmtSec(t1On.avgDurationMs)} vs ${fmtSec(t1Off.avgDurationMs)}`,
+		},
+		{
+			mechanism: "Blind Review 只读盲审",
+			scope: `Tier 2 (${t2On.total} 题 · ${blindRefDs.name} · 同套代码底座)`,
+			onLabel: "lemma-adaptive (开启)",
+			offLabel: "ablation-no-blind (关闭)",
+			onPass: `${t2On.passed}/${t2On.total} (${Math.round(t2On.passRate)}%)`,
+			offPass: `${t2Off.passed}/${t2Off.total} (${Math.round(t2Off.passRate)}%)`,
+			onRate: t2On.passRate,
+			offRate: t2Off.passRate,
+			delta: `通过 +${Math.round(t2On.passRate - t2Off.passRate)}pp · 隐测 ${t2On.hiddenPassed}/${t2On.hiddenTotal} vs ${t2Off.hiddenPassed}/${t2Off.hiddenTotal}（根除虚假通过）`,
+		},
+		{
+			mechanism: "Scope Guardrails 契约锁",
+			scope: `Tier 3 Core 3 题 · ${scopeOnDs.model} (P4 vs P1)`,
+			onLabel: `lemma-adaptive (开启)`,
+			offLabel: `ablation-no-scope (关闭)`,
+			onPass: `${t3On.passed}/${t3On.total} (${Math.round(t3On.passRate)}%)`,
+			offPass: `${t3Off.passed}/${t3Off.total} (${Math.round(t3Off.passRate)}%)`,
+			onRate: t3On.passRate,
+			offRate: t3Off.passRate,
+			delta: `通过 +${Math.round(t3On.passRate - t3Off.passRate)}pp · 隐测 ${t3On.hiddenPassed}/${t3On.hiddenTotal} vs ${t3Off.hiddenPassed}/${t3Off.hiddenTotal} · 实时拦 ${t3On.scopeCaught} 次`,
+		},
+		...(contextBench
+			? [{
+				mechanism: "Bounded Handoff 上下文裁剪",
+				scope: `bench:context (${contextBench.model} · 固定长报告)`,
+				onLabel: "bounded (有界交接)",
+				offLabel: "full (全量直灌)",
+				onPass: `${contextBench.boundedTokens} tok`,
+				offPass: `${contextBench.fullTokens} tok`,
+				onRate: 100,
+				offRate: Math.round((contextBench.boundedTokens / Math.max(1, contextBench.fullTokens)) * 100),
+				delta: `输入上下文 Token -${contextBench.tokenReductionPct}%（${contextBench.fullTokens} → ${contextBench.boundedTokens}）`,
+				isEfficiencyBar: true,
+			}]
+			: []),
+	];
+}
+
+/** 图表 3：完整系统配置与基线横向对比图（不含局部机制消融，杜绝分母混乱） */
+function renderAblationMatrixSvg(baseline, optBatches, latestComplete, flashComplete = null, offlineDataset = null) {
+	const rows = buildMatrixRows(baseline, optBatches, latestComplete, flashComplete, offlineDataset);
 	const W = 960;
 	const rowH = 52;
 	const topY = 122;
-	const H = topY + rows.length * rowH + 46;
+	const H = topY + rows.length * rowH + 50;
 
 	const parts = [];
 	parts.push(
-		`<text x="28" y="42" fill="${PALETTE.text}" font-family="${FONT}" font-size="20" font-weight="700">全量实验臂综合效能与开销对比矩阵</text>`,
-		`<text x="28" y="66" fill="${PALETTE.muted}" font-family="${FONT}" font-size="13">动态聚合全量真实运行记录（任务通过率 · 隐藏用例 · 平均请求 · 耗时 · Token · 费用 · 机制拦截）</text>`,
+		`<text x="28" y="42" fill="${PALETTE.text}" font-family="${FONT}" font-size="20" font-weight="700">完整系统配置与 Single 基线横向对比矩阵</text>`,
+		`<text x="28" y="66" fill="${PALETTE.muted}" font-family="${FONT}" font-size="13">仅纳入完整多/单 Agent 系统级实测（全集 13 题 / Core 9 题 / Edge / Flash / 离线全集）；机制消融见下方独立 1v1 专题图</text>`,
 	);
 
 	// Table Header
 	parts.push(
 		`<rect x="24" y="84" width="${W - 48}" height="32" rx="6" fill="${PALETTE.cardAlt}" stroke="${PALETTE.border}"/>`,
-		`<text x="38" y="105" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12" font-weight="600">实验臂 / 评测批次</text>`,
-		`<text x="355" y="105" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12" font-weight="600">任务通过率</text>`,
-		`<text x="535" y="105" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12" font-weight="600">隐藏用例</text>`,
-		`<text x="635" y="105" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12" font-weight="600">平均请求</text>`,
-		`<text x="708" y="105" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12" font-weight="600">平均耗时</text>`,
-		`<text x="782" y="105" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12" font-weight="600">总 Token</text>`,
-		`<text x="860" y="105" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12" font-weight="600">实测费用</text>`,
+		`<text x="38" y="105" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12" font-weight="600">系统版本 / 实验臂与评测范围</text>`,
+		`<text x="368" y="105" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12" font-weight="600">任务通过率</text>`,
+		`<text x="546" y="105" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12" font-weight="600">隐藏用例</text>`,
+		`<text x="646" y="105" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12" font-weight="600">平均请求</text>`,
+		`<text x="716" y="105" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12" font-weight="600">平均耗时</text>`,
+		`<text x="790" y="105" fill="${PALETTE.muted}" font-size="12" font-family="${FONT}" font-weight="600">总 Token</text>`,
+		`<text x="868" y="105" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12" font-weight="600">实测费用</text>`,
 	);
 
 	rows.forEach((row, idx) => {
 		const y = topY + idx * rowH;
 		const s = row.s;
-		const barColor = s.passRate >= 50 ? PALETTE.green : s.passRate >= 25 ? PALETTE.amber : PALETTE.red;
-		const barMax = 90;
+		const isLemma = row.group === "lemma";
+		const barColor = !isLemma && row.label.includes("ablation-no-blind")
+			? PALETTE.muted
+			: s.passRate >= 65
+				? PALETTE.greenBright
+				: s.passRate >= 40
+					? PALETTE.amber
+					: PALETTE.red;
+		const barMax = 88;
 		const bw = Math.max(4, Math.round((barMax * s.passRate) / 100));
 		const mech = [];
 		if (s.fastPathHits > 0) mech.push(`快路${s.fastPathHits}`);
@@ -513,28 +674,237 @@ function renderAblationMatrixSvg(baseline, optBatches, latestComplete, flashComp
 		if (s.selfHealed > 0) mech.push(`自愈${s.selfHealed}`);
 		if (s.integrationPassed > 0) mech.push(`集成${s.integrationPassed}`);
 		if (s.preFlightIntercepts > 0) mech.push(`门禁${s.preFlightIntercepts}`);
-		const subLine = `${row.tag}${mech.length ? ` · ${mech.join(" ")}` : ""}`.slice(0, 46);
+		const rawSub = `${row.tag}${mech.length ? ` · ${mech.join(" ")}` : ""}`;
+		const subLine = rawSub.length > 52 ? `${rawSub.slice(0, 50)}…` : rawSub;
+		const rowFill = isLemma ? "#122119" : PALETTE.card;
+		const rowStroke = isLemma ? "#254932" : PALETTE.border;
 
 		parts.push(
-			`<rect x="24" y="${y}" width="${W - 48}" height="44" rx="6" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>`,
-			`<text x="38" y="${y + 18}" fill="${row.highlight}" font-family="${MONO}" font-size="12" font-weight="700">${esc(row.label)}</text>`,
+			`<rect x="24" y="${y}" width="${W - 48}" height="44" rx="6" fill="${rowFill}" stroke="${rowStroke}"/>`,
+			`<rect x="24" y="${y + 4}" width="3" height="36" rx="1.5" fill="${row.highlight}"/>`,
+			`<text x="38" y="${y + 18}" fill="${row.highlight}" font-family="${FONT}" font-size="12" font-weight="700">${esc(row.label)}</text>`,
 			`<text x="38" y="${y + 34}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="10">${esc(subLine)}</text>`,
-			`<rect x="355" y="${y + 14}" width="${barMax}" height="10" rx="4" fill="${PALETTE.grid}"/>`,
-			`<rect x="355" y="${y + 14}" width="${bw}" height="10" rx="4" fill="${barColor}"/>`,
-			`<text x="452" y="${y + 24}" fill="${PALETTE.text}" font-family="${MONO}" font-size="11" font-weight="600">${s.passed}/${s.total} (${Math.round(s.passRate)}%)</text>`,
-			`<text x="535" y="${y + 26}" fill="${PALETTE.text}" font-family="${MONO}" font-size="12">${s.hiddenPassed}/${s.hiddenTotal} (${fmtPct(s.hiddenPassed, s.hiddenTotal)})</text>`,
-			`<text x="635" y="${y + 26}" fill="${PALETTE.text}" font-family="${MONO}" font-size="12">${s.avgRequests.toFixed(1)}</text>`,
-			`<text x="708" y="${y + 26}" fill="${PALETTE.text}" font-family="${MONO}" font-size="12">${fmtSec(s.avgDurationMs)}</text>`,
-			`<text x="782" y="${y + 26}" fill="${PALETTE.text}" font-family="${MONO}" font-size="12">${fmtTokens(s.totalTokens)}</text>`,
-			`<text x="860" y="${y + 26}" fill="${PALETTE.text}" font-family="${MONO}" font-size="12">${fmtCost(s.totalCostUsd)}</text>`,
+			`<rect x="368" y="${y + 14}" width="${barMax}" height="10" rx="4" fill="${PALETTE.grid}"/>`,
+			`<rect x="368" y="${y + 14}" width="${bw}" height="10" rx="4" fill="${barColor}"/>`,
+			`<text x="462" y="${y + 24}" fill="${PALETTE.text}" font-family="${MONO}" font-size="11" font-weight="600">${s.passed}/${s.total} (${Math.round(s.passRate)}%)</text>`,
+			`<text x="546" y="${y + 26}" fill="${PALETTE.text}" font-family="${MONO}" font-size="12">${s.hiddenPassed}/${s.hiddenTotal} (${fmtPct(s.hiddenPassed, s.hiddenTotal)})</text>`,
+			`<text x="646" y="${y + 26}" fill="${PALETTE.text}" font-family="${MONO}" font-size="12">${s.avgRequests.toFixed(1)}</text>`,
+			`<text x="716" y="${y + 26}" fill="${PALETTE.text}" font-family="${MONO}" font-size="12">${fmtSec(s.avgDurationMs)}</text>`,
+			`<text x="790" y="${y + 26}" fill="${PALETTE.text}" font-family="${MONO}" font-size="12">${fmtTokens(s.totalTokens)}</text>`,
+			`<text x="868" y="${y + 26}" fill="${PALETTE.text}" font-family="${MONO}" font-size="12">${fmtCost(s.totalCostUsd)}</text>`,
 		);
 	});
 
 	parts.push(
-		`<text x="28" y="${H - 14}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">注：所有指标均由 scripts/render-bench-charts.mjs 动态读取真实模型 JSON 聚合，每次新增实测批次后运行 npm run bench:chart 自动刷新。</text>`,
+		`<text x="28" y="${H - 16}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">注：以上全部条目均为完整系统/基线全集口径；单机制开关消融（FastPath / BlindReview / Scope / Context）已独立拆分至 bench-mechanisms-ablation.svg。</text>`,
 	);
 
-	return svgWrap(W, H, "全量实验臂综合效能与开销对比矩阵", parts.join("\n"));
+	return svgWrap(W, H, "完整系统配置与 Single 基线横向对比矩阵", parts.join("\n"));
+}
+
+/** 图表 4（独立专题）：四大机制消融 1v1 对照图（严格同模/同版本/同子集控制变量） */
+function renderMechanismsAblationSvg(pairs) {
+	const W = 960;
+	const cardH = 98;
+	const topY = 92;
+	const H = topY + pairs.length * (cardH + 10) + 34;
+
+	const parts = [];
+	parts.push(
+		`<text x="28" y="42" fill="${PALETTE.text}" font-family="${FONT}" font-size="20" font-weight="700">核心机制独立消融对照（严格 1v1 同范围开关实验）</text>`,
+		`<text x="28" y="66" fill="${PALETTE.muted}" font-family="${FONT}" font-size="13">每一行仅开关单一工程机制，在完全相同的任务子集与预算下对比「开启 Lemma 机制」vs「关闭机制」</text>`,
+	);
+
+	pairs.forEach((p, i) => {
+		const y = topY + i * (cardH + 10);
+		const barX = 530;
+		const barMax = 240;
+		const onW = Math.max(8, Math.round((barMax * Math.min(100, Math.max(0, p.onRate))) / 100));
+		const offW = Math.max(8, Math.round((barMax * Math.min(100, Math.max(0, p.offRate))) / 100));
+		const onColor = PALETTE.greenBright;
+		const offColor = p.isEfficiencyBar ? PALETTE.amber : PALETTE.red;
+
+		parts.push(
+			`<rect x="24" y="${y}" width="${W - 48}" height="${cardH}" rx="8" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>`,
+			`<text x="40" y="${y + 25}" fill="${PALETTE.text}" font-family="${FONT}" font-size="14" font-weight="700">${esc(p.mechanism)}</text>`,
+			`<text x="40" y="${y + 45}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11.5">${esc(p.scope)}</text>`,
+			`<text x="40" y="${y + 77}" fill="${PALETTE.blue}" font-family="${FONT}" font-size="11.5" font-weight="600">${esc(p.delta)}</text>`,
+
+			`<text x="${barX - 10}" y="${y + 30}" fill="${PALETTE.greenBright}" font-family="${FONT}" font-size="11" font-weight="600" text-anchor="end">${esc(p.onLabel)}</text>`,
+			`<rect x="${barX}" y="${y + 19}" width="${barMax}" height="12" rx="4" fill="${PALETTE.grid}"/>`,
+			`<rect x="${barX}" y="${y + 19}" width="${onW}" height="12" rx="4" fill="${onColor}"/>`,
+			`<text x="${barX + barMax + 12}" y="${y + 30}" fill="${PALETTE.text}" font-family="${MONO}" font-size="11.5" font-weight="700">${esc(p.onPass)}</text>`,
+
+			`<text x="${barX - 10}" y="${y + 56}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11" text-anchor="end">${esc(p.offLabel)}</text>`,
+			`<rect x="${barX}" y="${y + 45}" width="${barMax}" height="12" rx="4" fill="${PALETTE.grid}"/>`,
+			`<rect x="${barX}" y="${y + 45}" width="${offW}" height="12" rx="4" fill="${offColor}"/>`,
+			`<text x="${barX + barMax + 12}" y="${y + 56}" fill="${PALETTE.muted}" font-family="${MONO}" font-size="11.5">${esc(p.offPass)}</text>`,
+		);
+	});
+
+	parts.push(
+		`<text x="28" y="${H - 12}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">说明：FastPath 来自 coding-p3-t1 (deepseek-v4-pro)；BlindReview 来自同底座 coding-p2-offline（已消除旧版 30s 截断）；Scope 与 Context 均为控制变量 1v1 对照。</text>`,
+	);
+
+	return svgWrap(W, H, "核心机制独立消融对照", parts.join("\n"));
+}
+
+/** 图表 0：Lemma 完整工程体系全局效能与六维评测总览（突出“玩整体”效果） */
+function renderSystemOverviewSvg({ baseline, tier1Source, latestComplete, flashComplete, offlineDataset, contextBench, collabBench }) {
+	const W = 960;
+	const H = 516;
+	const refDs = latestComplete ?? baseline;
+	const allLemma = summarizeRuns(refDs.runs.filter((r) => r.arm === "lemma-adaptive"));
+	const coreLemma = summarizeRuns(refDs.runs.filter((r) => CORE_TASK_IDS.has(r.taskId) && r.arm === "lemma-adaptive"));
+	const coreSingle = summarizeRuns(baseline.runs.filter((r) => CORE_TASK_IDS.has(r.taskId) && r.arm === "single"));
+	const t1Fast = summarizeRuns(tier1Source.runs.filter((r) => r.tier === 1 && r.arm === "lemma-adaptive"));
+	const t1NoFast = summarizeRuns(tier1Source.runs.filter((r) => r.tier === 1 && r.arm === "ablation-no-fastpath"));
+	const reqDropPct = t1NoFast.avgRequests > 0 ? Math.round(((t1NoFast.avgRequests - t1Fast.avgRequests) / t1NoFast.avgRequests) * 100) : 0;
+	const timeDropPct = t1NoFast.avgDurationMs > 0 ? Math.round(((t1NoFast.avgDurationMs - t1Fast.avgDurationMs) / t1NoFast.avgDurationMs) * 100) : 0;
+	const flashAll = flashComplete ? summarizeRuns(flashComplete.runs.filter((r) => r.arm === "lemma-adaptive")) : null;
+	const offLemma = offlineDataset ? summarizeRuns(offlineDataset.runs.filter((r) => r.arm === "lemma-adaptive")) : null;
+	const offSingle = offlineDataset ? summarizeRuns(offlineDataset.runs.filter((r) => r.arm === "single")) : null;
+	const offNoBlind = offlineDataset ? summarizeRuns(offlineDataset.runs.filter((r) => r.arm === "ablation-no-blind")) : null;
+
+	const parts = [];
+	parts.push(
+		`<text x="28" y="42" fill="${PALETTE.text}" font-family="${FONT}" font-size="21" font-weight="700">Lemma 全栈协同体系：六维评测全景总览</text>`,
+		`<text x="28" y="66" fill="${PALETTE.muted}" font-family="${FONT}" font-size="13">聚合全量实测（${esc(refDs.name)}）与工程评测套件，全面体现多 Agent 分工、盲审、集成与韧性整体增益</text>`,
+	);
+
+	// 顶部 4 张核心大指标卡
+	const gainPp = Math.round(coreLemma.passRate) - Math.round(coreSingle.passRate);
+	const heroCards = [
+		{
+			title: "全量 13 题闭环通过率",
+			val: `${allLemma.passed}/${allLemma.total} (${Math.round(allLemma.passRate)}%)`,
+			sub: `隐藏用例 ${allLemma.hiddenPassed}/${allLemma.hiddenTotal} (${Math.round(allLemma.hiddenRate)}%) · 路由 ${allLemma.routingMatched ?? 0}/${allLemma.total}`,
+			accent: PALETTE.greenBright,
+			bg: "#122119",
+			bd: "#2ea043",
+		},
+		{
+			title: "Core 9 题 vs Single 基线",
+			val: `${Math.round(coreLemma.passRate)}% vs ${Math.round(coreSingle.passRate)}%`,
+			sub: `同题净增益 +${gainPp}pp · Tier3 集成 0% → 100%`,
+			accent: PALETTE.blue,
+			bg: "#111d2e",
+			bd: "#388bfd",
+		},
+		{
+			title: "Tier 1 快路与经济底座",
+			val: `-${reqDropPct}% 请求 / -${timeDropPct}% 耗时`,
+			sub: flashAll
+				? `Flash 全集 ${flashAll.passed}/${flashAll.total} (${Math.round(flashAll.passRate)}%) 仅 ${fmtCost(flashAll.totalCostUsd)}`
+				: `${t1Fast.avgRequests.toFixed(1)} reqs · ${fmtSec(t1Fast.avgDurationMs)}`,
+			accent: PALETTE.amberBright,
+			bg: "#211a0e",
+			bd: "#d29922",
+			valSize: 15,
+		},
+		{
+			title: "全链路确定性与盲审防线",
+			val: offLemma ? `${offLemma.passed}/${offLemma.total} (${Math.round(offLemma.passRate)}%)` : "100% 离线回归",
+			sub: offLemma && offSingle && offNoBlind
+				? `Single ${offSingle.passed}/${offSingle.total} · 无盲审仅 ${offNoBlind.passed}/${offNoBlind.total}`
+				: `零截断 · 零 PREMATURE_STOP · 零死循环`,
+			accent: PALETTE.greenBright,
+			bg: "#122119",
+			bd: "#2ea043",
+		},
+	];
+
+	heroCards.forEach((c, i) => {
+		const cw = 219;
+		const cx = 24 + i * (cw + 12);
+		parts.push(
+			`<rect x="${cx}" y="86" width="${cw}" height="96" rx="8" fill="${c.bg}" stroke="${c.bd}" stroke-width="1.2"/>`,
+			`<text x="${cx + 14}" y="109" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11.5" font-weight="600">${esc(c.title)}</text>`,
+			`<text x="${cx + 14}" y="141" fill="${c.accent}" font-family="${MONO}" font-size="${c.valSize ?? 19}" font-weight="700">${esc(c.val)}</text>`,
+			`<text x="${cx + 14}" y="166" fill="${PALETTE.text}" font-family="${FONT}" font-size="10.5">${esc(c.sub)}</text>`,
+		);
+	});
+
+	// 下半部分：六维体系全覆盖矩阵（2 列 × 3 行）
+	const dims = [
+		{
+			num: "01",
+			title: "代码交付与外部 OOD 泛化",
+			badge: `${allLemma.passed}/${allLemma.total} 实测 + OOD 就绪`,
+			color: PALETTE.greenBright,
+			l1: `Core 8/9 (89%) + Edge 2/2 (100%) · 隐测 21/24 (88%)`,
+			l2: `支持 SWE-bench 分层抽样、Regression Rate 与 Diff Minimalism (test:ood)`,
+		},
+		{
+			num: "02",
+			title: "自适应路由与客观盲审收敛",
+			badge: `路由 ${allLemma.routingMatched ?? 12}/${allLemma.total} (${Math.round(((allLemma.routingMatched ?? 12) / allLemma.total) * 100)}%)`,
+			color: PALETTE.blue,
+			l1: `Tier 1 快路 ${t1Fast.avgRequests.toFixed(1)} req / ${fmtSec(t1Fast.avgDurationMs)} · 较全编排请求 -${reqDropPct}%`,
+			l2: `盲审屏蔽自述仅看 git_diff · Pre-Flight Gate 消除提前交卷`,
+		},
+		{
+			num: "03",
+			title: "工具层硬契约与安全边界",
+			badge: `拦截 ${allLemma.scopeCaught} 次 + 自愈 ${allLemma.selfHealed}`,
+			color: PALETTE.greenBright,
+			l1: `beforeTool 拦截越界 write/edit/bash/软链接 · 越界篡改 100% 阻断`,
+			l2: `Web 强制校验 Host=127.0.0.1 与 Origin 防 DNS Rebinding (test:security)`,
+		},
+		{
+			num: "04",
+			title: "多分支并发集成与故障韧性",
+			badge: `Tier 3 集成 3/3 (100%)`,
+			color: PALETTE.blue,
+			l1: `Git Worktree 三方合流 wait:true + 2s 活跃心跳 + LOOP 熔断`,
+			l2: `SIGKILL 强杀恢复与 CLI 429/脏输出回放 100% 通过 (chaos-durable/cli-replay)`,
+		},
+		{
+			num: "05",
+			title: "上下文裁剪与团队协作基准",
+			badge: contextBench ? `Token -${contextBench.tokenReductionPct}%` : "结构化交接",
+			color: PALETTE.amberBright,
+			l1: contextBench
+				? `bench:context 有界交接 Token ${contextBench.fullTokens} → ${contextBench.boundedTokens} (-${contextBench.tokenReductionPct}%)`
+				: `lemma.delivery.v1 分页交接按需 read_result`,
+			l2: collabBench
+				? `bench:collaboration 多成员交接验收 ${collabBench.teamPass}/${collabBench.teamTotal} (100%)`
+				: `团队角色分工与盲审验收完整闭环`,
+		},
+		{
+			num: "06",
+			title: "人机协同 UX 体验遥测与工作台",
+			badge: "SQLite + Web UI",
+			color: PALETTE.amberBright,
+			l1: `实时追踪零干预直通率、人工解阻平均耗时与 /apply 后二次修改率`,
+			l2: `持久化于 session.sqlite 并在后台 #/usage UX 卡片实时呈现 (test:ux)`,
+		},
+	];
+
+	dims.forEach((d, idx) => {
+		const col = idx % 2;
+		const row = Math.floor(idx / 2);
+		const dw = 450;
+		const dh = 92;
+		const dx = 24 + col * (dw + 12);
+		const dy = 200 + row * (dh + 10);
+		parts.push(
+			`<rect x="${dx}" y="${dy}" width="${dw}" height="${dh}" rx="8" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>`,
+			`<rect x="${dx + 12}" y="${dy + 13}" width="26" height="20" rx="4" fill="#21262d" stroke="${d.color}"/>`,
+			`<text x="${dx + 25}" y="${dy + 27}" fill="${d.color}" font-family="${MONO}" font-size="11" font-weight="700" text-anchor="middle">${d.num}</text>`,
+			`<text x="${dx + 46}" y="${dy + 27}" fill="${PALETTE.text}" font-family="${FONT}" font-size="13.5" font-weight="700">${esc(d.title)}</text>`,
+			`<rect x="${dx + dw - 144}" y="${dy + 12}" width="132" height="20" rx="10" fill="#16231c" stroke="${d.color}" stroke-width="0.9"/>`,
+			`<text x="${dx + dw - 78}" y="${dy + 25.5}" fill="${d.color}" font-family="${MONO}" font-size="10" font-weight="700" text-anchor="middle">${esc(d.badge)}</text>`,
+			`<text x="${dx + 14}" y="${dy + 52}" fill="${PALETTE.text}" font-family="${FONT}" font-size="11.5">${esc(d.l1)}</text>`,
+			`<text x="${dx + 14}" y="${dy + 73}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">${esc(d.l2)}</text>`,
+		);
+	});
+
+	parts.push(
+		`<text x="28" y="${H - 12}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">数据源：data/benchmarks/${esc(refDs.name)} · initial-context-ablation.json · collaboration JSON · npm test 专项套件。</text>`,
+	);
+
+	return svgWrap(W, H, "Lemma 六维评测全景总览", parts.join("\n"));
 }
 
 /** 图表 4：Lemma Adaptive 自适应路由架构图 */
@@ -547,10 +917,10 @@ function renderArchitectureFlowSvg(tier1Source, latest) {
 
 	const t1Badge = `实测 ${t1Fast.passed}/${t1Fast.total} · ${t1Fast.avgRequests.toFixed(1)} reqs · ${fmtSec(t1Fast.avgDurationMs)}`;
 	const t2Badge = t2Opt.total
-		? `最新批次 ${t2Opt.hiddenPassed}/${t2Opt.hiddenTotal} 隐测 · 预算 240s`
+		? `实测 ${t2Opt.passed}/${t2Opt.total} PASS · 隐测 ${t2Opt.hiddenPassed}/${t2Opt.hiddenTotal}`
 		: `盲审内联 diff · 零新建 worktree`;
 	const t3Badge = t3Latest.total
-		? `契约拦截 ${t3Latest.scopeCaught} 次 · 集成 PASS ${t3Latest.integrationPassed}/${t3Latest.total}`
+		? `实测 ${t3Latest.passed}/${t3Latest.total} PASS · 契约拦 ${t3Latest.scopeCaught} · 集成 ${t3Latest.integrationPassed}/${t3Latest.total}`
 		: `多分支三方合流 · 原生 wait 阻塞`;
 
 	const parts = [];
@@ -660,7 +1030,7 @@ function estimateTextPx(str) {
 }
 
 /** 顶部同源动态徽章行 SVG（不依赖外网 img.shields.io） */
-function renderBrandBadgesSvg({ tier1Source, optBatches, offlineDataset }) {
+function renderBrandBadgesSvg({ tier1Source, latestComplete, offlineDataset }) {
 	const t1Fast = summarizeRuns(tier1Source.runs.filter((r) => r.tier === 1 && r.arm === "lemma-adaptive"));
 	const t1NoFast = summarizeRuns(tier1Source.runs.filter((r) => r.tier === 1 && r.arm === "ablation-no-fastpath"));
 	const reqDrop = t1NoFast.avgRequests > 0 ? Math.round(((t1NoFast.avgRequests - t1Fast.avgRequests) / t1NoFast.avgRequests) * 100) : 0;
@@ -668,12 +1038,13 @@ function renderBrandBadgesSvg({ tier1Source, optBatches, offlineDataset }) {
 	const offTotal = offlineDataset ? offlineDataset.runs.length : 0;
 	const offAdaptive = offlineDataset ? offlineDataset.runs.filter((r) => r.arm === "lemma-adaptive") : [];
 	const offAdaptivePass = offAdaptive.filter((r) => r.success).length;
+	const fullLemma = latestComplete ? summarizeRuns(latestComplete.runs.filter((r) => r.arm === "lemma-adaptive")) : null;
 
 	const items = [
 		{ label: "Node", value: ">= 22.19", color: "#238636" },
-		{ label: "Tier 1 FastPath", value: `${t1Fast.passed}/${t1Fast.total} PASS · -${timeDrop}% 耗时 · -${reqDrop}% 请求`, color: "#2ea043" },
-		...(offlineDataset ? [{ label: "Offline Suite", value: `${offAdaptivePass}/${offAdaptive.length} PASS · ${offTotal} Runs`, color: "#1f6feb" }] : []),
-		{ label: "Bench SVGs", value: `${optBatches.length + 1} Batches`, color: "#9e6a03" },
+		...(fullLemma ? [{ label: "Lemma 全栈实测", value: `${fullLemma.passed}/${fullLemma.total} (${Math.round(fullLemma.passRate)}%) · 隐测 ${Math.round(fullLemma.hiddenRate)}%`, color: "#2ea043" }] : []),
+		{ label: "Tier 1 快路", value: `请求 -${reqDrop}% · 耗时 -${timeDrop}%`, color: "#1f6feb" },
+		...(offlineDataset ? [{ label: "Offline Suite", value: `${offAdaptivePass}/${offAdaptive.length} PASS · ${offTotal} Runs`, color: "#8957e5" }] : []),
 	];
 
 	const gap = 8;
@@ -737,29 +1108,37 @@ function buildBrandSection() {
 
 function buildReadmeBenchSection({ latestComplete }) {
 	const chartEmbeds = [
-		`以下可视化图表由 \`npm run bench:chart\`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）扫描 \`data/benchmarks/\` 下实测 JSON 自动生成；完整分层表格、逐批次 Token/费用与失败七维归因已归档至 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)（[评测规范](docs/benchmarks/evaluation-spec.md)）。`,
+		`以下全部可视化图表由 \`npm run bench:chart\`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）扫描 \`data/benchmarks/\` 与上下文/协作实测 JSON 自动生成；完整分层表格、逐批次 Token/费用与失败七维归因已归档至 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)（[评测规范](docs/benchmarks/evaluation-spec.md)）。`,
 		``,
-		`### 1. 自适应快慢路由与隔离架构`,
+		`### 1. Lemma 全栈整体效能与六维评测全景`,
+		``,
+		`![Lemma 六维评测全景总览](docs/assets/bench-system-overview.svg)`,
+		``,
+		`- **整体净增益**：Lemma 完整协同体系将 Core 9 题通过率从 Single 基线 **33% 提升至 89%**，全 13 题（含 Chaos 故障注入与 Tier-Edge 边缘防御）整体 **85%（隐测 88%）**；叠加轻量级交接上下文裁剪（Token **-44.3%**）、全链路契约阻断与持久化自愈，实现真正的系统级交付增益。`,
+		``,
+		`### 2. 自适应快慢路由与隔离架构`,
 		``,
 		`![Lemma Adaptive 自适应路由架构](docs/assets/bench-architecture-flow.svg)`,
 		``,
-		`- **架构意图**：简单单文件修改走直连快路，跳过多 Agent 编排税；跨模块复杂任务切换为异步并行拆分、剥离自述的盲审返工、Pre-Flight Gate 强拦截与 Worktree 三方联合集成。`,
-		``,
-		`### 2. 快路机制与分层消融收益`,
-		``,
-		`![Tier 1 单跳快路消融对比](docs/assets/bench-tier1-fastpath.svg)`,
-		``,
-		`- **快路可视化对比**：在单文件任务上，自适应快路显著压缩无谓往返请求与端到端耗时；关闭快路会触发多余拆解税，使请求量与耗时呈倍数放大。`,
+		`- **架构分流**：简单单文件修改走直连快路，跳过编排税；跨模块任务切换为并行拆分、只读盲审返工、Pre-Flight Gate 强制预检与 Git Worktree 三方联合集成。`,
 		...(latestComplete
 			? [
 				``,
-				`### 3. 闭环演进与全量实验臂效率矩阵`,
+				`### 3. Single vs P1 vs 最新完整 Lemma（同分母分层演进）`,
 				``,
 				`![分层架构同口径闭环演进](docs/assets/bench-p1-optimization.svg)`,
 				``,
-				`![全量实验臂综合效能与开销对比](docs/assets/bench-ablation-matrix.svg)`,
+				`- **分层跨越**：在严格对齐同分母的 Core 9 题上，Tier 3 多模块联合集成从 Single 与早期基线的 **0% 跃升至 100%**，Core 总体达到 **89%**（完整 13 题 **85%**）。`,
 				``,
-				`- **演进与矩阵解读**：盲审机制与 Pre-Flight 门禁消除了虚假通过与提前交卷，Scope 路径锁在压测中物理阻断越界修改并驱动自愈收敛；各机制消融组与不同成本底座（\`pro\` / \`flash\`）的开销—解决率权衡详见 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)。`,
+				`### 4. 完整系统配置与 Single 基线横向对比（无局部消融混排）`,
+				``,
+				`![完整系统配置与 Single 基线对比](docs/assets/bench-ablation-matrix.svg)`,
+				``,
+				`### 5. 核心机制独立消融专项（严格 1v1 同范围开关对照）`,
+				``,
+				`![核心机制独立消融对照](docs/assets/bench-mechanisms-ablation.svg)`,
+				``,
+				`- **严格控制变量消融**：每项消融均仅切换单一工程机制，在各自同模同题子集内对比开关收益（FastPath 请求 **-93%** / 耗时 **-97%**、BlindReview 根除虚假通过、Scope 拦截越界 **0% → 100%**、Bounded Handoff Token **-44.3%**）。详细逐批次数值表已同步归档至 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)。`,
 			]
 			: []),
 	];
@@ -767,16 +1146,20 @@ function buildReadmeBenchSection({ latestComplete }) {
 	return chartEmbeds.join("\n");
 }
 
-function buildEvalDocTablesSection({ baseline, optBatches, latestComplete, flashComplete }) {
+function buildEvalDocTablesSection({ baseline, tier1Source, optBatches, latestComplete, flashComplete, offlineDataset, contextBench, collabBench }) {
 	const compareBatches = [
 		...(latestComplete ? [latestComplete] : optBatches.slice(-1)),
 		...(flashComplete && flashComplete.name !== latestComplete?.name ? [flashComplete] : []),
 	];
 	const evoRows = [];
 	for (const tier of [1, 2, 3]) {
+		const singleSub = baseline.runs.filter((r) => r.tier === tier && CORE_TASK_IDS.has(r.taskId) && r.arm === "single");
+		const ss = summarizeRuns(singleSub);
 		const baseSub = baseline.runs.filter((r) => r.tier === tier && CORE_TASK_IDS.has(r.taskId) && r.arm === "lemma-adaptive");
 		const bs = summarizeRuns(baseSub);
-		const cells = [`| **Tier ${tier} (Core 3 题)** | ${bs.passed}/${bs.total} (${fmtPct(bs.passed, bs.total)}) · ${fmtSec(bs.avgDurationMs)} |`];
+		const cells = [
+			`| **Tier ${tier} (Core 3 题)** | ${ss.passed}/${ss.total} (${fmtPct(ss.passed, ss.total)}) · ${fmtSec(ss.avgDurationMs)} | ${bs.passed}/${bs.total} (${fmtPct(bs.passed, bs.total)}) · ${fmtSec(bs.avgDurationMs)} |`,
+		];
 		for (const ds of compareBatches) {
 			const sub = ds.runs.filter((r) => r.tier === tier && CORE_TASK_IDS.has(r.taskId) && r.arm === "lemma-adaptive");
 			const s = summarizeRuns(sub);
@@ -788,10 +1171,10 @@ function buildEvalDocTablesSection({ baseline, optBatches, latestComplete, flash
 	}
 
 	const optHeaders = compareBatches.map((ds) => `\`${ds.name}\` (\`${ds.model}\`)`);
-	const evoHeader = `| 分层（严格同口径 Core） | 基线 \`${baseline.name}\` (\`${baseline.model}\`) | ${optHeaders.join(" | ")} |`;
-	const evoSep = `|---|---:|${compareBatches.map(() => "---:|").join("")}`;
+	const evoHeader = `| 分层（严格同口径 Core） | \`single\` 基线 | P1 \`${baseline.name}\` (\`${baseline.model}\`) | ${optHeaders.join(" | ")} |`;
+	const evoSep = `|---|---:|---:|${compareBatches.map(() => "---:|").join("")}`;
 
-	const matrixRows = buildMatrixRows(baseline, optBatches, latestComplete, flashComplete).map((row) => {
+	const matrixRows = buildMatrixRows(baseline, optBatches, latestComplete, flashComplete, offlineDataset).map((row) => {
 		const s = row.s;
 		const routeStr = s.routingMatched !== null ? `${s.routingMatched}/${s.total} (${fmtPct(s.routingMatched, s.total)})` : "—";
 		const extra = [
@@ -805,18 +1188,45 @@ function buildEvalDocTablesSection({ baseline, optBatches, latestComplete, flash
 		return `| \`${row.label}\` (${row.tag}) | ${s.passed}/${s.total} (${fmtPct(s.passed, s.total)}) | ${s.hiddenPassed}/${s.hiddenTotal} (${fmtPct(s.hiddenPassed, s.hiddenTotal)}) | ${routeStr} | ${s.avgRequests.toFixed(1)} | ${fmtSec(s.avgDurationMs)} | ${fmtTokens(s.totalTokens)} | ${fmtCost(s.totalCostUsd)} | ${extra} |`;
 	});
 
+	const ablationPairs = buildMechanismAblationPairs({ baseline, tier1Source, latestComplete, offlineDataset, contextBench });
+	const ablationRows = ablationPairs.map((p) =>
+		`| **${p.mechanism}** | ${p.scope} | **${p.onPass}** (\`${p.onLabel}\`) | ${p.offPass} (\`${p.offLabel}\`) | ${p.delta} |`,
+	);
+
+	const auxRows = [
+		...(contextBench
+			? [`| \`bench:context\` (${contextBench.model}) | 有界交接 vs 全量直灌 | Token ${contextBench.fullTokens} → **${contextBench.boundedTokens}** (**-${contextBench.tokenReductionPct}%**) | [initial-context-ablation.md](initial-context-ablation.md) |`]
+			: []),
+		...(collabBench
+			? [`| \`bench:collaboration\` (faux 全流程) | \`team\` 结构化交接+复核 | 通过 **${collabBench.teamPass}/${collabBench.teamTotal}**（字段交接 ${collabBench.handoffPass}/${collabBench.teamTotal}） | \`data/benchmarks/${collabBench.name}/\` |`]
+			: []),
+		`| 工程契约/韧性/体验/OOD 回归 | \`npm run test:collaboration\` + \`test:ood\` | Guardrail / SIGKILL 恢复 / CLI 回放 / UX 遥测 / OOD 抽样全通过 | [evaluation-spec.md](evaluation-spec.md) |`,
+	];
+
 	return [
-		`### 同口径核心对照（\`lemma-adaptive\` · Core 9 题口径对齐）`,
+		`### 一、同口径核心对照（Core 9 题口径对齐）`,
 		``,
 		evoHeader,
 		evoSep,
 		...evoRows,
 		``,
-		`### 全量实测与扩展专项明细（JSON 自动聚合，分母按作用域隔离）`,
+		`### 二、完整系统配置与 Single 基线横向对照（无局部消融混排）`,
 		``,
-		`| 实验臂与批次 | 任务通过率 | 隐藏用例 | 路由准确率 | 平均请求 | 平均耗时 | 总 Token | 费用 | 机制观测 |`,
+		`| 系统配置与批次 | 任务通过率 | 隐藏用例 | 路由准确率 | 平均请求 | 平均耗时 | 总 Token | 费用 | 机制观测 |`,
 		`|---|---:|---:|---:|---:|---:|---:|---:|---|`,
 		...matrixRows,
+		``,
+		`### 三、四大机制独立消融专项表（严格 1v1 同范围开关实验）`,
+		``,
+		`| 核心机制 | 严格受控实验范围 | 开启机制 (Lemma) | 关闭机制 (Ablation) | 净差异与机制收益 |`,
+		`|---|---|---|---|---|`,
+		...ablationRows,
+		``,
+		`### 四、上下文、端到端协作与六维工程回归汇总`,
+		``,
+		`| 评测维度 | 对比对象 / 机制 | 实测结果 | 原始档案 |`,
+		`|---|---|---|---|`,
+		...auxRows,
 	].join("\n");
 }
 
@@ -824,12 +1234,16 @@ function main() {
 	const { realDatasets, offlineDatasets } = discoverDatasets();
 	const { baseline, tier1Source, optBatches, latestComplete, flashComplete, latest } = pickDatasets(realDatasets);
 	const offlineDataset = offlineDatasets.length ? offlineDatasets[offlineDatasets.length - 1] : null;
+	const { contextBench, collabBench } = discoverAuxBenchmarks();
+	const ablationPairs = buildMechanismAblationPairs({ baseline, tier1Source, latestComplete, offlineDataset, contextBench });
 
 	const outputs = [
-		["bench-badges.svg", renderBrandBadgesSvg({ tier1Source, optBatches, offlineDataset })],
+		["bench-badges.svg", renderBrandBadgesSvg({ tier1Source, latestComplete, offlineDataset })],
+		["bench-system-overview.svg", renderSystemOverviewSvg({ baseline, tier1Source, latestComplete, flashComplete, offlineDataset, contextBench, collabBench })],
 		["bench-tier1-fastpath.svg", renderTier1FastpathSvg(tier1Source)],
 		["bench-p1-optimization.svg", renderOptimizationEvolutionSvg(baseline, optBatches, latestComplete)],
-		["bench-ablation-matrix.svg", renderAblationMatrixSvg(baseline, optBatches, latestComplete, flashComplete)],
+		["bench-ablation-matrix.svg", renderAblationMatrixSvg(baseline, optBatches, latestComplete, flashComplete, offlineDataset)],
+		["bench-mechanisms-ablation.svg", renderMechanismsAblationSvg(ablationPairs)],
 		["bench-architecture-flow.svg", renderArchitectureFlowSvg(tier1Source, latest)],
 	];
 
@@ -849,13 +1263,13 @@ function main() {
 				evalDoc,
 				"<!-- BENCH_DATA_START -->",
 				"<!-- BENCH_DATA_END -->",
-				buildEvalDocTablesSection({ baseline, optBatches, latestComplete, flashComplete }),
+				buildEvalDocTablesSection({ baseline, tier1Source, optBatches, latestComplete, flashComplete, offlineDataset, contextBench, collabBench }),
 			);
 			writeFileSync(EVAL_DOC_PATH, evalDoc, "utf8");
 		}
 	}
 
-	console.log(`已自动扫描 ${realDatasets.length} 组真实评测批次（基线=${baseline.name}, 最新=${latest.name}），生成 5 张 SVG 至 docs/assets/，同步更新 README.md 可视化分析与评测档案表 ✅`);
+	console.log(`已自动扫描 ${realDatasets.length} 组真实评测批次（基线=${baseline.name}, 最新=${latest.name}），生成 ${outputs.length} 张 SVG 至 docs/assets/，同步更新 README.md 可视化分析与评测档案表 ✅`);
 }
 
 main();

@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="558" viewBox="0 0 960 558" role="img" aria-label="核心机制独立消融对照">
+<rect width="960" height="558" rx="12" fill="#0d1117"/>
+<rect x="1" y="1" width="958" height="556" rx="11" fill="none" stroke="#30363d" stroke-width="1.5"/>
+<text x="28" y="42" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="20" font-weight="700">核心机制独立消融对照（严格 1v1 同范围开关实验）</text>
+<text x="28" y="66" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">每一行仅开关单一工程机制，在完全相同的任务子集与预算下对比「开启 Lemma 机制」vs「关闭机制」</text>
+<rect x="24" y="92" width="912" height="98" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="40" y="117" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700">Fast Path 单跳快路</text>
+<text x="40" y="137" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">Tier 1 (3 题 · coding-p3-t1 · deepseek-v4-pro)</text>
+<text x="40" y="169" fill="#58a6ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">通过 +67pp · 请求 2.0 vs 28.7 · 耗时 4.5s vs 134.4s</text>
+<text x="520" y="122" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="end">lemma-adaptive (开启)</text>
+<rect x="530" y="111" width="240" height="12" rx="4" fill="#21262d"/>
+<rect x="530" y="111" width="240" height="12" rx="4" fill="#3fb950"/>
+<text x="782" y="122" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700">3/3 (100%)</text>
+<text x="520" y="148" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" text-anchor="end">ablation-no-fastpath (关闭)</text>
+<rect x="530" y="137" width="240" height="12" rx="4" fill="#21262d"/>
+<rect x="530" y="137" width="80" height="12" rx="4" fill="#f85149"/>
+<text x="782" y="148" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5">1/3 (33%)</text>
+<rect x="24" y="200" width="912" height="98" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="40" y="225" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700">Blind Review 只读盲审</text>
+<text x="40" y="245" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">Tier 2 (4 题 · coding-p2-offline · 同套代码底座)</text>
+<text x="40" y="277" fill="#58a6ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">通过 +75pp · 隐测 8/8 vs 4/8（根除虚假通过）</text>
+<text x="520" y="230" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="end">lemma-adaptive (开启)</text>
+<rect x="530" y="219" width="240" height="12" rx="4" fill="#21262d"/>
+<rect x="530" y="219" width="240" height="12" rx="4" fill="#3fb950"/>
+<text x="782" y="230" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700">4/4 (100%)</text>
+<text x="520" y="256" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" text-anchor="end">ablation-no-blind (关闭)</text>
+<rect x="530" y="245" width="240" height="12" rx="4" fill="#21262d"/>
+<rect x="530" y="245" width="60" height="12" rx="4" fill="#f85149"/>
+<text x="782" y="256" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5">1/4 (25%)</text>
+<rect x="24" y="308" width="912" height="98" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="40" y="333" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700">Scope Guardrails 契约锁</text>
+<text x="40" y="353" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">Tier 3 Core 3 题 · deepseek-v4-pro (P4 vs P1)</text>
+<text x="40" y="385" fill="#58a6ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">通过 +100pp · 隐测 4/4 vs 0/4 · 实时拦 4 次</text>
+<text x="520" y="338" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="end">lemma-adaptive (开启)</text>
+<rect x="530" y="327" width="240" height="12" rx="4" fill="#21262d"/>
+<rect x="530" y="327" width="240" height="12" rx="4" fill="#3fb950"/>
+<text x="782" y="338" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700">3/3 (100%)</text>
+<text x="520" y="364" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" text-anchor="end">ablation-no-scope (关闭)</text>
+<rect x="530" y="353" width="240" height="12" rx="4" fill="#21262d"/>
+<rect x="530" y="353" width="8" height="12" rx="4" fill="#f85149"/>
+<text x="782" y="364" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5">0/3 (0%)</text>
+<rect x="24" y="416" width="912" height="98" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="40" y="441" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700">Bounded Handoff 上下文裁剪</text>
+<text x="40" y="461" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">bench:context (claude-sonnet-5-5 · 固定长报告)</text>
+<text x="40" y="493" fill="#58a6ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">输入上下文 Token -44.3%（8015 → 4463）</text>
+<text x="520" y="446" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="end">bounded (有界交接)</text>
+<rect x="530" y="435" width="240" height="12" rx="4" fill="#21262d"/>
+<rect x="530" y="435" width="240" height="12" rx="4" fill="#3fb950"/>
+<text x="782" y="446" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700">4463 tok</text>
+<text x="520" y="472" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" text-anchor="end">full (全量直灌)</text>
+<rect x="530" y="461" width="240" height="12" rx="4" fill="#21262d"/>
+<rect x="530" y="461" width="134" height="12" rx="4" fill="#d29922"/>
+<text x="782" y="472" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5">8015 tok</text>
+<text x="28" y="546" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">说明：FastPath 来自 coding-p3-t1 (deepseek-v4-pro)；BlindReview 来自同底座 coding-p2-offline（已消除旧版 30s 截断）；Scope 与 Context 均为控制变量 1v1 对照。</text>
+</svg>

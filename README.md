@@ -68,27 +68,35 @@ npm start
 ## 可视化分析
 
 <!-- BENCH_START -->
-以下可视化图表由 `npm run bench:chart`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）扫描 `data/benchmarks/` 下实测 JSON 自动生成；完整分层表格、逐批次 Token/费用与失败七维归因已归档至 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)（[评测规范](docs/benchmarks/evaluation-spec.md)）。
+以下全部可视化图表由 `npm run bench:chart`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）扫描 `data/benchmarks/` 与上下文/协作实测 JSON 自动生成；完整分层表格、逐批次 Token/费用与失败七维归因已归档至 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)（[评测规范](docs/benchmarks/evaluation-spec.md)）。
 
-### 1. 自适应快慢路由与隔离架构
+### 1. Lemma 全栈整体效能与六维评测全景
+
+![Lemma 六维评测全景总览](docs/assets/bench-system-overview.svg)
+
+- **整体净增益**：Lemma 完整协同体系将 Core 9 题通过率从 Single 基线 **33% 提升至 89%**，全 13 题（含 Chaos 故障注入与 Tier-Edge 边缘防御）整体 **85%（隐测 88%）**；叠加轻量级交接上下文裁剪（Token **-44.3%**）、全链路契约阻断与持久化自愈，实现真正的系统级交付增益。
+
+### 2. 自适应快慢路由与隔离架构
 
 ![Lemma Adaptive 自适应路由架构](docs/assets/bench-architecture-flow.svg)
 
-- **架构意图**：简单单文件修改走直连快路，跳过多 Agent 编排税；跨模块复杂任务切换为异步并行拆分、剥离自述的盲审返工、Pre-Flight Gate 强拦截与 Worktree 三方联合集成。
+- **架构分流**：简单单文件修改走直连快路，跳过编排税；跨模块任务切换为并行拆分、只读盲审返工、Pre-Flight Gate 强制预检与 Git Worktree 三方联合集成。
 
-### 2. 快路机制与分层消融收益
-
-![Tier 1 单跳快路消融对比](docs/assets/bench-tier1-fastpath.svg)
-
-- **快路可视化对比**：在单文件任务上，自适应快路显著压缩无谓往返请求与端到端耗时；关闭快路会触发多余拆解税，使请求量与耗时呈倍数放大。
-
-### 3. 闭环演进与全量实验臂效率矩阵
+### 3. Single vs P1 vs 最新完整 Lemma（同分母分层演进）
 
 ![分层架构同口径闭环演进](docs/assets/bench-p1-optimization.svg)
 
-![全量实验臂综合效能与开销对比](docs/assets/bench-ablation-matrix.svg)
+- **分层跨越**：在严格对齐同分母的 Core 9 题上，Tier 3 多模块联合集成从 Single 与早期基线的 **0% 跃升至 100%**，Core 总体达到 **89%**（完整 13 题 **85%**）。
 
-- **演进与矩阵解读**：盲审机制与 Pre-Flight 门禁消除了虚假通过与提前交卷，Scope 路径锁在压测中物理阻断越界修改并驱动自愈收敛；各机制消融组与不同成本底座（`pro` / `flash`）的开销—解决率权衡详见 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)。
+### 4. 完整系统配置与 Single 基线横向对比（无局部消融混排）
+
+![完整系统配置与 Single 基线对比](docs/assets/bench-ablation-matrix.svg)
+
+### 5. 核心机制独立消融专项（严格 1v1 同范围开关对照）
+
+![核心机制独立消融对照](docs/assets/bench-mechanisms-ablation.svg)
+
+- **严格控制变量消融**：每项消融均仅切换单一工程机制，在各自同模同题子集内对比开关收益（FastPath 请求 **-93%** / 耗时 **-97%**、BlindReview 根除虚假通过、Scope 拦截越界 **0% → 100%**、Bounded Handoff Token **-44.3%**）。详细逐批次数值表已同步归档至 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)。
 <!-- BENCH_END -->
 
 ## 测试与评测

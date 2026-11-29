@@ -8,28 +8,28 @@
 <text x="79.5" y="18" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" text-anchor="middle">&gt;= 22.19</text>
 </g>
 <rect x="2.5" y="2.5" width="111" height="23" rx="5" fill="none" stroke="#30363d" stroke-width="1"/>
-<clipPath id="clip-1"><rect x="122" y="2" width="346" height="24" rx="5"/></clipPath>
+<clipPath id="clip-1"><rect x="122" y="2" width="265" height="24" rx="5"/></clipPath>
 <g clip-path="url(#clip-1)">
-<rect x="122" y="2" width="115" height="24" fill="#21262d"/>
-<rect x="237" y="2" width="231" height="24" fill="#2ea043"/>
-<text x="179.5" y="18" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="middle">Tier 1 FastPath</text>
-<text x="352.5" y="18" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" text-anchor="middle">3/3 PASS · -97% 耗时 · -93% 请求</text>
+<rect x="122" y="2" width="102" height="24" fill="#21262d"/>
+<rect x="224" y="2" width="163" height="24" fill="#2ea043"/>
+<text x="173" y="18" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="middle">Lemma 全栈实测</text>
+<text x="305.5" y="18" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" text-anchor="middle">11/13 (85%) · 隐测 88%</text>
 </g>
-<rect x="122.5" y="2.5" width="345" height="23" rx="5" fill="none" stroke="#30363d" stroke-width="1"/>
-<clipPath id="clip-2"><rect x="476" y="2" width="255" height="24" rx="5"/></clipPath>
+<rect x="122.5" y="2.5" width="264" height="23" rx="5" fill="none" stroke="#30363d" stroke-width="1"/>
+<clipPath id="clip-2"><rect x="395" y="2" width="239" height="24" rx="5"/></clipPath>
 <g clip-path="url(#clip-2)">
-<rect x="476" y="2" width="102" height="24" fill="#21262d"/>
-<rect x="578" y="2" width="153" height="24" fill="#1f6feb"/>
-<text x="527" y="18" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="middle">Offline Suite</text>
-<text x="654.5" y="18" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" text-anchor="middle">13/13 PASS · 37 Runs</text>
+<rect x="395" y="2" width="86" height="24" fill="#21262d"/>
+<rect x="481" y="2" width="153" height="24" fill="#1f6feb"/>
+<text x="438" y="18" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="middle">Tier 1 快路</text>
+<text x="557.5" y="18" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" text-anchor="middle">请求 -93% · 耗时 -97%</text>
 </g>
-<rect x="476.5" y="2.5" width="254" height="23" rx="5" fill="none" stroke="#30363d" stroke-width="1"/>
-<clipPath id="clip-3"><rect x="739" y="2" width="158" height="24" rx="5"/></clipPath>
+<rect x="395.5" y="2.5" width="238" height="23" rx="5" fill="none" stroke="#30363d" stroke-width="1"/>
+<clipPath id="clip-3"><rect x="642" y="2" width="255" height="24" rx="5"/></clipPath>
 <g clip-path="url(#clip-3)">
-<rect x="739" y="2" width="82" height="24" fill="#21262d"/>
-<rect x="821" y="2" width="76" height="24" fill="#9e6a03"/>
-<text x="780" y="18" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="middle">Bench SVGs</text>
-<text x="859" y="18" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" text-anchor="middle">6 Batches</text>
+<rect x="642" y="2" width="102" height="24" fill="#21262d"/>
+<rect x="744" y="2" width="153" height="24" fill="#8957e5"/>
+<text x="693" y="18" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="middle">Offline Suite</text>
+<text x="820.5" y="18" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" text-anchor="middle">13/13 PASS · 37 Runs</text>
 </g>
-<rect x="739.5" y="2.5" width="157" height="23" rx="5" fill="none" stroke="#30363d" stroke-width="1"/>
+<rect x="642.5" y="2.5" width="254" height="23" rx="5" fill="none" stroke="#30363d" stroke-width="1"/>
 </svg>
