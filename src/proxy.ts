@@ -1,5 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { claudeSettingsEnv, type AgentKind, type ApiMemberConfig, type AppConfig, type Price, type ProxyUpstreamConfig } from "./config.ts";
 import { readCredential, readCredentials } from "./credentials.ts";
 import type { TokenUsage } from "./agents.ts";
@@ -46,6 +48,8 @@ export interface LocalProxyDeps {
 	getConfig: () => AppConfig;
 	checkBudget?: (meta: IssuedProxyToken) => Promise<ProxyBudgetCheck> | ProxyBudgetCheck;
 	onUsage?: (event: ProxyUsageEvent) => Promise<void> | void;
+	/** 可选持久化粘性表路径（仅保存密钥 SHA-256 哈希，不保存明文密钥） */
+	affinityFile?: string;
 	/** 仅测试覆盖用：注入自定义 fetch，默认使用全局 fetch */
 	fetchImpl?: typeof fetch;
 	now?: () => number;
@@ -139,15 +143,125 @@ export function shouldFailoverStatus(status: number, bodyText: string): boolean 
 	return false;
 }
 
-/** 粘性 Key 池管理器：常规平滑轮转 + Prompt Cache 粘性优先 + 429 冷却退避 */
+/** 识别上游因跨渠道/跨账号思考块签名不匹配而拒收历史消息的 400 错误（不应拉黑当前健康 Key） */
+export function isSignatureRefused(status: number, bodyText: string): boolean {
+	if (status !== 400 || !bodyText) return false;
+	return /invalid[^"\n]*signature|thought[_ ]?signature|signature[^"\n]*(?:invalid|mismatch|expired|verify|unrecognized)|redacted_thinking|encrypted_content/i.test(bodyText);
+}
+
+/**
+ * 在不改动本地持久化历史的前提下，仅为当前这一次出站请求剥离不兼容的思考签名块，
+ * 避免切换上游通道或账号后因签名域不同而反复 400 失败。
+ */
+export function stripIncompatibleSignatures(protocol: ProxyProtocol, body: Buffer): { body: Buffer; stripped: boolean } {
+	if (!body.length) return { body, stripped: false };
+	let parsed: any;
+	try {
+		parsed = JSON.parse(body.toString("utf8"));
+	} catch {
+		return { body, stripped: false };
+	}
+	if (!parsed || typeof parsed !== "object") return { body, stripped: false };
+	let stripped = false;
+
+	if (protocol === "anthropic" && Array.isArray(parsed.messages)) {
+		for (const msg of parsed.messages) {
+			if (!msg || typeof msg !== "object" || !Array.isArray(msg.content)) continue;
+			const filtered = msg.content.filter((block: any) => {
+				if (block && typeof block === "object" && (block.type === "thinking" || block.type === "redacted_thinking")) {
+					stripped = true;
+					return false;
+				}
+				return true;
+			});
+			if (filtered.length !== msg.content.length) {
+				msg.content = filtered.length ? filtered : [{ type: "text", text: " " }];
+			}
+		}
+	} else if (protocol === "gemini" && Array.isArray(parsed.contents)) {
+		for (const content of parsed.contents) {
+			if (!content || typeof content !== "object" || !Array.isArray(content.parts)) continue;
+			for (const part of content.parts) {
+				if (!part || typeof part !== "object") continue;
+				if ("thoughtSignature" in part) {
+					delete part.thoughtSignature;
+					stripped = true;
+				}
+				if ("thought_signature" in part) {
+					delete part.thought_signature;
+					stripped = true;
+				}
+			}
+		}
+	} else if (protocol === "openai" && Array.isArray(parsed.input)) {
+		const filtered = parsed.input.filter((item: any) => {
+			if (item && typeof item === "object" && item.type === "reasoning" && typeof item.encrypted_content === "string") {
+				stripped = true;
+				return false;
+			}
+			return true;
+		});
+		if (filtered.length !== parsed.input.length) parsed.input = filtered;
+	}
+
+	if (!stripped) return { body, stripped: false };
+	return { body: Buffer.from(JSON.stringify(parsed), "utf8"), stripped: true };
+}
+
+const MAX_STICKY_ENTRIES = 4096;
+
+function keyHashOf(key: string): string {
+	return createHash("sha256").update(key).digest("hex").slice(0, 16);
+}
+
+/** 粘性 Key 池管理器：常规平滑轮转 + Prompt Cache 粘性优先 + 429 冷却退避 + 可选哈希持久化 */
 export class StickyKeyPool {
-	private readonly sticky = new Map<string, { key: string; expiresAt: number }>();
+	private readonly sticky = new Map<string, { keyHash: string; expiresAt: number }>();
 	private readonly cooldown = new Map<string, number>();
 	private readonly rrCursor = new Map<string, number>();
 	private readonly now: () => number;
+	private readonly affinityFile?: string;
 
-	constructor(now: () => number = () => Date.now()) {
+	constructor(now: () => number = () => Date.now(), affinityFile?: string) {
 		this.now = now;
+		this.affinityFile = affinityFile;
+		this.load();
+	}
+
+	private load(): void {
+		if (!this.affinityFile || !existsSync(this.affinityFile)) return;
+		try {
+			const raw = JSON.parse(readFileSync(this.affinityFile, "utf8")) as Record<string, { keyHash?: unknown; expiresAt?: unknown }>;
+			if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+			const t = this.now();
+			for (const [k, v] of Object.entries(raw)) {
+				if (v && typeof v.keyHash === "string" && typeof v.expiresAt === "number" && v.expiresAt > t) {
+					this.sticky.set(k, { keyHash: v.keyHash, expiresAt: v.expiresAt });
+					if (this.sticky.size >= MAX_STICKY_ENTRIES) break;
+				}
+			}
+		} catch {
+			/* 损坏或不可读的粘性缓存忽略即可 */
+		}
+	}
+
+	private persist(): void {
+		if (!this.affinityFile) return;
+		const t = this.now();
+		const out: Record<string, { keyHash: string; expiresAt: number }> = {};
+		for (const [k, v] of this.sticky.entries()) {
+			if (v.expiresAt > t) out[k] = v;
+		}
+		const tmp = `${this.affinityFile}.${randomUUID()}.tmp`;
+		try {
+			mkdirSync(dirname(this.affinityFile), { recursive: true });
+			writeFileSync(tmp, `${JSON.stringify(out)}\n`, { mode: 0o600, flag: "wx" });
+			renameSync(tmp, this.affinityFile);
+		} catch {
+			/* 持久化失败不影响内存路由 */
+		} finally {
+			try { rmSync(tmp, { force: true }); } catch {}
+		}
 	}
 
 	private cooldownKey(poolId: string, key: string): string {
@@ -178,8 +292,9 @@ export class StickyKeyPool {
 		if (stickyEnabled && sessionKey) {
 			const stickKey = `${poolId}\0${sessionKey}`;
 			const hit = this.sticky.get(stickKey);
-			if (hit && hit.expiresAt > t && baseList.includes(hit.key)) {
-				ordered.push(hit.key);
+			if (hit && hit.expiresAt > t) {
+				const matched = baseList.find((k) => keyHashOf(k) === hit.keyHash);
+				if (matched) ordered.push(matched);
 			} else if (hit && hit.expiresAt <= t) {
 				this.sticky.delete(stickKey);
 			}
@@ -197,7 +312,13 @@ export class StickyKeyPool {
 	markSuccess(poolId: string, sessionKey: string | undefined, key: string, ttlSeconds: number, stickyEnabled: boolean): void {
 		this.cooldown.delete(this.cooldownKey(poolId, key));
 		if (stickyEnabled && sessionKey && ttlSeconds > 0) {
-			this.sticky.set(`${poolId}\0${sessionKey}`, { key, expiresAt: this.now() + ttlSeconds * 1000 });
+			const stickKey = `${poolId}\0${sessionKey}`;
+			if (this.sticky.size >= MAX_STICKY_ENTRIES && !this.sticky.has(stickKey)) {
+				const oldest = this.sticky.keys().next().value;
+				if (oldest !== undefined) this.sticky.delete(oldest);
+			}
+			this.sticky.set(stickKey, { keyHash: keyHashOf(key), expiresAt: this.now() + ttlSeconds * 1000 });
+			this.persist();
 		}
 	}
 
@@ -205,7 +326,10 @@ export class StickyKeyPool {
 		this.cooldown.set(this.cooldownKey(poolId, key), this.now() + cooldownMs);
 		if (sessionKey) {
 			const stickKey = `${poolId}\0${sessionKey}`;
-			if (this.sticky.get(stickKey)?.key === key) this.sticky.delete(stickKey);
+			if (this.sticky.get(stickKey)?.keyHash === keyHashOf(key)) {
+				this.sticky.delete(stickKey);
+				this.persist();
+			}
 		}
 	}
 }
@@ -422,7 +546,7 @@ export class LocalProxy {
 	constructor(deps: LocalProxyDeps) {
 		this.deps = deps;
 		const now = deps.now ?? (() => Date.now());
-		this.keyPool = new StickyKeyPool(now);
+		this.keyPool = new StickyKeyPool(now, deps.affinityFile);
 		this.redactor = new Redactor();
 	}
 
@@ -692,60 +816,78 @@ export class LocalProxy {
 		const maxAttempts = useRelay ? 1 : Math.min(candidates.length, 3);
 		let finalResponse: Response | undefined;
 		let retries = 0;
+		let strippedSignatures = false;
+
+		const buildUpstreamHeaders = (apiKey: string): Headers => {
+			const headers = new Headers();
+			for (const [k, v] of Object.entries(req.headers)) {
+				const lower = k.toLowerCase();
+				if (HOP_BY_HOP_HEADERS.has(lower)) continue;
+				if (lower === "authorization" || lower === "x-api-key" || lower === "x-goog-api-key") continue;
+				if (Array.isArray(v)) headers.set(k, v.join(", "));
+				else if (typeof v === "string") headers.set(k, v);
+			}
+			if (useRelay) {
+				headers.set("authorization", `Bearer ${apiKey}`);
+				if (meta.taskId) headers.set("x-lemma-task-id", meta.taskId);
+				if (meta.sessionId) headers.set("x-lemma-session-id", meta.sessionId);
+				headers.set("x-lemma-member", meta.agent);
+			} else if (route.protocol === "anthropic") {
+				headers.set("x-api-key", apiKey);
+			} else if (route.protocol === "gemini") {
+				headers.set("x-goog-api-key", apiKey);
+			} else {
+				headers.set("authorization", `Bearer ${apiKey}`);
+			}
+			return headers;
+		};
 
 		try {
 			for (let attempt = 0; attempt < maxAttempts; attempt++) {
 				const apiKey = candidates[attempt]!;
-				const headers = new Headers();
-				for (const [k, v] of Object.entries(req.headers)) {
-					const lower = k.toLowerCase();
-					if (HOP_BY_HOP_HEADERS.has(lower)) continue;
-					if (lower === "authorization" || lower === "x-api-key" || lower === "x-goog-api-key") continue;
-					if (Array.isArray(v)) headers.set(k, v.join(", "));
-					else if (typeof v === "string") headers.set(k, v);
-				}
+				for (;;) {
+					const upstreamRes = await fetchFn(targetUrl, {
+						method: req.method ?? "POST",
+						headers: buildUpstreamHeaders(apiKey),
+						body: req.method === "GET" || req.method === "HEAD" ? undefined : new Uint8Array(outboundBody),
+						signal: controller.signal,
+					});
 
-				if (useRelay) {
-					headers.set("authorization", `Bearer ${apiKey}`);
-					if (meta.taskId) headers.set("x-lemma-task-id", meta.taskId);
-					if (meta.sessionId) headers.set("x-lemma-session-id", meta.sessionId);
-					headers.set("x-lemma-member", meta.agent);
-				} else if (route.protocol === "anthropic") {
-					headers.set("x-api-key", apiKey);
-				} else if (route.protocol === "gemini") {
-					headers.set("x-goog-api-key", apiKey);
-				} else {
-					headers.set("authorization", `Bearer ${apiKey}`);
-				}
+					if (upstreamRes.ok) {
+						if (!useRelay) {
+							this.keyPool.markSuccess(route.poolId, sessionKey, apiKey, stickyCfg.ttlSeconds, stickyCfg.enabled);
+						}
+						finalResponse = upstreamRes;
+						break;
+					}
 
-				const upstreamRes = await fetchFn(targetUrl, {
-					method: req.method ?? "POST",
-					headers,
-					body: req.method === "GET" || req.method === "HEAD" ? undefined : new Uint8Array(outboundBody),
-					signal: controller.signal,
-				});
-
-				// 若响应为错误且仍有备用 Key 可切换：先读错误体判断是否触发 cooldown + failover
-				if (!upstreamRes.ok && attempt + 1 < maxAttempts) {
 					const errText = await upstreamRes.text();
-					if (shouldFailoverStatus(upstreamRes.status, errText)) {
+					// 若因跨账号/跨中转思考块签名失效返回 400：剥离兼容签名后用同一个健康 Key 重发一次，不误拉黑 Key
+					if (!strippedSignatures && isSignatureRefused(upstreamRes.status, errText)) {
+						const stripped = stripIncompatibleSignatures(route.protocol, outboundBody);
+						if (stripped.stripped) {
+							outboundBody = stripped.body;
+							strippedSignatures = true;
+							retries++;
+							continue;
+						}
+					}
+
+					if (!useRelay && attempt + 1 < maxAttempts && shouldFailoverStatus(upstreamRes.status, errText)) {
 						const cooldownMs = parseRetryAfterMs(upstreamRes.headers, errText, stickyCfg.cooldownSeconds, now());
 						this.keyPool.markFailed(route.poolId, sessionKey, apiKey, cooldownMs);
 						retries++;
-						continue;
+						break;
+					}
+
+					if (!useRelay && shouldFailoverStatus(upstreamRes.status, errText)) {
+						const cooldownMs = parseRetryAfterMs(upstreamRes.headers, errText, stickyCfg.cooldownSeconds, now());
+						this.keyPool.markFailed(route.poolId, sessionKey, apiKey, cooldownMs);
 					}
 					finalResponse = new Response(errText, { status: upstreamRes.status, headers: upstreamRes.headers });
 					break;
 				}
-
-				if (upstreamRes.ok && !useRelay) {
-					this.keyPool.markSuccess(route.poolId, sessionKey, apiKey, stickyCfg.ttlSeconds, stickyCfg.enabled);
-				} else if (!upstreamRes.ok && !useRelay && shouldFailoverStatus(upstreamRes.status, "")) {
-					const cooldownMs = parseRetryAfterMs(upstreamRes.headers, "", stickyCfg.cooldownSeconds, now());
-					this.keyPool.markFailed(route.poolId, sessionKey, apiKey, cooldownMs);
-				}
-				finalResponse = upstreamRes;
-				break;
+				if (finalResponse) break;
 			}
 		} catch (error) {
 			if (!controller.signal.aborted && !res.headersSent) {

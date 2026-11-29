@@ -1,7 +1,7 @@
 // 离线代理网关测试：使用本机 Mock HTTP 上游验证协议透传、SSE 用量提取、粘性多 Key 轮转与 429 熔断、
 // Hosted Relay、出站脱敏与跨 chunk 流式还原、预算熔断、CLI 环境变量注入、admin/standalone 监听集成。
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -10,7 +10,7 @@ import { createOrchestratorModel } from "../src/models.ts";
 import { startAdmin } from "../src/admin.ts";
 import { cleanEnv } from "../src/cli-runner.ts";
 import { normalizeConfig, type AppConfig } from "../src/config.ts";
-import { LocalProxy, startProxyServer, type ProxyUsageEvent } from "../src/proxy.ts";
+import { LocalProxy, StickyKeyPool, startProxyServer, type ProxyUsageEvent } from "../src/proxy.ts";
 import { Redactor, StreamUnredactor } from "../src/redact.ts";
 import { check } from "./helpers.ts";
 
@@ -349,6 +349,113 @@ try {
 			await admin.close();
 			await app.harness.close(BACKGROUND_CONTEXT);
 			await relayUpstream.close();
+		}
+	}
+
+	// ---- 4. 跨渠道思考块签名 400 自动剥离重发 + StickyKeyPool 跨重启哈希持久化 ----
+	{
+		const affinityFile = join(workdir, "sticky-affinity.json");
+		const key1 = "sk-ant-secret-key-one-111111";
+		const key2 = "sk-ant-secret-key-two-222222";
+		const pool1 = new StickyKeyPool(() => 1_700_000_000_000, affinityFile);
+		pool1.markSuccess("proto:anthropic", "sess-persist", key2, 300, true);
+		const diskText = readFileSync(affinityFile, "utf8");
+		check(!diskText.includes(key2) && diskText.includes("keyHash"), "affinity 持久化文件仅存 SHA-256 哈希，不保存明文密钥");
+
+		const pool2 = new StickyKeyPool(() => 1_700_000_010_000, affinityFile);
+		const pickedAfterRestart = pool2.pickCandidates("proto:anthropic", [key1, key2], "sess-persist", true);
+		check(pickedAfterRestart[0] === key2, "进程重启重新构造 StickyKeyPool 后仍优先命中持久化的原粘性 Key");
+
+		const sigUpstream = await startMockUpstream((req, body, res) => {
+			if (req.url === "/v1/messages") {
+				const parsed = JSON.parse(body);
+				const hasThinking = parsed.messages?.some((m: any) => Array.isArray(m.content) && m.content.some((b: any) => b.type === "thinking" || b.type === "redacted_thinking"));
+				if (hasThinking) {
+					res.writeHead(400, { "content-type": "application/json" });
+					res.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "Invalid `signature` in `thinking` block" } }));
+					return;
+				}
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(JSON.stringify({ id: "msg_sig_ok", model: "claude-sonnet-5-5", usage: { input_tokens: 12, output_tokens: 4 } }));
+				return;
+			}
+			if (req.url?.startsWith("/v1beta/models/")) {
+				const parsed = JSON.parse(body);
+				const hasThoughtSig = parsed.contents?.some((c: any) => c.parts?.some((p: any) => "thoughtSignature" in p || "thought_signature" in p));
+				if (hasThoughtSig) {
+					res.writeHead(400, { "content-type": "application/json" });
+					res.end(JSON.stringify({ error: { code: 400, message: "Corrupted thoughtSignature in history", status: "INVALID_ARGUMENT" } }));
+					return;
+				}
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(JSON.stringify({ modelVersion: "gemini-2.5-pro", usageMetadata: { promptTokenCount: 9, candidatesTokenCount: 3 } }));
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+
+		const sigCfg = makeConfig(workdir, {
+			proxy: {
+				enabled: true,
+				mode: "byok",
+				sticky: { enabled: true, ttlSeconds: 300, cooldownSeconds: 60 },
+				redact: { enabled: false },
+				upstreams: {
+					anthropic: { baseUrl: sigUpstream.url, apiKeyEnv: [], apiKeys: ["sk-ant-single-healthy-key"] },
+					gemini: { baseUrl: sigUpstream.url, apiKeyEnv: [], apiKeys: ["AIzaSySingleHealthyGeminiKey1234567890123"] },
+				},
+			},
+		});
+		const sigProxy = new LocalProxy({ getConfig: () => sigCfg, affinityFile });
+		const sigSrv = await startProxyServer(sigProxy, 0);
+
+		try {
+			const cEnv = sigProxy.cliEnvFor("claude", { taskId: "sig-t1", sessionId: "sig-s1", callId: "sig-c1" })!;
+			const antRes = await fetch(`${cEnv.env.ANTHROPIC_BASE_URL}/v1/messages`, {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-api-key": cEnv.token },
+				body: JSON.stringify({
+					model: "claude-sonnet-5-5",
+					messages: [
+						{ role: "user", content: "hi" },
+						{
+							role: "assistant",
+							content: [
+								{ type: "thinking", thinking: "secret chain", signature: "foreign-sig-xyz" },
+								{ type: "redacted_thinking", data: "opaque" },
+								{ type: "text", text: "retained answer" },
+							],
+						},
+					],
+				}),
+			});
+			check(antRes.status === 200, "Anthropic 跨账号 thinking signature 400 自动剥离并同 Key 重试返回 200");
+			const retriedAnt = JSON.parse(sigUpstream.requests.at(-1)!.body);
+			check(
+				sigUpstream.requests.length === 2 &&
+					retriedAnt.messages[1].content.length === 1 &&
+					retriedAnt.messages[1].content[0].text === "retained answer",
+				"剥离 thinking/redacted_thinking 后完整保留纯文本与工具调用内容",
+			);
+
+			const gEnv = sigProxy.cliEnvFor("gemini", { taskId: "sig-t2", sessionId: "sig-s2", callId: "sig-c2" })!;
+			const gemRes = await fetch(`${gEnv.env.GOOGLE_GEMINI_BASE_URL}/v1beta/models/gemini-2.5-pro:generateContent`, {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-goog-api-key": gEnv.token },
+				body: JSON.stringify({
+					contents: [{ role: "model", parts: [{ text: "step 1", thoughtSignature: "vertex-sig-abc" }] }],
+				}),
+			});
+			check(gemRes.status === 200, "Gemini 跨渠道 thoughtSignature 400 自动剥离并重试返回 200");
+			const retriedGem = JSON.parse(sigUpstream.requests.at(-1)!.body);
+			check(
+				retriedGem.contents[0].parts[0].text === "step 1" && !("thoughtSignature" in retriedGem.contents[0].parts[0]),
+				"Gemini 剥离 thoughtSignature 后保留正文并成功重发",
+			);
+		} finally {
+			await sigSrv.close();
+			await sigUpstream.close();
 		}
 	}
 

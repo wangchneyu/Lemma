@@ -95,6 +95,7 @@ export async function openApp(
 	let harnessRef: Harness | undefined;
 	const proxy = new LocalProxy({
 		getConfig: () => config,
+		affinityFile: options.memory || options.readOnly ? undefined : `${config.storage}.affinity.json`,
 		async checkBudget() {
 			const perRunUsd = config.budget.perRunUsd;
 			if (perRunUsd === null || !harnessRef) return { allowed: true };
