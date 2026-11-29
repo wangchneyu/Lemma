@@ -11,6 +11,7 @@ import { Writable } from "node:stream";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { LiveDoc, type Conversation } from "@earendil-works/pi-durable";
 import { startAdmin, type AdminServer } from "./admin.ts";
+import { startProxyServer, type ProxyServerHandle } from "./proxy.ts";
 import { Board, boardTasks, STATUS_LABEL, type BoardState } from "./board.ts";
 import { applyChange, cleanChanges, dropChange, pendingChanges } from "./change-ops.ts";
 import { initRules, scanConventions, syncRules } from "./conventions.ts";
@@ -129,6 +130,8 @@ function clearPromptLine() {
 /** 终端在等你输入（没有在等总调度回答） */
 let replIdle = () => false;
 let admin: AdminServer | undefined;
+let proxyServer: ProxyServerHandle | undefined;
+let proxyOwner: typeof app | undefined;
 let webPort: number | undefined;
 let closing = false;
 let switchingSession = false;
@@ -198,8 +201,37 @@ async function conversationList() {
 	}));
 }
 
+async function ensureProxyServer() {
+	if (admin) {
+		await proxyServer?.close().catch(() => {});
+		proxyServer = undefined;
+		proxyOwner = undefined;
+		return;
+	}
+	if (!config.proxy?.enabled) {
+		await proxyServer?.close().catch(() => {});
+		proxyServer = undefined;
+		proxyOwner = undefined;
+		return;
+	}
+	if (proxyServer && proxyOwner === app) return;
+	await proxyServer?.close().catch(() => {});
+	const port = webPort ?? Number(process.env.PI_AGENT_PORT ?? config.web.port);
+	proxyServer = await startProxyServer(app.proxy, port).catch((error: Error) => {
+		log(c.red(`本地代理没能启动：${error.message}（将按直连方式运行）`));
+		return undefined;
+	});
+	proxyOwner = proxyServer ? app : undefined;
+}
+
 async function startWeb() {
-	if (!config.web.enabled || flags.has("--no-web")) return;
+	if (!config.web.enabled || flags.has("--no-web")) {
+		await ensureProxyServer();
+		return;
+	}
+	await proxyServer?.close().catch(() => {});
+	proxyServer = undefined;
+	proxyOwner = undefined;
 	const port = webPort ?? Number(process.env.PI_AGENT_PORT ?? config.web.port);
 	const options = {
 		app, config, configPath, orchestrator, port, context,
@@ -329,6 +361,7 @@ async function shutdown(code = 0): Promise<void> {
 	// readline 可能正在同步分发同一批粘贴进来的多行，推迟到分发完再关
 	setImmediate(() => rl?.close());
 	await admin?.close().catch(() => {});
+	await proxyServer?.close().catch(() => {});
 	await stopFollowing().catch(() => {});
 	// 关闭时被打断的后台派工不收尾，下次启动续接它的会话接着做
 	await Promise.allSettled([...sessions.values()].map((runtime) => runtime.app.harness.close(context)));
@@ -1162,6 +1195,7 @@ const oneShot = argv
 	.join(" ")
 	.trim();
 if (oneShot) {
+	await ensureProxyServer();
 	stopFollowing = await follow(root, context);
 	harness.resume(); // 上次进程中断时没跑完的任务，从断点继续
 	await printBanner();

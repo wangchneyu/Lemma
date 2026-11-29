@@ -1,0 +1,358 @@
+// 离线代理网关测试：使用本机 Mock HTTP 上游验证协议透传、SSE 用量提取、粘性多 Key 轮转与 429 熔断、
+// Hosted Relay、出站脱敏与跨 chunk 流式还原、预算熔断、CLI 环境变量注入、admin/standalone 监听集成。
+import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { openApp } from "../src/app.ts";
+import { createOrchestratorModel } from "../src/models.ts";
+import { startAdmin } from "../src/admin.ts";
+import { cleanEnv } from "../src/cli-runner.ts";
+import { normalizeConfig, type AppConfig } from "../src/config.ts";
+import { LocalProxy, startProxyServer, type ProxyUsageEvent } from "../src/proxy.ts";
+import { Redactor, StreamUnredactor } from "../src/redact.ts";
+import { check } from "./helpers.ts";
+
+interface RecordedReq {
+	method: string;
+	url: string;
+	headers: Record<string, string | string[] | undefined>;
+	body: string;
+}
+
+async function startMockUpstream(
+	handler: (req: IncomingMessage, body: string, res: ServerResponse, recorded: RecordedReq) => Promise<void> | void,
+) {
+	const requests: RecordedReq[] = [];
+	const server = createServer(async (req, res) => {
+		const chunks: Buffer[] = [];
+		for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+		const body = Buffer.concat(chunks).toString("utf8");
+		const rec: RecordedReq = {
+			method: req.method ?? "GET",
+			url: req.url ?? "/",
+			headers: { ...req.headers },
+			body,
+		};
+		requests.push(rec);
+		await handler(req, body, res, rec);
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+	const port = (server.address() as { port: number }).port;
+	return {
+		url: `http://127.0.0.1:${port}`,
+		requests,
+		async close() {
+			const done = new Promise<void>((resolve) => server.close(() => resolve()));
+			server.closeAllConnections();
+			await done;
+		},
+	};
+}
+
+function makeConfig(workdir: string, overrides: Record<string, unknown> = {}): AppConfig {
+	return normalizeConfig(
+		{
+			workdir,
+			storage: join(workdir, "session.sqlite"),
+			...overrides,
+		} as any,
+		join(workdir, "pi-agent.config.json"),
+	);
+}
+
+const workdir = mkdtempSync(join(tmpdir(), "lemma-proxy-test-"));
+
+try {
+	// ---- 1. Outbound Redactor + StreamUnredactor chunk-boundary 单元测试 ----
+	{
+		const redactor = new Redactor({ hmacSecret: "test-seed", allowlist: ["sk-allowlisted-example-123456789012"] });
+		const vault = new Map<string, string>();
+		const secretA = "sk-ant-api03-secret-token-abcdef1234567890";
+		const secretO = "sk-proj-openaiSecretValue1234567890abcdef";
+		const secretG = "AIzaSyD123456789012345678901234567890123";
+		const ghTok = "ghp_1234567890abcdefghijklmnopqrstuvwxyz1234";
+		const envLine = "DATABASE_URL=postgres://user:superpass99@db.local/app\nMY_API_KEY=prod_secret_987654321";
+		const sample = `a=${secretA}\nb=${secretO}\nc=${secretG}\nd=${ghTok}\nok=sk-allowlisted-example-123456789012\n${envLine}`;
+
+		const r1 = redactor.redactText(sample, vault);
+		const r2 = redactor.redactText(sample);
+		check(r1.count >= 6, "脱敏规则命中所有内置密钥模式");
+		check(r1.text === r2.text, "同一会话密钥多轮脱敏生成完全一致的占位符（不破坏 Prompt Cache）");
+		check(!r1.text.includes(secretA) && !r1.text.includes(secretO) && !r1.text.includes(secretG) && !r1.text.includes(ghTok), "密文已从正文移除");
+		check(!r1.text.includes("superpass99") && !r1.text.includes("prod_secret_987654321"), "连接串密码与 .env Secret 已脱敏");
+		check(r1.text.includes("sk-allowlisted-example-123456789012"), "白名单示例 Key 保持豁免");
+
+		// 跨 chunk 边界还原测试
+		const placeholder = [...vault.keys()].find((k) => vault.get(k) === secretA)!;
+		const unredactor = new StreamUnredactor((t) => redactor.restoreText(t, vault));
+		const splitA = placeholder.slice(0, 7); // "{{LEMMA"
+		const splitB = placeholder.slice(7, 19); // "_SECRET_ANTH"
+		const splitC = placeholder.slice(19);
+		const p1 = unredactor.push(`prefix ${splitA}`);
+		const p2 = unredactor.push(splitB);
+		const p3 = unredactor.push(`${splitC} suffix`) + unredactor.flush();
+		check(p1 + p2 + p3 === `prefix ${secretA} suffix`, "StreamUnredactor 在任意 SSE chunk 截断点都能精确还原占位符");
+	}
+
+	// ---- 2. 多协议 SSE/JSON 转发 + 精确 Token 提取 + 出站脱敏 + 粘性多 Key 429 自动故障转移 ----
+	{
+		let reqCounter = 0;
+		const upstream = await startMockUpstream((req, _body, res) => {
+			reqCounter++;
+			// 第 2 轮测试 429 故障转移：key-1 限流，期望自动切到 key-2 并返回 200
+			if (req.url === "/v1/messages") {
+				const apiKey = req.headers["x-api-key"];
+				if (apiKey === "sk-ant-key1-fail429" && reqCounter >= 3) {
+					res.writeHead(429, { "content-type": "application/json", "retry-after": "30" });
+					res.end(JSON.stringify({ error: { type: "rate_limit_error", message: "rate limited" } }));
+					return;
+				}
+				res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+				res.write(
+					'event: message_start\ndata: {"type":"message_start","message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":120,"cache_read_input_tokens":40,"cache_creation_input_tokens":15,"output_tokens":0}}}\n\n',
+				);
+				res.write('event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}\n\n');
+				res.write('event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":28}}\n\n');
+				res.end();
+				return;
+			}
+			if (req.url === "/v1/responses") {
+				res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+				res.write('data: {"type":"response.output_text.delta","delta":"ok"}\n\n');
+				res.write(
+					'data: {"type":"response.completed","response":{"id":"r1","model":"gpt-5.3-codex","usage":{"input_tokens":200,"output_tokens":45,"input_tokens_details":{"cached_tokens":50}}}}\n\n',
+				);
+				res.end();
+				return;
+			}
+			if (req.url === "/v1/chat/completions") {
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(
+					JSON.stringify({
+						id: "c1",
+						model: "gpt-4.1",
+						choices: [{ message: { role: "assistant", content: "pong" } }],
+						usage: { prompt_tokens: 60, completion_tokens: 12, prompt_tokens_details: { cached_tokens: 10 } },
+					}),
+				);
+				return;
+			}
+			if (req.url?.startsWith("/v1beta/models/")) {
+				res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+				res.write(
+					'data: {"modelVersion":"gemini-2.5-pro","candidates":[{"content":{"parts":[{"text":"gem"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":25,"candidatesTokenCount":15,"thoughtsTokenCount":5}}\n\n',
+				);
+				res.end();
+				return;
+			}
+			res.writeHead(404);
+			res.end("not found");
+		});
+
+		const usageEvents: ProxyUsageEvent[] = [];
+		let budgetBlocked = false;
+		const cfg = makeConfig(workdir, {
+			proxy: {
+				enabled: true,
+				mode: "byok",
+				sticky: { enabled: true, ttlSeconds: 300, cooldownSeconds: 60 },
+				redact: { enabled: true, restoreInResponse: false },
+				upstreams: {
+					anthropic: { baseUrl: upstream.url, apiKeyEnv: [], apiKeys: ["sk-ant-key1-fail429", "sk-ant-key2-healthy"] },
+					openai: { baseUrl: `${upstream.url}/v1`, apiKeyEnv: [], apiKeys: ["sk-openai-key1"] },
+					gemini: { baseUrl: upstream.url, apiKeyEnv: [], apiKeys: ["AIzaGeminiTestKey1234567890123456789012"] },
+				},
+			},
+			agents: {
+				claude: { models: [{ id: "claude-sonnet-5-5", tier: "standard", price: { input: 3, output: 15, cacheRead: 0.3 } }] },
+			},
+		});
+		const proxy = new LocalProxy({
+			getConfig: () => cfg,
+			checkBudget: () => (budgetBlocked ? { allowed: false, message: "budget limit hit" } : { allowed: true }),
+			onUsage: (ev) => { usageEvents.push(ev); },
+		});
+		const server = await startProxyServer(proxy, 0);
+
+		try {
+			// CLI Env 注入测试（含 ^ANTHROPIC_ 剔除后保留检验）
+			const claudeEnv = proxy.cliEnvFor("claude", { taskId: "task-1", sessionId: "sess-sticky", callId: "call-1" })!;
+			const codexEnv = proxy.cliEnvFor("codex", { taskId: "task-2", sessionId: "sess-codex", callId: "call-2" })!;
+			const geminiEnv = proxy.cliEnvFor("gemini", { taskId: "task-3", sessionId: "sess-gemini", callId: "call-3" })!;
+
+			const spawnedClaudeEnv = cleanEnv(cfg.stripEnv, claudeEnv.env);
+			check(spawnedClaudeEnv.ANTHROPIC_BASE_URL === `${server.url}/proxy/anthropic`, "claude 子进程注入 ANTHROPIC_BASE_URL 且不被 stripEnv 删除");
+			check(spawnedClaudeEnv.ANTHROPIC_API_KEY === claudeEnv.token, "claude 子进程注入本地占位 Token");
+			check(codexEnv.env.OPENAI_BASE_URL === `${server.url}/proxy/openai/v1`, "codex 注入 OPENAI_BASE_URL");
+			check(geminiEnv.env.GOOGLE_GEMINI_BASE_URL === `${server.url}/proxy/gemini`, "gemini 注入 GOOGLE_GEMINI_BASE_URL");
+
+			// Anthropic 第 1 次（命中 key-1）+ 出站脱敏校验
+			const leakedSecret = "sk-ant-api03-client-secret-998877665544332211";
+			const r1 = await fetch(`${spawnedClaudeEnv.ANTHROPIC_BASE_URL}/v1/messages`, {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-api-key": claudeEnv.token },
+				body: JSON.stringify({ model: "claude-sonnet-5-5", messages: [{ role: "user", content: `key=${leakedSecret}` }] }),
+			});
+			check(r1.status === 200, "Anthropic 代理请求返回 200");
+			await r1.text();
+			check(!upstream.requests[0]!.body.includes(leakedSecret), "发往上游的 Anthropic 请求体已脱敏");
+			check(upstream.requests[0]!.headers["x-api-key"] === "sk-ant-key1-fail429", "首轮请求使用池内第一个 Key");
+
+			// Anthropic 第 2 次同会话 -> Sticky 仍优先打到 key-1
+			const r2 = await fetch(`${spawnedClaudeEnv.ANTHROPIC_BASE_URL}/v1/messages`, {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-api-key": claudeEnv.token },
+				body: JSON.stringify({ model: "claude-sonnet-5-5", messages: [{ role: "user", content: "turn 2" }] }),
+			});
+			check(r2.status === 200, "粘性第 2 轮返回 200");
+			await r2.text();
+			check(upstream.requests[1]!.headers["x-api-key"] === "sk-ant-key1-fail429", "同会话粘性复用同一个 Key");
+
+			// Anthropic 第 3 次：上游 key-1 返回 429，代理无感自动重试 key-2 并成功！
+			const r3 = await fetch(`${spawnedClaudeEnv.ANTHROPIC_BASE_URL}/v1/messages`, {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-api-key": claudeEnv.token },
+				body: JSON.stringify({ model: "claude-sonnet-5-5", messages: [{ role: "user", content: "turn 3" }] }),
+			});
+			check(r3.status === 200, "429 自动切换备用 Key 后下游无感知返回 200");
+			await r3.text();
+			check(upstream.requests.at(-1)!.headers["x-api-key"] === "sk-ant-key2-healthy", "遇到 429 自动故障切换到备用健康 Key");
+
+			// 验证 Anthropic Usage 提取与成本计算
+			check(usageEvents[0]!.usage.input === 120 && usageEvents[0]!.usage.output === 28 && usageEvents[0]!.usage.cacheRead === 40 && usageEvents[0]!.usage.cacheWrite === 15, "精确提取 Anthropic SSE input/output/cacheRead/cacheWrite");
+			check((usageEvents[0]!.costUsd ?? 0) > 0, "结合模型单价精确估算每次请求花费");
+
+			// OpenAI Responses SSE + Chat Completions JSON（注意 /v1 去重）
+			const rOai = await fetch(`${codexEnv.env.OPENAI_BASE_URL}/responses`, {
+				method: "POST",
+				headers: { "content-type": "application/json", authorization: `Bearer ${codexEnv.token}` },
+				body: JSON.stringify({ model: "gpt-5.3-codex", input: "hi" }),
+			});
+			check(rOai.status === 200, "Codex /responses SSE 转发成功");
+			await rOai.text();
+			const oaiEv = usageEvents.find((e) => e.protocol === "openai")!;
+			check(oaiEv.usage.input === 200 && oaiEv.usage.output === 45 && oaiEv.usage.cacheRead === 50, "精确提取 OpenAI Responses SSE usage");
+
+			const rChat = await fetch(`${server.url}/proxy/openai/v1/chat/completions`, {
+				method: "POST",
+				headers: { "content-type": "application/json", authorization: `Bearer ${codexEnv.token}` },
+				body: JSON.stringify({ model: "gpt-4.1", messages: [{ role: "user", content: "ping" }] }),
+			});
+			check(rChat.status === 200, "OpenAI Chat Completions JSON 转发成功");
+			await rChat.text();
+
+			// Gemini SSE + ?key=<localToken> 剥离
+			const rGem = await fetch(`${geminiEnv.env.GOOGLE_GEMINI_BASE_URL}/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse&key=${geminiEnv.token}`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ contents: [{ parts: [{ text: "hello" }] }] }),
+			});
+			check(rGem.status === 200, "Gemini SSE 转发成功（支持 ?key= 本地令牌校验）");
+			await rGem.text();
+			const gemReq = upstream.requests.find((r) => r.url.startsWith("/v1beta/models/"))!;
+			check(!gemReq.url.includes(geminiEnv.token) && gemReq.headers["x-goog-api-key"] === "AIzaGeminiTestKey1234567890123456789012", "Gemini query 中占位 key 已剥离并换填真实 x-goog-api-key");
+			const gemEv = usageEvents.find((e) => e.protocol === "gemini")!;
+			check(gemEv.usage.input === 75 && gemEv.usage.cacheRead === 25 && gemEv.usage.output === 20, "精确提取 Gemini usageMetadata（含 cached 与 thoughts）");
+
+			// 预算熔断测试
+			const reqCountBeforeBudget = upstream.requests.length;
+			budgetBlocked = true;
+			const rBlocked = await fetch(`${spawnedClaudeEnv.ANTHROPIC_BASE_URL}/v1/messages`, {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-api-key": claudeEnv.token },
+				body: JSON.stringify({ model: "claude-sonnet-5-5", messages: [] }),
+			});
+			check(rBlocked.status === 429 && upstream.requests.length === reqCountBeforeBudget, "预算熔断在本地代理直接返回 429，不请求上游");
+
+			// 未授权 Token 返回 401
+			const rUnauth = await fetch(`${server.url}/proxy/openai/v1/chat/completions`, {
+				method: "POST",
+				headers: { "content-type": "application/json", authorization: "Bearer bad-token" },
+				body: "{}",
+			});
+			check(rUnauth.status === 401, "未签发的非法令牌被代理拒绝");
+		} finally {
+			await server.close();
+			await upstream.close();
+		}
+	}
+
+	// ---- 3. Hosted Relay 模式请求头注入 + startAdmin 路由与 Host 安全校验集成 ----
+	{
+		const relayUpstream = await startMockUpstream((_req, _body, res) => {
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(JSON.stringify({ id: "msg_relay", model: "claude-sonnet-5-5", usage: { input_tokens: 10, output_tokens: 5 } }));
+		});
+
+		const cfg = makeConfig(workdir, {
+			proxy: {
+				enabled: true,
+				mode: "relay",
+				relay: { url: relayUpstream.url, tokenEnv: ["LEMMA_TEST_RELAY_TOKEN"] },
+				captureCli: { claude: true, codex: false, gemini: true },
+			},
+			agents: {
+				deepseek: { enabled: false },
+			},
+		});
+		process.env.LEMMA_TEST_RELAY_TOKEN = "lemma-relay-user-secret-999";
+
+		const orchestrator = createOrchestratorModel(cfg.orchestrator);
+		const app = await openApp(cfg, orchestrator, BACKGROUND_CONTEXT, { memory: true });
+		const admin = await startAdmin({
+			app,
+			config: cfg,
+			configPath: join(workdir, "pi-agent.config.json"),
+			orchestrator,
+			port: 0,
+			context: BACKGROUND_CONTEXT,
+		});
+
+		try {
+			check(app.proxy.baseUrl() === admin.url, "startAdmin 启动后自动绑定 app.proxy 监听地址");
+			check(app.proxy.cliEnvFor("codex", { callId: "c-off" }) === undefined, "captureCli.codex=false 时保留原生 CLI 环境不注入");
+
+			const claudeEnv = app.proxy.cliEnvFor("claude", { taskId: "T-42", sessionId: "S-99", callId: "C-77" })!;
+			const relayRes = await fetch(`${claudeEnv.env.ANTHROPIC_BASE_URL}/v1/messages`, {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-api-key": claudeEnv.token },
+				body: JSON.stringify({ model: "claude-sonnet-5-5", messages: [{ role: "user", content: "relay check" }] }),
+			});
+			check(relayRes.status === 200, "通过 startAdmin 挂载的 /proxy/anthropic 转发 Relay 成功");
+			const forwarded = relayUpstream.requests[0]!;
+			check(
+				forwarded.url === "/anthropic/v1/messages" &&
+					forwarded.headers.authorization === "Bearer lemma-relay-user-secret-999" &&
+					forwarded.headers["x-lemma-task-id"] === "T-42" &&
+					forwarded.headers["x-lemma-session-id"] === "S-99" &&
+					forwarded.headers["x-lemma-member"] === "claude",
+				"Relay 模式正确转发目标路径并附加 lemmaToken / task_id / session_id / member 头",
+			);
+
+			// 校验 Host 防 DNS 重绑定仍然拦截伪造 Host（fetch 会忽略 forbidden Host header，改用 node:http 发送真实 Host 头）
+			const evilStatus = await new Promise<number>((resolve, reject) => {
+				const r = httpRequest(`${admin.url}/proxy/anthropic/v1/messages`, {
+					method: "POST",
+					headers: { host: "evil.example:8787", "content-type": "application/json", "x-api-key": claudeEnv.token },
+				}, (res) => {
+					res.resume();
+					res.on("end", () => resolve(res.statusCode ?? 0));
+				});
+				r.on("error", reject);
+				r.end("{}");
+			});
+			check(evilStatus === 403, "admin /proxy/* 路由保留 Host 防 DNS 重绑定拦截");
+		} finally {
+			delete process.env.LEMMA_TEST_RELAY_TOKEN;
+			await admin.close();
+			await app.harness.close(BACKGROUND_CONTEXT);
+			await relayUpstream.close();
+		}
+	}
+
+	console.log("proxy: all offline gateway tests passed");
+} finally {
+	rmSync(workdir, { recursive: true, force: true });
+}

@@ -110,6 +110,7 @@ const MIME: Record<string, string> = {
 export async function startAdmin(options: AdminOptions): Promise<AdminServer> {
 	const startedAt = Date.now();
 	let port = options.port;
+	let activeApp = options.app;
 	let binding: AdminBinding | undefined;
 	let closing = false;
 	let operations = Promise.resolve();
@@ -143,6 +144,7 @@ export async function startAdmin(options: AdminOptions): Promise<AdminServer> {
 			}
 		}
 		binding = await createAdminBinding({ ...options, port }, startedAt);
+		activeApp.proxy.setListenUrl(`http://${HOST}:${port}`);
 	} catch (error) {
 		server.closeAllConnections();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -158,7 +160,11 @@ export async function startAdmin(options: AdminOptions): Promise<AdminServer> {
 				const next = await createAdminBinding({ ...nextOptions, port }, startedAt);
 				if (closing) { await next.dispose(); throw new Error("后台正在关闭"); }
 				const previous = binding;
+				const previousApp = activeApp;
 				binding = next;
+				activeApp = nextOptions.app;
+				if (previousApp !== activeApp) previousApp.proxy.setListenUrl(undefined);
+				activeApp.proxy.setListenUrl(`http://${HOST}:${port}`);
 				await previous?.dispose();
 			});
 			operations = operation.catch(() => {});
@@ -168,6 +174,7 @@ export async function startAdmin(options: AdminOptions): Promise<AdminServer> {
 			if (closed) return closed;
 			closing = true;
 			closed = operations.then(async () => {
+				activeApp.proxy.setListenUrl(undefined);
 				await binding?.dispose();
 				binding = undefined;
 				const stopped = new Promise<void>((resolve) => server.close(() => resolve()));
@@ -957,9 +964,14 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 	}
 
 	const handle = async (req: IncomingMessage, res: ServerResponse) => {
+		const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
+		if (url.pathname.startsWith("/proxy/")) {
+			if (!allowed().hosts.has(String(req.headers.host ?? ""))) return sendJson(res, 403, { error: "bad host" });
+			await app.proxy.handle(req, res);
+			return;
+		}
 		const denied = forbidden(req);
 		if (denied) return sendJson(res, 403, { error: denied });
-		const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
 		try {
 			const requestedConversation = url.searchParams.get("conversation");
 			if (requestedConversation && requestedConversation !== (options.session?.id ?? "default")) return sendJson(res, 409, { error: "对话已切换，不能读取另一个对话的数据" });

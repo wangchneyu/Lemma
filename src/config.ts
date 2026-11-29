@@ -31,6 +31,10 @@ export interface ApiMemberConfig {
 	baseUrl: string;
 	/** 读取密钥的环境变量名，按顺序尝试 */
 	apiKeyEnv: string[];
+	/** 多 Key 轮转池（可选）：按会话粘性绑定，遇 429 自动故障切换 */
+	apiKeys?: string[];
+	/** 本机凭据池（~/.lemma/credentials.json 的多个 ID） */
+	credentials?: string[];
 	contextWindow?: number;
 	maxTokens?: number;
 	/** 一次派工里最多几轮工具调用 */
@@ -138,6 +142,51 @@ export interface BudgetConfig {
 
 export type AutonomyCheck = { name: string; command: string; args: string[]; timeoutSeconds?: number };
 
+export interface ProxyUpstreamConfig {
+	baseUrl?: string;
+	apiKeyEnv?: string[];
+	apiKeys?: string[];
+	credentials?: string[];
+}
+
+export interface RedactPatternConfig {
+	kind: string;
+	prefix?: string;
+	regex?: string;
+	minLength?: number;
+}
+
+export interface ProxyConfig {
+	enabled: boolean;
+	mode: "byok" | "relay";
+	relay: {
+		url?: string;
+		tokenEnv: string[];
+		credential?: string;
+	};
+	captureCli: {
+		claude: boolean;
+		codex: boolean;
+		gemini: boolean;
+	};
+	sticky: {
+		enabled: boolean;
+		ttlSeconds: number;
+		cooldownSeconds: number;
+	};
+	redact: {
+		enabled: boolean;
+		restoreInResponse: boolean;
+		allowlist: string[];
+		customPatterns: RedactPatternConfig[];
+	};
+	upstreams: {
+		anthropic: ProxyUpstreamConfig;
+		openai: ProxyUpstreamConfig;
+		gemini: ProxyUpstreamConfig;
+	};
+}
+
 export interface AppConfig {
 	execution?: { maxConcurrent?: number; perMember?: number; perService?: number };
 	/** Domain/controller guidance, shared by the terminal and web application. */
@@ -163,6 +212,8 @@ export interface AppConfig {
 	roles: RoleConfig[];
 	/** 终端进程内嵌的后台网页（只监听 127.0.0.1） */
 	web: { enabled: boolean; port: number };
+	/** 本地统一模型代理网关与多 Key / 中转路由配置 */
+	proxy?: ProxyConfig;
 }
 
 const DEFAULTS: AppConfig = {
@@ -262,6 +313,19 @@ const DEFAULTS: AppConfig = {
 		{ name: "审查", agent: "claude", model: "claude-sonnet-5-5", note: "代码审查、找问题、核对验收标准" },
 	],
 	web: { enabled: true, port: 8787 },
+	proxy: {
+		enabled: false,
+		mode: "byok",
+		relay: { tokenEnv: ["LEMMA_RELAY_TOKEN"] },
+		captureCli: { claude: true, codex: true, gemini: true },
+		sticky: { enabled: true, ttlSeconds: 300, cooldownSeconds: 60 },
+		redact: { enabled: true, restoreInResponse: false, allowlist: [], customPatterns: [] },
+		upstreams: {
+			anthropic: { baseUrl: "https://api.anthropic.com", apiKeyEnv: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] },
+			openai: { baseUrl: "https://api.openai.com", apiKeyEnv: ["OPENAI_API_KEY"] },
+			gemini: { baseUrl: "https://generativelanguage.googleapis.com", apiKeyEnv: ["GEMINI_API_KEY"] },
+		},
+	},
 };
 
 /** 各 CLI 指定模型的参数 */
@@ -323,6 +387,8 @@ export function normalizeConfig(raw: Partial<AppConfig>, path = "pi-agent.config
 			const toolNames = [...(api.tools ?? []), ...(api.httpTools ?? []).map((tool) => tool.id), ...(api.mcpServers ?? []).flatMap((grant) => grant.tools.map((tool) => `mcp_${grant.id}_${tool.name}`))];
 			if (new Set(toolNames).size !== toolNames.length) throw new Error("成员工具名称冲突，请调整连接或工具 ID。");
 			if (api.credential !== undefined && (typeof api.credential !== "string" || !/^local-[a-f0-9-]{36}$/.test(api.credential))) throw new Error(`成员 ${kind} 的本机凭据引用无效。`);
+			if (api.credentials !== undefined && (!Array.isArray(api.credentials) || api.credentials.some((c) => typeof c !== "string" || !/^local-[a-f0-9-]{36}$/.test(c)))) throw new Error(`成员 ${kind} 的本机凭据池引用无效。`);
+			if (api.apiKeys !== undefined && (!Array.isArray(api.apiKeys) || api.apiKeys.some((k) => typeof k !== "string" || !k.trim()))) throw new Error(`成员 ${kind} 的 apiKeys 需要非空字符串数组。`);
 			if (!["openai-compatible", "anthropic-compatible"].includes(api.type) || !["off", "allowlist", "all"].includes(api.bash)) throw new Error(`成员 ${kind} 的 API 协议或 bash 配置无效。`);
 			if (!Array.isArray(api.apiKeyEnv) || api.apiKeyEnv.some((key) => typeof key !== "string" || !key.trim()) || !Array.isArray(api.bashAllow) || api.bashAllow.some((entry) => typeof entry !== "string" || !entry.trim())) throw new Error(`成员 ${kind} 的 API 凭据与命令白名单需要字符串数组。`);
 			for (const [name, value] of [["maxTurns", api.maxTurns], ["maxTokens", api.maxTokens], ["contextWindow", api.contextWindow]] as const) if (value !== undefined && (!Number.isSafeInteger(value) || value < 1)) throw new Error(`成员 ${kind} 的 api.${name} 需要正整数。`);
@@ -366,7 +432,83 @@ export function normalizeConfig(raw: Partial<AppConfig>, path = "pi-agent.config
 	if (config.orchestrator.discoverModels !== undefined && typeof config.orchestrator.discoverModels !== "boolean") throw new Error("orchestrator.discoverModels 需要为布尔值。");
 	config.storage = isAbsolute(config.storage) ? config.storage : resolve(base, config.storage);
 	config.autonomy = normalizeAutonomy(config.autonomy);
+	config.proxy = normalizeProxy(raw.proxy);
 	return config;
+}
+
+function validateHttpUrl(value: string, label: string): string {
+	let parsed: URL;
+	try { parsed = new URL(value); } catch { throw new Error(`${label} 需要有效的 HTTP(S) 地址。`); }
+	if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error(`${label} 需要 HTTP(S) 地址且不包含凭据。`);
+	return value.replace(/\/+$/, "");
+}
+
+function normalizeProxyUpstream(raw: unknown, fallback: ProxyUpstreamConfig, label: string): ProxyUpstreamConfig {
+	if (raw !== undefined && (typeof raw !== "object" || raw === null || Array.isArray(raw))) throw new Error(`${label} 需要为对象。`);
+	const input = (raw ?? {}) as ProxyUpstreamConfig;
+	const merged: ProxyUpstreamConfig = {
+		...(fallback.baseUrl ? { baseUrl: fallback.baseUrl } : {}),
+		...(fallback.apiKeyEnv ? { apiKeyEnv: [...fallback.apiKeyEnv] } : {}),
+		...input,
+	};
+	if (merged.baseUrl !== undefined) merged.baseUrl = validateHttpUrl(merged.baseUrl, `${label}.baseUrl`);
+	for (const [k, list] of [["apiKeyEnv", merged.apiKeyEnv], ["apiKeys", merged.apiKeys], ["credentials", merged.credentials]] as const) {
+		if (list !== undefined && (!Array.isArray(list) || list.some((x) => typeof x !== "string" || !x.trim()))) throw new Error(`${label}.${k} 需要非空字符串数组。`);
+	}
+	if (merged.credentials?.some((id) => !/^local-[a-f0-9-]{36}$/.test(id))) throw new Error(`${label}.credentials 包含无效的本机凭据 ID。`);
+	return merged;
+}
+
+export function normalizeProxy(raw: unknown): ProxyConfig {
+	const d = DEFAULTS.proxy!;
+	if (raw !== undefined && (typeof raw !== "object" || raw === null || Array.isArray(raw))) throw new Error("proxy 需要为对象。");
+	const input = (raw ?? {}) as Partial<ProxyConfig>;
+	if (input.enabled !== undefined && typeof input.enabled !== "boolean") throw new Error("proxy.enabled 需要为布尔值。");
+	const mode = input.mode ?? d.mode;
+	if (mode !== "byok" && mode !== "relay") throw new Error("proxy.mode 需要为 byok 或 relay。");
+	const relayInput = (input.relay ?? {}) as Partial<ProxyConfig["relay"]>;
+	const tokenEnv = relayInput.tokenEnv ?? d.relay.tokenEnv;
+	if (!Array.isArray(tokenEnv) || tokenEnv.some((x) => typeof x !== "string" || !x.trim())) throw new Error("proxy.relay.tokenEnv 需要字符串数组。");
+	if (relayInput.credential !== undefined && (typeof relayInput.credential !== "string" || !/^local-[a-f0-9-]{36}$/.test(relayInput.credential))) throw new Error("proxy.relay.credential 无效。");
+	const relayUrl = relayInput.url !== undefined ? validateHttpUrl(relayInput.url, "proxy.relay.url") : undefined;
+	if ((input.enabled ?? d.enabled) && mode === "relay" && !relayUrl) throw new Error("启用 relay 模式时需要配置 proxy.relay.url。");
+	const cap = { ...d.captureCli, ...(input.captureCli ?? {}) };
+	for (const [k, v] of Object.entries(cap)) if (typeof v !== "boolean") throw new Error(`proxy.captureCli.${k} 需要为布尔值。`);
+	const sticky = { ...d.sticky, ...(input.sticky ?? {}) };
+	if (typeof sticky.enabled !== "boolean" || !Number.isFinite(sticky.ttlSeconds) || sticky.ttlSeconds < 0 || !Number.isFinite(sticky.cooldownSeconds) || sticky.cooldownSeconds < 1) {
+		throw new Error("proxy.sticky 配置无效（ttlSeconds 需 >= 0，cooldownSeconds 需 >= 1）。");
+	}
+	const redactIn = input.redact ?? ({} as Partial<ProxyConfig["redact"]>);
+	const allowlist = redactIn.allowlist ?? d.redact.allowlist;
+	if (!Array.isArray(allowlist) || allowlist.some((x) => typeof x !== "string")) throw new Error("proxy.redact.allowlist 需要字符串数组。");
+	const customPatterns = (redactIn.customPatterns ?? d.redact.customPatterns).map((p, idx) => {
+		if (!p || typeof p !== "object" || typeof p.kind !== "string" || !/^[A-Z0-9_]{2,32}$/.test(p.kind)) throw new Error(`proxy.redact.customPatterns[${idx}].kind 需要 2–32 位大写字母/数字/下划线。`);
+		if (!p.prefix && !p.regex) throw new Error(`proxy.redact.customPatterns[${idx}] 需要指定 prefix 或 regex。`);
+		if (p.regex !== undefined) {
+			try { new RegExp(p.regex); } catch (e) { throw new Error(`proxy.redact.customPatterns[${idx}].regex 正则无效：${e instanceof Error ? e.message : String(e)}`); }
+		}
+		if (p.minLength !== undefined && (!Number.isSafeInteger(p.minLength) || p.minLength < 1)) throw new Error(`proxy.redact.customPatterns[${idx}].minLength 需要正整数。`);
+		return { kind: p.kind, ...(p.prefix ? { prefix: p.prefix } : {}), ...(p.regex ? { regex: p.regex } : {}), ...(p.minLength ? { minLength: p.minLength } : {}) };
+	});
+	const upIn = (input.upstreams ?? {}) as Partial<ProxyConfig["upstreams"]>;
+	return {
+		enabled: input.enabled ?? d.enabled,
+		mode,
+		relay: { ...(relayUrl ? { url: relayUrl } : {}), tokenEnv: [...tokenEnv], ...(relayInput.credential ? { credential: relayInput.credential } : {}) },
+		captureCli: cap,
+		sticky,
+		redact: {
+			enabled: redactIn.enabled ?? d.redact.enabled,
+			restoreInResponse: redactIn.restoreInResponse ?? d.redact.restoreInResponse,
+			allowlist: [...allowlist],
+			customPatterns,
+		},
+		upstreams: {
+			anthropic: normalizeProxyUpstream(upIn.anthropic, d.upstreams.anthropic, "proxy.upstreams.anthropic"),
+			openai: normalizeProxyUpstream(upIn.openai, d.upstreams.openai, "proxy.upstreams.openai"),
+			gemini: normalizeProxyUpstream(upIn.gemini, d.upstreams.gemini, "proxy.upstreams.gemini"),
+		},
+	};
 }
 
 export function normalizeAutonomy(raw: unknown): AppConfig["autonomy"] {

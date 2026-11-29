@@ -1,7 +1,8 @@
 // 打开 Pi Durable Harness：SQLite 持久化 + 本机 agent 工具 + 总调度模型。
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
-import type { Context } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { MutableModels } from "@earendil-works/pi-ai";
 import { createRegistry, Harness, MemoryStorage, type Conversation, type Extension, type HarnessSettings } from "@earendil-works/pi-durable";
 import { restoreControllerModel } from "./model-selection.ts";
@@ -10,8 +11,11 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { registerApiMembers } from "./api-member.ts";
 import { Board, ProjectFiles } from "./board.ts";
 import { ChangeStore } from "./changes.ts";
+import { RunBudget } from "./dispatch.ts";
 import { JobHub } from "./jobs.ts";
 import { writeLine } from "./printer.ts";
+import { LocalProxy } from "./proxy.ts";
+import { CostLedger } from "./resources.ts";
 import type { AppConfig } from "./config.ts";
 import { createLocalAgentsExtension, type AgentAvailability, type ConfirmApplyFn } from "./tools.ts";
 import { Workflow } from "./task-workflow.ts";
@@ -38,6 +42,8 @@ export interface App {
 	project: ProjectFiles;
 	/** 后台派工的运行时状态：取消、实时输出 */
 	jobs: JobHub;
+	/** 本地统一代理网关 */
+	proxy: LocalProxy;
 }
 
 /**
@@ -86,15 +92,44 @@ export async function openApp(
 	const changes = new ChangeStore(`${config.storage}.changes.json`);
 	const project = new ProjectFiles(config.workdir, config.projectStateDir);
 	const jobs = new JobHub();
+	let harnessRef: Harness | undefined;
+	const proxy = new LocalProxy({
+		getConfig: () => config,
+		async checkBudget() {
+			const perRunUsd = config.budget.perRunUsd;
+			if (perRunUsd === null || !harnessRef) return { allowed: true };
+			const doc = await harnessRef.snapshot(RunBudget, context).catch(() => undefined);
+			const spent = doc?.spent ?? 0;
+			if (spent >= perRunUsd) {
+				return { allowed: false, message: `本轮已花费 $${spent.toFixed(4)}，达到预算上限 $${perRunUsd.toFixed(2)}，本地代理已熔断。` };
+			}
+			return { allowed: true };
+		},
+		async onUsage(event) {
+			if (!harnessRef || options.readOnly || !event.costUsd || event.costUsd <= 0) return;
+			await harnessRef.commit(async (tx) => {
+				(await tx.doc(RunBudget)).spent += event.costUsd!;
+				const entryId = `proxy:${event.callId ?? randomUUID()}`;
+				const ledger = await tx.doc(CostLedger);
+				const prev = ledger.entries[entryId];
+				ledger.entries[entryId] = {
+					member: event.agent,
+					category: event.taskId?.includes(":repair:") ? "repair" : "member",
+					costUsd: (prev?.costUsd ?? 0) + event.costUsd!,
+					at: Date.now(),
+				};
+			}, BACKGROUND_CONTEXT).catch(() => {});
+		},
+	});
 	let confirmApply: ConfirmApplyFn | undefined;
 	const getConfirmApply = () => confirmApply;
-	let { extension, agents, memberExtensions, recover, fastDispatch, ensureWorkflow, integrations } = createLocalAgentsExtension(config, changes, project, jobs, getConfirmApply);
+	let { extension, agents, memberExtensions, recover, fastDispatch, ensureWorkflow, integrations } = createLocalAgentsExtension(config, changes, project, jobs, getConfirmApply, proxy);
 	const registry = createRegistry();
 	registry.install(extension);
 	for (const extra of options.extensions ?? []) registry.install(extra);
 	for (const ext of memberExtensions) registry.install(ext);
 	// API 成员（如 DeepSeek）的模型和总调度放在同一个模型目录里
-	registerApiMembers(orchestrator.models, config);
+	registerApiMembers(orchestrator.models, config, proxy);
 
 	const releaseLock = options.memory || options.readOnly ? () => {} : acquireLock(config.storage);
 	const storage = options.memory ? new MemoryStorage() : await openNodeSqliteStorage(config.storage);
@@ -123,7 +158,12 @@ export async function openApp(
 		},
 		context,
 	);
-	void harness.closed.then(releaseLock, releaseLock);
+	harnessRef = harness;
+	const unsubscribeProxy = proxy.subscribeUrl(() => registerApiMembers(orchestrator.models, config, proxy, true));
+	void harness.closed.then(
+		() => { unsubscribeProxy(); releaseLock(); },
+		() => { unsubscribeProxy(); releaseLock(); },
+	);
 
 	const root = await harness.root(context, {
 		agent: { model: orchestrator.ref, maxTurns: config.orchestrator.maxTurns ?? 40, cwd: config.workdir },
@@ -140,7 +180,7 @@ export async function openApp(
 		if (!["applied", "dropped"].includes(changes.get(record.id)?.status ?? "")) try { changes.upsert(record); } catch { writeLine("集成状态已保存，改动索引暂时无法导出。"); }
 	}
 	if (!options.readOnly) await harness.commit((tx) => ensureWorkflow(tx, root.id), context);
-	return { harness, root, agents, changes, project, jobs,
+	return { harness, root, agents, changes, project, jobs, proxy,
 		get confirmApply() { return confirmApply; },
 		set confirmApply(fn) { confirmApply = fn; },
 		integrate: (...args) => integrations.start(...args), rerunIntegration: (...args) => integrations.startRerun(...args), repairIntegration: (...args) => integrations.startRepair(...args), cancelIntegration: (...args) => integrations.cancel(...args), recoverTask: (...args) => recover(...args), fastDispatch: (...args) => fastDispatch(...args), async workflow(action, context) {
@@ -151,11 +191,11 @@ export async function openApp(
 		}, context);
 		harness.resume(); return { paused: action === "pause" };
 	}, prepareMembers(next) {
-		const prepared = createLocalAgentsExtension(next, changes, project, jobs, getConfirmApply);
+		const prepared = createLocalAgentsExtension(next, changes, project, jobs, getConfirmApply, proxy);
 		return () => {
 			for (const old of memberExtensions) registry.uninstall(old);
 			for (const [id, member] of Object.entries(config.agents)) if (member.api) orchestrator.models.deleteProvider(`member-${id}`);
-			registerApiMembers(orchestrator.models, next);
+			registerApiMembers(orchestrator.models, next, proxy);
 			registry.install(prepared.extension);
 			for (const member of prepared.memberExtensions) registry.install(member);
 			extension = prepared.extension; memberExtensions = prepared.memberExtensions;

@@ -23,6 +23,7 @@ import { pendingRecovery } from "./task-recovery.ts";
 import { JOB_REQUEST_PREFIX, type JobHub } from "./jobs.ts";
 import { integrationStale } from "./integration-git.ts";
 import { checkFilesScope, type TaskScope } from "./scope.ts";
+import type { LocalProxy } from "./proxy.ts";
 
 function inlineReferencedFiles(cwd: string, task: string, maxTotalChars = 8000): string | undefined {
 	const matches = [...new Set(task.match(/(?<![A-Za-z0-9_.-])[\w./-]+\.(?:[tj]sx?|mjs|cjs|json|css|html|md|py)(?![A-Za-z0-9_.-])/g) ?? [])].slice(0, 3);
@@ -108,6 +109,7 @@ export interface DispatchDeps {
 	changes: ChangeStore;
 	project: ProjectFiles;
 	hub: JobHub;
+	proxy?: LocalProxy;
 	/** API 成员的工具（读写文件 + 白名单 bash），按成员 */
 	memberTools?: Map<AgentKind, Extension>;
 }
@@ -560,22 +562,32 @@ export async function runDispatch(kind: AgentKind, command: string[], deps: Disp
 		} else {
 			const argv = [...command.slice(1), ...adapter.buildArgs({ resumeId, newSessionId: resumeId ? undefined : presetSession, model, extraArgs: agent.extraArgs })];
 			const cliPrompt = readonlyMode ? `【只读模式】仅查阅与分析代码，不要修改工作区文件或提交更改。\n\n${prompt}` : prompt;
-			result = await runCli({
-				command: command[0]!,
-				args: argv,
-				cwd,
-				stdin: cliPrompt,
-				env: cleanEnv(config.stripEnv),
-				timeoutMs: agent.timeoutMinutes * 60_000,
-				signal: io.signal,
-				onLine: (line, stream) => {
-					if (stream !== "stdout") return;
-					const p = adapter.progress(line);
-					if (p.model) reportedModel = p.model;
-					if (p.sessionId) noteSession(p.sessionId);
-					if (p.summary) io.output(`${p.summary}\n`);
-				},
+			const proxyInjected = deps.proxy?.cliEnvFor(kind, {
+				taskId: args.task_id ?? io.taskId,
+				sessionId: resumeId ?? presetSession,
+				callId: io.callId,
+				model,
 			});
+			try {
+				result = await runCli({
+					command: command[0]!,
+					args: argv,
+					cwd,
+					stdin: cliPrompt,
+					env: cleanEnv(config.stripEnv, proxyInjected?.env),
+					timeoutMs: agent.timeoutMinutes * 60_000,
+					signal: io.signal,
+					onLine: (line, stream) => {
+						if (stream !== "stdout") return;
+						const p = adapter.progress(line);
+						if (p.model) reportedModel = p.model;
+						if (p.sessionId) noteSession(p.sessionId);
+						if (p.summary) io.output(`${p.summary}\n`);
+					},
+				});
+			} finally {
+				deps.proxy?.revokeToken(proxyInjected?.token);
+			}
 		}
 	} catch (error) {
 		result = { aborted: io.signal.aborted, timedOut: false, durationMs: 0, exitCode: 1, stdout: "", stderr: "", parsed: { text: `成员执行异常：${error instanceof Error ? error.message : String(error)}`, isError: true, ...(activeSession ? { sessionId: activeSession } : {}) } };
@@ -597,8 +609,10 @@ export async function runDispatch(kind: AgentKind, command: string[], deps: Disp
 	const parsed = result.parsed ?? adapter.parse(result.stdout, result.stderr, result.exitCode);
 	if (args.structured && !parsed.isError && !parseDeliverable(parsed.text)) { parsed.isError = true; parsed.text += "\n结构化交付格式未通过校验，请保留原证据并按原格式返工。"; }
 	const usedModel = parsed.model ?? reportedModel ?? model;
-	const estimated = parsed.costUsd === undefined ? estimateCost(models.find((m) => m.id === usedModel) ?? option, parsed.usage) : undefined;
-	const cost = parsed.costUsd ?? estimated;
+	const proxyReport = deps.proxy?.consumeCallReport(io.callId);
+	const alreadyCharged = proxyReport?.costUsd ?? 0;
+	const estimated = parsed.costUsd === undefined && alreadyCharged <= 0 ? estimateCost(models.find((m) => m.id === usedModel) ?? option, parsed.usage) : undefined;
+	const cost = parsed.costUsd ?? (alreadyCharged > 0 ? alreadyCharged : estimated);
 	const sessionId = parsed.sessionId ?? activeSession;
 	const finished = await finishChange(deps, change, kind, usedModel, args.task);
 	if (finished?.files.length && taskScope) {
@@ -723,7 +737,8 @@ export async function runDispatch(kind: AgentKind, command: string[], deps: Disp
 			const sessions = (await tx.doc(AgentSessions)).sessions, previous = sessions[sessionId];
 			sessions[sessionId] = defined({ controllerId: String(io.conversationId), agent: kind, cwd, updatedAt: io.now(), change: finished?.id ?? previous?.change, createdAt: previous?.createdAt ?? io.now(), rounds: (previous?.rounds ?? 0) + 1, lastTask: args.task.replace(/\s+/g, " ").trim().slice(0, 120), model: usedModel, ...(!result.aborted ? { context: contextState } : {}) }) as SessionRecord;
 		}
-		if (cost) (await tx.doc(RunBudget)).spent += cost;
+		const remainingDelta = cost ? Math.max(0, cost - alreadyCharged) : 0;
+		if (remainingDelta > 0) (await tx.doc(RunBudget)).spent += remainingDelta;
 		(await tx.doc(CostLedger)).entries[resultId] = { member: kind, category: io.taskId.includes(":repair:") ? "repair" : "member", costUsd: cost ?? null, at: io.now() };
 		return { dispatch, board: JSON.parse(JSON.stringify(board)) as BoardState };
 	});

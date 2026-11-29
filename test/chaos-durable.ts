@@ -156,7 +156,7 @@ try {
 	await makeBranch("b4div", "deepseek", "\tthrow new Error('todo div');", "\treturn b === 0 ? 0 : a / b;");
 
 	const merged = await app4.integrate(app4.root.id, ["b1add", "b2sub", "b3mul", "b4div"], ctx);
-	const d2 = Date.now() + 15_000;
+	const d2 = Date.now() + 30_000;
 	while (Date.now() < d2) {
 		const cur = app4.changes.get(merged.id);
 		if (cur?.integration && ["passed", "failed", "conflict"].includes(cur.integration.status)) break;

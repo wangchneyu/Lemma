@@ -79,6 +79,34 @@ npm start
 - **明细与版本管理**：**派工明细**（实时输出/详情抽屉）、**改动**（GitLens 风格多仓库提交图谱、差异审阅与受控推送管理）、**成员会话**、**用量**。
 - **团队与设置**：**成员**（启停与模型切换）、**Agent 规范**（项目/用户级规则一致性扫描与只读查看）、**配置**（模型、预算与按仓库匹配的自动验收编辑器）。
 
+## 本地统一模型代理网关（可选）
+
+在 `pi-agent.config.json` 中启用 `proxy`（默认关闭，不干扰原生 CLI OAuth 登录态）后，Lemma 会在本机回环地址 `127.0.0.1:8787` 挂载统一模型代理路由（`--no-web` 或单轮命令模式下自动退回轻量独立回环监听）：
+
+- **多协议网关入口**：暴露 `/proxy/anthropic/*`、`/proxy/openai/*`、`/proxy/gemini/*` 及 `/proxy/member/<kind>/*`，支持非流式 JSON 与 SSE 响应透传（保留 Host 防 DNS 重绑定与本地占位令牌校验）。
+- **双路由模式（BYOK 粘性轮转 & Hosted Relay）**：
+  - `byok`（本地多 Key 池）：在 `proxy.upstreams.<protocol>.apiKeys` 或成员 `api.credentials` 配置多个密钥后，按任务/会话做 Prompt Cache 粘性路由；遇到 `429`/额度错误时自动记录 `Retry-After` 冷却并无缝切换下一个健康密钥。
+  - `relay`（托管中转）：配置 `proxy.relay.url` 与鉴权令牌后，自动附加 `x-lemma-task-id`、`x-lemma-session-id`、`x-lemma-member` 与 `Authorization` 请求头转发至远端中转池。
+- **CLI 流量接管（`captureCli`）**：启动 `claude`、`codex`、`gemini` 子进程时临时注入 `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` / `GOOGLE_GEMINI_BASE_URL` 与本地占位令牌，不修改用户全局 `~/.claude` / `~/.codex` / `~/.gemini` 配置。
+- **出站脱敏与实时预算熔断**：发送上游前使用 HMAC 确定性占位符（`{{LEMMA_SECRET_*}}`）脱敏 API Key、私钥、`.env` 凭据与连接串密码（保持 Prompt Cache 命中）；同时实时提取 SSE/JSON 用量写入 `CostLedger` / `RunBudget`，超出 `budget.perRunUsd` 直接在代理层返回 `429` 熔断。
+
+```jsonc
+{
+  "proxy": {
+    "enabled": true,
+    "mode": "byok", // 或 "relay"
+    "captureCli": { "claude": true, "codex": true, "gemini": true },
+    "sticky": { "enabled": true, "ttlSeconds": 300, "cooldownSeconds": 60 },
+    "redact": { "enabled": true, "restoreInResponse": false, "allowlist": [] },
+    "upstreams": {
+      "anthropic": { "baseUrl": "https://api.anthropic.com", "apiKeys": [] },
+      "openai": { "baseUrl": "https://api.openai.com", "apiKeys": [] },
+      "gemini": { "baseUrl": "https://generativelanguage.googleapis.com", "apiKeys": [] }
+    }
+  }
+}
+```
+
 ## 可视化分析
 
 <!-- BENCH_START -->
@@ -119,6 +147,7 @@ npm start
 
 ```bash
 npm run typecheck          # TypeScript 类型检查
+npm run test:proxy         # 本地代理网关、多 Key 轮转、脱敏与预算熔断离线测试
 npm test                   # 全量离线集成测试（不消耗真实 API）
 npm run bench:coding       # 分层编码基准与消融（加 -- --real 使用真实模型）
 npm run bench:ood -- --manifest <swebench.jsonl> --count 30 --seed 42  # 外部仓库 OOD 分层抽样盲测

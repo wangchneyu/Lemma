@@ -19,6 +19,15 @@ export function readCredential(id?: string): string | undefined {
 	const credentials = read();
 	return Object.hasOwn(credentials, id) ? credentials[id] : undefined;
 }
+export function readCredentials(ids?: string[]): string[] {
+	if (!ids?.length) return [];
+	const credentials = read();
+	const out: string[] = [];
+	for (const id of ids) {
+		if (Object.hasOwn(credentials, id) && credentials[id]?.trim()) out.push(credentials[id]!.trim());
+	}
+	return out;
+}
 export function saveCredential(secret: string): string {
 	if (!secret.trim() || /[\r\n]/.test(secret)) throw new Error("API 密钥需要为非空单行文本。");
 	const credentials = read();

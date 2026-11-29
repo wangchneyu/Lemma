@@ -15,6 +15,7 @@ import type { AgentConfig, AgentKind, ApiMemberConfig, AppConfig } from "./confi
 import type { DispatchIO } from "./dispatch.ts";
 import type { JobHub } from "./jobs.ts";
 import { readCredential } from "./credentials.ts";
+import { resolveKeyPool, type LocalProxy } from "./proxy.ts";
 import { createBusinessTools } from "./business-tools.ts";
 import { Operations, unresolved } from "./operations.ts";
 import { createMcpTools, mcpToolName } from "./mcp-tools.ts";
@@ -29,12 +30,14 @@ export const MemberIdentity = defineDoc<{ id: string; name: string; scope?: Task
 	initial: () => ({ id: "", name: "" }), checkpointWhen: () => false,
 });
 
-/** 密钥：按顺序读环境变量（不打印） */
+/** 密钥：按顺序读多 Key 池、凭据池、环境变量与单凭据（不打印） */
 export function memberKey(api: ApiMemberConfig): { key?: string; source: string } {
 	for (const name of api.apiKeyEnv) {
 		const value = process.env[name];
-		if (value) return { key: value, source: `环境变量 ${name}` };
+		if (value) return { key: value.split(/[\r\n,]+/)[0]?.trim(), source: `环境变量 ${name}` };
 	}
+	const pool = resolveKeyPool(api);
+	if (pool.length) return { key: pool[0], source: api.apiKeys?.length || api.credentials?.length ? "多 Key 凭据池" : "本机凭据文件" };
 	const local = readCredential(api.credential);
 	if (local) return { key: local, source: "本机凭据文件" };
 	return { source: `未找到密钥（设置环境变量 ${api.apiKeyEnv.join(" / ")}）` };
@@ -57,13 +60,18 @@ export function memberAvailability(agent: AgentConfig): { available: boolean; re
 }
 
 /** 把 API 成员的模型注册进 Harness 用的模型目录（和总调度共用一个目录，provider 名不同） */
-export function registerApiMembers(models: MutableModels, config: AppConfig): void {
+export function registerApiMembers(models: MutableModels, config: AppConfig, proxy?: LocalProxy, onlyProxyRouted = false): void {
 	for (const [kind, agent] of Object.entries(config.agents) as [AgentKind, AgentConfig][]) {
 		const api = agent.api;
 		if (!api || !agent.enabled) continue;
+		if (onlyProxyRouted && !proxy?.shouldRouteApiMember(api)) continue;
 		const ids = memberModelIds(agent);
 		if (!ids.length) continue;
 		const protocol = api.type === "anthropic-compatible" ? "anthropic-messages" : "openai-completions";
+		const proxyProtocol = api.type === "anthropic-compatible" ? "anthropic" : "openai";
+		const proxyUrl = proxy?.baseUrl();
+		const useProxy = Boolean(proxyUrl && proxy?.shouldRouteApiMember(api));
+		const baseUrl = useProxy ? `${proxyUrl}/proxy/member/${kind}` : api.baseUrl;
 		const list: Model<typeof protocol>[] = ids.map((id) => {
 			const price = agent.models.find((m) => m.id === id)?.price;
 			return {
@@ -71,7 +79,7 @@ export function registerApiMembers(models: MutableModels, config: AppConfig): vo
 				name: id,
 				api: protocol,
 				provider: memberProvider(kind),
-				baseUrl: api.baseUrl,
+				baseUrl,
 				reasoning: false,
 				input: ["text"],
 				// 配了单价才能算出花费；没配时为 0，后台显示「未报告」
@@ -84,11 +92,14 @@ export function registerApiMembers(models: MutableModels, config: AppConfig): vo
 			createProvider({
 				id: memberProvider(kind),
 				name: agent.name ?? kind,
-				baseUrl: api.baseUrl,
+				baseUrl,
 				auth: {
 					apiKey: {
 						name: `${kind} API key`,
 						resolve: async () => {
+							if (useProxy && proxy) {
+								return { auth: { apiKey: proxy.memberTokenFor(kind, proxyProtocol) }, source: "Lemma local proxy" };
+							}
 							const { key } = memberKey(api);
 							return key ? { auth: { apiKey: key }, source: "Lemma config" } : undefined;
 						},

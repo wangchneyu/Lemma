@@ -33,6 +33,7 @@ import { conversationIdentity, CONVERSATION_POLICY } from "./conversation.ts";
 import { createReadResultTool, Results } from "./results.ts";
 import { completionRefusal, manualTransitionRefusal, recordReview } from "./task-lifecycle.ts";
 import { validateAcceptanceChecks, type AcceptanceCheck } from "./acceptance.ts";
+import type { LocalProxy } from "./proxy.ts";
 import { validateTaskScope, type TaskScope } from "./scope.ts";
 import { createTaskReviewTool } from "./task-review.ts";
 import { admit, releaseClaim } from "./resources.ts";
@@ -695,6 +696,7 @@ export function createLocalAgentsExtension(
 	project: ProjectFiles,
 	hub: JobHub,
 	getConfirmApply?: () => ConfirmApplyFn | undefined,
+	proxy?: LocalProxy,
 ): {
 	extension: Extension;
 	agents: AgentAvailability[];
@@ -711,7 +713,7 @@ export function createLocalAgentsExtension(
 		const api = config.agents[a.kind].api;
 		if (a.available && api) memberTools.set(a.kind, createMemberTools(a.kind, api, { workspace: config.agents[a.kind].workspace ?? "code", changes }));
 	}
-	const deps: DispatchDeps = { config, changes, project, hub, memberTools };
+	const deps: DispatchDeps = { config, changes, project, hub, memberTools, ...(proxy ? { proxy } : {}) };
 	const integrationHooks: IntegrationHooks = {};
 	const integrations = createIntegrations(deps, integrationHooks);
 	deps.integrations = integrations;

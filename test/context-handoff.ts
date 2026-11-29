@@ -34,6 +34,6 @@ try {
 	check(true, "原生成员续接省略重复项目与字段片段，内容变更、full 和原生 reset 均重新交付，其他字段不泄漏");
 	const isolated = await app.harness.createConversation({ ownership: { kind: "ownerless" } }, ctx); await isolated.configure({ model: orch.ref }, ctx); let prompt = "";
 	orch.faux.setResponses([(request: any) => { prompt = JSON.stringify(request.messages); return fauxAssistantMessage(fauxText("直接回答，无派工")); }]); await (await isolated.submit({ type: "input", content: "hello" }, ctx)).wait(ctx);
-	assert(prompt.includes("不要为形式分工") && prompt.includes("已验收结果") && prompt.includes("资料过期")); assert.equal((await app.harness.snapshot(Board, ctx))?.order.length ?? 0, 0);
+	assert(prompt.includes("简单问题直接回答") && prompt.includes("不必建分工表") && prompt.includes("已验收结果") && prompt.includes("资料过期")); assert.equal((await app.harness.snapshot(Board, ctx))?.order.length ?? 0, 0);
 	check(true, "总控派工规则明确简单任务直答、按需分工与独立复核边界，无任务不强建分工表");
 } finally { await app.harness.close(ctx); delete process.env.LEMMA_CONTEXT_HANDOFF_KEY; }
