@@ -43,6 +43,7 @@ import { Learning } from "./learning.ts";
 import { Integrations, integrationSummary } from "./integrations.ts";
 import { readyTasks } from "./task-readiness.ts";
 import { Workflow } from "./task-workflow.ts";
+import { discoverLocalAccounts } from "./account-discovery.ts";
 import { parseToolResult, toViewItem, toViewLive, type Dispatch, type ViewItem, type ViewLive } from "./view.ts";
 
 const WEB_DIR = fileURLToPath(new URL("../web/", import.meta.url));
@@ -778,6 +779,10 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 			budget: { ...config.budget, ...((await harness.snapshot(RunBudget, context)) as any) },
 			resources: resourceSnapshot(await harness.snapshot(Resources, context)),
 			costLedger: Object.values((await harness.snapshot(CostLedger, context))?.entries ?? {}),
+			proxyStatus: {
+				...app.proxy.snapshot(),
+				discoveredAccounts: discoverLocalAccounts(config),
+			},
 			uxTelemetry: computeUxMetrics(((await harness.snapshot(UxTelemetry, context))?.events ?? []) as any),
 			modelStats: modelStats(),
 			project: {

@@ -156,6 +156,15 @@ export interface RedactPatternConfig {
 	minLength?: number;
 }
 
+export interface AnthropicBridgeConfig {
+	enabled: boolean;
+	baseUrl?: string;
+	apiKeyEnv?: string[];
+	apiKeys?: string[];
+	credentials?: string[];
+	modelMap?: Record<string, string>;
+}
+
 export interface ProxyConfig {
 	enabled: boolean;
 	mode: "byok" | "relay";
@@ -163,6 +172,7 @@ export interface ProxyConfig {
 		url?: string;
 		tokenEnv: string[];
 		credential?: string;
+		routeMembers?: boolean;
 	};
 	captureCli: {
 		claude: boolean;
@@ -176,10 +186,14 @@ export interface ProxyConfig {
 	};
 	redact: {
 		enabled: boolean;
+		action: "mask" | "warn" | "block";
 		restoreInResponse: boolean;
 		allowlist: string[];
 		customPatterns: RedactPatternConfig[];
 	};
+	modelMap?: Record<string, string>;
+	compactModel?: string;
+	anthropicBridge?: AnthropicBridgeConfig;
 	upstreams: {
 		anthropic: ProxyUpstreamConfig;
 		openai: ProxyUpstreamConfig;
@@ -316,10 +330,10 @@ const DEFAULTS: AppConfig = {
 	proxy: {
 		enabled: false,
 		mode: "byok",
-		relay: { tokenEnv: ["LEMMA_RELAY_TOKEN"] },
+		relay: { tokenEnv: ["LEMMA_RELAY_TOKEN"], routeMembers: true },
 		captureCli: { claude: true, codex: true, gemini: true },
 		sticky: { enabled: true, ttlSeconds: 300, cooldownSeconds: 60 },
-		redact: { enabled: true, restoreInResponse: false, allowlist: [], customPatterns: [] },
+		redact: { enabled: true, action: "mask", restoreInResponse: false, allowlist: [], customPatterns: [] },
 		upstreams: {
 			anthropic: { baseUrl: "https://api.anthropic.com", apiKeyEnv: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] },
 			openai: { baseUrl: "https://api.openai.com", apiKeyEnv: ["OPENAI_API_KEY"] },
@@ -459,6 +473,17 @@ function normalizeProxyUpstream(raw: unknown, fallback: ProxyUpstreamConfig, lab
 	return merged;
 }
 
+function normalizeModelMap(raw: unknown, label: string): Record<string, string> | undefined {
+	if (raw === undefined) return undefined;
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${label} 需要为字符串映射对象。`);
+	const out: Record<string, string> = {};
+	for (const [k, v] of Object.entries(raw)) {
+		if (!k.trim() || typeof v !== "string" || !v.trim()) throw new Error(`${label} 的键和目标模型 ID 需要非空字符串。`);
+		out[k.trim()] = v.trim();
+	}
+	return Object.keys(out).length ? out : undefined;
+}
+
 export function normalizeProxy(raw: unknown): ProxyConfig {
 	const d = DEFAULTS.proxy!;
 	if (raw !== undefined && (typeof raw !== "object" || raw === null || Array.isArray(raw))) throw new Error("proxy 需要为对象。");
@@ -470,6 +495,7 @@ export function normalizeProxy(raw: unknown): ProxyConfig {
 	const tokenEnv = relayInput.tokenEnv ?? d.relay.tokenEnv;
 	if (!Array.isArray(tokenEnv) || tokenEnv.some((x) => typeof x !== "string" || !x.trim())) throw new Error("proxy.relay.tokenEnv 需要字符串数组。");
 	if (relayInput.credential !== undefined && (typeof relayInput.credential !== "string" || !/^local-[a-f0-9-]{36}$/.test(relayInput.credential))) throw new Error("proxy.relay.credential 无效。");
+	if (relayInput.routeMembers !== undefined && typeof relayInput.routeMembers !== "boolean") throw new Error("proxy.relay.routeMembers 需要为布尔值。");
 	const relayUrl = relayInput.url !== undefined ? validateHttpUrl(relayInput.url, "proxy.relay.url") : undefined;
 	if ((input.enabled ?? d.enabled) && mode === "relay" && !relayUrl) throw new Error("启用 relay 模式时需要配置 proxy.relay.url。");
 	const cap = { ...d.captureCli, ...(input.captureCli ?? {}) };
@@ -479,6 +505,8 @@ export function normalizeProxy(raw: unknown): ProxyConfig {
 		throw new Error("proxy.sticky 配置无效（ttlSeconds 需 >= 0，cooldownSeconds 需 >= 1）。");
 	}
 	const redactIn = input.redact ?? ({} as Partial<ProxyConfig["redact"]>);
+	const redactAction = redactIn.action ?? d.redact.action;
+	if (redactAction !== "mask" && redactAction !== "warn" && redactAction !== "block") throw new Error("proxy.redact.action 需要为 mask、warn 或 block。");
 	const allowlist = redactIn.allowlist ?? d.redact.allowlist;
 	if (!Array.isArray(allowlist) || allowlist.some((x) => typeof x !== "string")) throw new Error("proxy.redact.allowlist 需要字符串数组。");
 	const customPatterns = (redactIn.customPatterns ?? d.redact.customPatterns).map((p, idx) => {
@@ -490,19 +518,38 @@ export function normalizeProxy(raw: unknown): ProxyConfig {
 		if (p.minLength !== undefined && (!Number.isSafeInteger(p.minLength) || p.minLength < 1)) throw new Error(`proxy.redact.customPatterns[${idx}].minLength 需要正整数。`);
 		return { kind: p.kind, ...(p.prefix ? { prefix: p.prefix } : {}), ...(p.regex ? { regex: p.regex } : {}), ...(p.minLength ? { minLength: p.minLength } : {}) };
 	});
+	const modelMap = normalizeModelMap(input.modelMap, "proxy.modelMap");
+	if (input.compactModel !== undefined && (typeof input.compactModel !== "string" || !input.compactModel.trim())) throw new Error("proxy.compactModel 需要非空模型 ID。");
+	let anthropicBridge: AnthropicBridgeConfig | undefined;
+	if (input.anthropicBridge !== undefined) {
+		if (!input.anthropicBridge || typeof input.anthropicBridge !== "object" || Array.isArray(input.anthropicBridge)) throw new Error("proxy.anthropicBridge 需要为对象。");
+		if (typeof input.anthropicBridge.enabled !== "boolean") throw new Error("proxy.anthropicBridge.enabled 需要为布尔值。");
+		const up = normalizeProxyUpstream(input.anthropicBridge, {}, "proxy.anthropicBridge");
+		const bridgeMap = normalizeModelMap(input.anthropicBridge.modelMap, "proxy.anthropicBridge.modelMap");
+		anthropicBridge = { enabled: input.anthropicBridge.enabled, ...up, ...(bridgeMap ? { modelMap: bridgeMap } : {}) };
+	}
 	const upIn = (input.upstreams ?? {}) as Partial<ProxyConfig["upstreams"]>;
 	return {
 		enabled: input.enabled ?? d.enabled,
 		mode,
-		relay: { ...(relayUrl ? { url: relayUrl } : {}), tokenEnv: [...tokenEnv], ...(relayInput.credential ? { credential: relayInput.credential } : {}) },
+		relay: {
+			...(relayUrl ? { url: relayUrl } : {}),
+			tokenEnv: [...tokenEnv],
+			...(relayInput.credential ? { credential: relayInput.credential } : {}),
+			routeMembers: relayInput.routeMembers ?? d.relay.routeMembers,
+		},
 		captureCli: cap,
 		sticky,
 		redact: {
 			enabled: redactIn.enabled ?? d.redact.enabled,
+			action: redactAction,
 			restoreInResponse: redactIn.restoreInResponse ?? d.redact.restoreInResponse,
 			allowlist: [...allowlist],
 			customPatterns,
 		},
+		...(modelMap ? { modelMap } : {}),
+		...(input.compactModel ? { compactModel: input.compactModel.trim() } : {}),
+		...(anthropicBridge ? { anthropicBridge } : {}),
 		upstreams: {
 			anthropic: normalizeProxyUpstream(upIn.anthropic, d.upstreams.anthropic, "proxy.upstreams.anthropic"),
 			openai: normalizeProxyUpstream(upIn.openai, d.upstreams.openai, "proxy.upstreams.openai"),

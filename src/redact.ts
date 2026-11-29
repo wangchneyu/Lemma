@@ -76,10 +76,11 @@ export class Redactor {
 		return this.exemptPrefixes.some((p) => value.startsWith(p));
 	}
 
-	redactText(input: string, outMap?: Map<string, string>): { text: string; count: number } {
-		if (!input || input.length > 512_000) return { text: input, count: 0 };
+	redactText(input: string, outMap?: Map<string, string>): { text: string; count: number; kinds: string[] } {
+		if (!input || input.length > 512_000) return { text: input, count: 0, kinds: [] };
 		let text = input;
 		let count = 0;
+		const kinds = new Set<string>();
 		for (const rule of this.rules) {
 			const re = new RegExp(rule.regex.source, rule.regex.flags.includes("g") ? rule.regex.flags : `${rule.regex.flags}g`);
 			text = text.replace(re, (...args) => {
@@ -90,28 +91,32 @@ export class Redactor {
 					const g3 = (args[rule.group + 1] as string | undefined) ?? "";
 					if (!target || this.isExempt(target)) return full;
 					count++;
+					kinds.add(rule.kind);
 					const ph = this.placeholderFor(rule.kind, target);
 					outMap?.set(ph, target);
 					return `${g1}${ph}${g3}`;
 				}
 				if (this.isExempt(full)) return full;
 				count++;
+				kinds.add(rule.kind);
 				const ph = this.placeholderFor(rule.kind, full);
 				outMap?.set(ph, full);
 				return ph;
 			});
 		}
-		return { text, count };
+		return { text, count, kinds: [...kinds] };
 	}
 
-	redactJson(value: unknown, outMap?: Map<string, string>): { value: unknown; count: number } {
+	redactJson(value: unknown, outMap?: Map<string, string>): { value: unknown; count: number; kinds: string[] } {
 		let total = 0;
+		const kinds = new Set<string>();
 		const walk = (node: unknown, parentKey?: string): unknown => {
 			if (typeof node === "string") {
 				// 跳过图片/文件 base64 大块，避免无谓正则扫描
 				if (parentKey === "data" && node.length > 256 && /^[A-Za-z0-9+/=]+$/.test(node.slice(0, 128))) return node;
 				const res = this.redactText(node, outMap);
 				total += res.count;
+				for (const k of res.kinds) kinds.add(k);
 				return res.text;
 			}
 			if (Array.isArray(node)) {
@@ -140,7 +145,7 @@ export class Redactor {
 			}
 			return node;
 		};
-		return { value: walk(value), count: total };
+		return { value: walk(value), count: total, kinds: [...kinds] };
 	}
 
 	restoreText(input: string, localMap?: Map<string, string>): string {

@@ -1345,6 +1345,45 @@ function usage() {
 						</div>
 					</div>
 				</section>`;
+			const ps = state.proxyStatus ?? null;
+			const psTotals = ps?.totals ?? { requests: 0, retries: 0, blocked: 0, redacted: 0 };
+			const psCooled = ps?.pool?.cooledKeys ?? [];
+			const psAccounts = ps?.discoveredAccounts ?? [];
+			const psModels = ps?.models ?? [];
+			const psRedactions = ps?.recentRedactions ?? [];
+			const proxyCardHtml = ps
+				? `
+				<section class="card" data-card="proxy-status">
+					<header class="card-head">
+						<div class="card-heading">
+							<h2 class="card-title">本地代理网关观测（速度 / 缓存 / 脱敏 / 本机账号）</h2>
+							<div class="card-sub">${ps.enabled ? `运行中 · ${esc(ps.mode === "relay" ? "云端托管中转" : "本地多 Key 粘性轮转")}${ps.bridgeEnabled ? " · 已开 Claude↔OpenAI 桥接" : ""}${ps.listenUrl ? ` · ${esc(ps.listenUrl)}` : ""}` : "网关未启用（在 pi-agent.config.json 配置 proxy.enabled=true 开启）"}</div>
+						</div>
+						<span class="card-note">粘性会话 ${ps.pool?.activeStickyCount ?? 0}</span>
+					</header>
+					<div class="card-body">
+						<div class="kpis kpis-4">
+							<div class="kpi"><div class="kpi-top"><span class="kpi-label">网关请求</span></div><strong>${num(psTotals.requests)}</strong><span class="kpi-sub">故障切换 / 重试 ${num(psTotals.retries)} 次</span></div>
+							<div class="kpi"><div class="kpi-top"><span class="kpi-label">隐私脱敏</span></div><strong>${num(psTotals.redacted)}</strong><span class="kpi-sub">敏感拦截 ${num(psTotals.blocked)} 次</span></div>
+							<div class="kpi"><div class="kpi-top"><span class="kpi-label">冷却密钥</span></div><strong>${num(psCooled.length)}</strong><span class="kpi-sub">${psCooled.length ? psCooled.map((k) => `${esc(k.poolId)} (${k.remainingSec}s)`).join(" · ") : "全部 Key 健康"}</span></div>
+							<div class="kpi"><div class="kpi-top"><span class="kpi-label">本机已发现账号</span></div><strong>${num(psAccounts.filter((a) => a.detected).length)} / ${num(psAccounts.length)}</strong><span class="kpi-sub">${psAccounts.length ? psAccounts.map((a) => `${esc(a.provider)}:${a.detected ? esc(a.authMode) : "无"}`).join(" · ") : "已关闭扫描"}</span></div>
+						</div>
+						${
+							psModels.length
+								? `<div class="table-wrap" style="margin-top:12px"><table class="table">
+									<thead><tr><th>网关模型</th><th class="num">请求</th><th class="num">TTFT 中位</th><th class="num">TPS 中位</th><th class="num">缓存命中</th><th class="num hide-sm">输入 / 输出</th><th class="num">估算花费</th></tr></thead>
+									<tbody>${psModels.map((m) => `<tr><td class="mono">${esc(m.model)}</td><td class="num mono">${num(m.requests)}${m.errors ? ` <span class="err-t">(${m.errors}错)</span>` : ""}</td><td class="num mono">${m.medianTtftMs == null ? "—" : `${num(m.medianTtftMs)}ms`}</td><td class="num mono">${m.medianTps == null ? "—" : `${m.medianTps} t/s`}</td><td class="num mono">${m.cacheHitRate == null ? "—" : `${m.cacheHitRate}%`}</td><td class="num mono hide-sm">${num(m.inputTokens)} / ${num(m.outputTokens)}</td><td class="num mono">${m.costUsd ? money(m.costUsd) : "—"}</td></tr>`).join("")}</tbody>
+								</table></div>`
+								: ""
+						}
+						${
+							psRedactions.length
+								? `<p class="footnote" style="margin-top:8px">最近脱敏审计（不含明文）：${psRedactions.slice(0, 5).map((r) => `${esc(r.agent)} [${esc(r.action)}] ×${r.count} (${esc(r.kinds.join(","))})`).join(" ； ")}</p>`
+								: ""
+						}
+					</div>
+				</section>`
+				: "";
 			root.innerHTML = `
 				<div class="kpis kpis-4">
 					<div class="kpi"><div class="kpi-top"><span class="kpi-label">总调度 tokens</span></div><strong>${num(input + output)}</strong><span class="kpi-sub">输入 ${num(input)} · 输出 ${num(output)}</span></div>
@@ -1353,6 +1392,7 @@ function usage() {
 					<div class="kpi"><div class="kpi-top"><span class="kpi-label">成员累计耗时</span></div><strong>${duration(t.durationMs)}</strong><span class="kpi-sub">${t.total} 次派工</span></div>
 				</div>
 				${uxCardHtml}
+				${proxyCardHtml}
 				<section class="card">
 					<header class="card-head"><div class="card-heading"><h2 class="card-title">派工活动</h2><div class="card-sub"><span><b>${act.total}</b> 次 · ${mode === "day" ? "最近 24 小时，每小时" : "最近 14 天，每天"}</span></div></div>
 						<div class="act-legend">${KINDS.map((k) => `<span><i style="background:${agentColor(k)}"></i>${esc(AGENT_LABEL[k] ?? k)}</span>`).join("")}</div>

@@ -1,10 +1,11 @@
 // 离线代理网关测试：使用本机 Mock HTTP 上游验证协议透传、SSE 用量提取、粘性多 Key 轮转与 429 熔断、
 // Hosted Relay、出站脱敏与跨 chunk 流式还原、预算熔断、CLI 环境变量注入、admin/standalone 监听集成。
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { discoverLocalAccounts } from "../src/account-discovery.ts";
 import { openApp } from "../src/app.ts";
 import { createOrchestratorModel } from "../src/models.ts";
 import { startAdmin } from "../src/admin.ts";
@@ -456,6 +457,220 @@ try {
 		} finally {
 			await sigSrv.close();
 			await sigUpstream.close();
+		}
+	}
+
+	// ---- 5. 本机账号发现 + Anthropic↔OpenAI 协议桥接（含 tool_use & SSE）+ modelMap + compactModel ----
+	{
+		const fakeHome = join(workdir, "fake-home");
+		mkdirSync(join(fakeHome, ".codex"), { recursive: true });
+		mkdirSync(join(fakeHome, ".gemini"), { recursive: true });
+		writeFileSync(join(fakeHome, ".codex", "auth.json"), JSON.stringify({ tokens: { access_token: "oauth-codex-secret-do-not-expose" } }));
+		writeFileSync(join(fakeHome, ".gemini", ".env"), "GEMINI_API_KEY=AIzaFakeEnvFileSecret12345678901234567890123\n");
+
+		const oaiBridgeUpstream = await startMockUpstream((req, body, res) => {
+			if (req.url === "/v1/chat/completions") {
+				const parsed = JSON.parse(body);
+				if (parsed.stream) {
+					res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+					res.write('data: {"id":"ch_1","choices":[{"index":0,"delta":{"content":"Working..."}}]}\n\n');
+					res.write('data: {"id":"ch_1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_read_1","function":{"name":"read_file","arguments":"{\\"path\\":\\"README.md\\"}"}}]}}]}\n\n');
+					res.write('data: {"id":"ch_1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":80,"completion_tokens":30,"prompt_tokens_details":{"cached_tokens":20}}}\n\n');
+					res.write("data: [DONE]\n\n");
+					res.end();
+					return;
+				}
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(
+					JSON.stringify({
+						id: "chatcmpl_bridge",
+						model: parsed.model,
+						choices: [{ message: { role: "assistant", content: `bridged:${parsed.model}` }, finish_reason: "stop" }],
+						usage: { prompt_tokens: 40, completion_tokens: 22, prompt_tokens_details: { cached_tokens: 10 } },
+					}),
+				);
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+
+		const bridgeCfg = makeConfig(workdir, {
+			proxy: {
+				enabled: true,
+				mode: "byok",
+				compactModel: "deepseek-chat",
+				modelMap: { "claude-sonnet-5-5": "deepseek-reasoner" },
+				anthropicBridge: {
+					enabled: true,
+					baseUrl: oaiBridgeUpstream.url,
+					apiKeys: ["sk-bridge-openai-key-123"],
+				},
+				redact: { enabled: true, action: "warn", restoreInResponse: false },
+			},
+			agents: {
+				deepseek: {
+					enabled: true,
+					models: [{ id: "deepseek-chat", tier: "economy", price: { input: 0.27, output: 1.1 } }],
+					api: { type: "openai-compatible", baseUrl: oaiBridgeUpstream.url, apiKeyEnv: [], apiKeys: ["sk-ds-1", "sk-ds-2"], bash: "off", bashAllow: [] },
+				},
+			},
+		});
+
+		const accounts = discoverLocalAccounts(bridgeCfg, fakeHome);
+		const rawAccountsJson = JSON.stringify(accounts);
+		check(!rawAccountsJson.includes("oauth-codex-secret-do-not-expose") && !rawAccountsJson.includes("AIzaFakeEnvFileSecret"), "discoverLocalAccounts 不泄漏任何 OAuth 或 .env 明文密钥");
+		check(
+			accounts.some((a) => a.provider === "codex" && a.authMode === "oauth") &&
+				accounts.some((a) => a.provider === "deepseek" && a.authMode === "key-pool" && a.keyCount === 2),
+			"准确识别本机 OAuth 订阅与 DeepSeek 多 Key 池",
+		);
+		process.env.LEMMA_NO_ACCOUNTS = "1";
+		check(discoverLocalAccounts(bridgeCfg, fakeHome).length === 0, "LEMMA_NO_ACCOUNTS=1 时关闭本机账号扫描");
+		delete process.env.LEMMA_NO_ACCOUNTS;
+
+		const bridgeProxy = new LocalProxy({ getConfig: () => bridgeCfg });
+		const bridgeSrv = await startProxyServer(bridgeProxy, 0);
+
+		try {
+			const cEnv = bridgeProxy.cliEnvFor("claude", { taskId: "b1", sessionId: "bs1", callId: "bc1" })!;
+
+			// 非流式 Anthropic -> OpenAI 桥接 + modelMap 重写 + redact.action=warn 不篡改原文
+			const warnSecret = "sk-ant-api03-warn-only-secret-1122334455667788";
+			const bridgeJsonRes = await fetch(`${cEnv.env.ANTHROPIC_BASE_URL}/v1/messages`, {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-api-key": cEnv.token },
+				body: JSON.stringify({
+					model: "claude-sonnet-5-5",
+					system: "You are a coder.",
+					messages: [{ role: "user", content: `check ${warnSecret}` }],
+					stream: false,
+				}),
+			});
+			check(bridgeJsonRes.status === 200, "Anthropic→OpenAI 非流式协议桥接返回 200");
+			const bridgeJson = (await bridgeJsonRes.json()) as any;
+			const sentBridgeReq = JSON.parse(oaiBridgeUpstream.requests[0]!.body);
+			check(
+				sentBridgeReq.model === "deepseek-reasoner" &&
+					bridgeJson.type === "message" &&
+					bridgeJson.content[0].text === "bridged:deepseek-reasoner" &&
+					sentBridgeReq.messages.some((m: any) => typeof m.content === "string" && m.content.includes(warnSecret)),
+				"modelMap 映射模型且 redact.action=warn 仅记审计不修改正文，响应转回 Anthropic message",
+			);
+
+			// /compact 自动降级路由 + SSE tool_calls 桥接转换
+			const compactSseRes = await fetch(`${cEnv.env.ANTHROPIC_BASE_URL}/v1/messages`, {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-api-key": cEnv.token },
+				body: JSON.stringify({
+					model: "claude-sonnet-5-5",
+					messages: [{ role: "user", content: "/compact summarize the conversation" }],
+					tools: [{ name: "read_file", description: "read", input_schema: { type: "object", properties: { path: { type: "string" } } } }],
+					stream: true,
+				}),
+			});
+			check(compactSseRes.status === 200, "Anthropic→OpenAI 流式 SSE + compactModel 桥接返回 200");
+			const sseText = await compactSseRes.text();
+			const sentCompactReq = JSON.parse(oaiBridgeUpstream.requests[1]!.body);
+			check(
+				sentCompactReq.model === "deepseek-chat" &&
+					sseText.includes("event: message_start") &&
+					sseText.includes("input_json_delta") &&
+					sseText.includes('"stop_reason":"tool_use"'),
+				"compactModel 生效且 OpenAI tool_calls SSE 流完整转为 Anthropic tool_use SSE 事件",
+			);
+
+			// 验证观测快照（TTFT、TPS、缓存命中率、脱敏审计）
+			const snap = bridgeProxy.snapshot();
+			check(
+				snap.totals.requests === 2 &&
+					snap.totals.redacted >= 1 &&
+					snap.recentRedactions[0]?.action === "warn" &&
+					snap.models.some((m) => m.medianTtftMs !== null && m.medianTps !== null && m.cacheHitRate !== null),
+				"Proxy snapshot 记录 TTFT 中位、TPS 中位、缓存命中率与仅元数据脱敏审计",
+			);
+		} finally {
+			await bridgeSrv.close();
+			await oaiBridgeUpstream.close();
+		}
+	}
+
+	// ---- 6. redact.action=block 隐私拦截 + Relay 成员路由 (/proxy/member/deepseek) + /api/state proxyStatus ----
+	{
+		const relayMemberUpstream = await startMockUpstream((_req, _body, res) => {
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(
+				JSON.stringify({
+					id: "chatcmpl_relay_ds",
+					model: "deepseek-chat",
+					choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+					usage: { prompt_tokens: 100, completion_tokens: 25, prompt_tokens_details: { cached_tokens: 40 } },
+				}),
+			);
+		});
+
+		const cfg = makeConfig(workdir, {
+			proxy: {
+				enabled: true,
+				mode: "relay",
+				relay: { url: relayMemberUpstream.url, tokenEnv: ["LEMMA_RELAY_MEMBER_TOK"], routeMembers: true },
+				redact: { enabled: true, action: "block" },
+			},
+			agents: {
+				deepseek: {
+					enabled: true,
+					models: [{ id: "deepseek-chat", tier: "economy" }],
+					api: { type: "openai-compatible", baseUrl: "https://api.deepseek.com", apiKeyEnv: ["LEMMA_RELAY_MEMBER_TOK"], bash: "off", bashAllow: [] },
+				},
+			},
+		});
+		process.env.LEMMA_RELAY_MEMBER_TOK = "relay-member-secret-777";
+		const orchestrator = createOrchestratorModel(cfg.orchestrator);
+		const app = await openApp(cfg, orchestrator, BACKGROUND_CONTEXT, { memory: true });
+		const admin = await startAdmin({
+			app,
+			config: cfg,
+			configPath: join(workdir, "pi-agent.config.json"),
+			orchestrator,
+			port: 0,
+			context: BACKGROUND_CONTEXT,
+		});
+
+		try {
+			const dsTok = app.proxy.memberTokenFor("deepseek", "openai");
+			const blockedRes = await fetch(`${admin.url}/proxy/member/deepseek/v1/chat/completions`, {
+				method: "POST",
+				headers: { "content-type": "application/json", authorization: `Bearer ${dsTok}` },
+				body: JSON.stringify({ model: "deepseek-chat", messages: [{ role: "user", content: "leak sk-ant-api03-secret-block-me-1234567890" }] }),
+			});
+			check(blockedRes.status === 403 && relayMemberUpstream.requests.length === 0, "redact.action=block 命中密钥直接拦截返回 403，不触达上游");
+
+			const memberRelayRes = await fetch(`${admin.url}/proxy/member/deepseek/v1/chat/completions`, {
+				method: "POST",
+				headers: { "content-type": "application/json", authorization: `Bearer ${dsTok}` },
+				body: JSON.stringify({ model: "deepseek-chat", messages: [{ role: "user", content: "clean prompt" }] }),
+			});
+			check(
+				memberRelayRes.status === 200 &&
+					relayMemberUpstream.requests[0]?.url === "/member/deepseek/v1/chat/completions" &&
+					relayMemberUpstream.requests[0]?.headers["x-lemma-member"] === "deepseek",
+				"Relay 模式下 /proxy/member/<kind> 统一走云端中转并携带成员请求头",
+			);
+
+			const stateRes = await fetch(`${admin.url}/api/state`);
+			const stateJson = (await stateRes.json()) as any;
+			const stateText = JSON.stringify(stateJson.proxyStatus);
+			check(
+				stateJson.proxyStatus?.totals?.blocked === 1 &&
+					stateJson.proxyStatus?.discoveredAccounts?.length > 0 &&
+					!stateText.includes("relay-member-secret-777"),
+				"/api/state 透出 proxyStatus（含统计/脱敏审计/发现账号）且零明文凭据泄漏",
+			);
+		} finally {
+			delete process.env.LEMMA_RELAY_MEMBER_TOK;
+			await admin.close();
+			await app.harness.close(BACKGROUND_CONTEXT);
+			await relayMemberUpstream.close();
 		}
 	}
 

@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import { claudeSettingsEnv, type AgentKind, type ApiMemberConfig, type AppConfig, type Price, type ProxyUpstreamConfig } from "./config.ts";
 import { readCredential, readCredentials } from "./credentials.ts";
 import type { TokenUsage } from "./agents.ts";
+import { anthropicToOpenAiRequest, OpenAiToAnthropicSseTranslator, openAiToAnthropicJsonResponse } from "./bridge.ts";
 import { Redactor, StreamUnredactor } from "./redact.ts";
 
 function calculateUsageCost(price: Price | undefined, usage: TokenUsage): number | undefined {
@@ -332,6 +333,84 @@ export class StickyKeyPool {
 			}
 		}
 	}
+
+	status(): { activeStickyCount: number; cooledKeys: { poolId: string; keyHash: string; remainingSec: number }[] } {
+		const t = this.now();
+		let activeStickyCount = 0;
+		for (const v of this.sticky.values()) if (v.expiresAt > t) activeStickyCount++;
+		const cooledKeys: { poolId: string; keyHash: string; remainingSec: number }[] = [];
+		for (const [ck, until] of this.cooldown.entries()) {
+			if (until <= t) continue;
+			const sep = ck.indexOf("\0");
+			const poolId = sep >= 0 ? ck.slice(0, sep) : ck;
+			const rawKey = sep >= 0 ? ck.slice(sep + 1) : "";
+			cooledKeys.push({ poolId, keyHash: keyHashOf(rawKey), remainingSec: Math.ceil((until - t) / 1000) });
+		}
+		return { activeStickyCount, cooledKeys };
+	}
+}
+
+export interface RedactionAuditEntry {
+	at: number;
+	agent: AgentKind;
+	protocol: ProxyProtocol;
+	action: "mask" | "warn" | "block";
+	count: number;
+	kinds: string[];
+}
+
+export interface ProxyModelStat {
+	model: string;
+	requests: number;
+	errors: number;
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadTokens: number;
+	cacheHitRate: number | null;
+	medianTtftMs: number | null;
+	medianTps: number | null;
+	avgDurationMs: number;
+	costUsd: number;
+}
+
+export interface ProxyGatewaySnapshot {
+	enabled: boolean;
+	mode: "byok" | "relay";
+	listenUrl: string | null;
+	bridgeEnabled: boolean;
+	totals: {
+		requests: number;
+		retries: number;
+		blocked: number;
+		redacted: number;
+	};
+	pool: {
+		activeStickyCount: number;
+		cooledKeys: { poolId: string; keyHash: string; remainingSec: number }[];
+	};
+	models: ProxyModelStat[];
+	recentRedactions: RedactionAuditEntry[];
+}
+
+function medianOf(nums: number[]): number | null {
+	if (!nums.length) return null;
+	const sorted = [...nums].sort((a, b) => a - b);
+	return sorted[Math.floor(sorted.length / 2)]!;
+}
+
+function isCompactPrompt(body: Record<string, unknown>): boolean {
+	const chunks: string[] = [];
+	if (typeof body.system === "string") chunks.push(body.system.slice(0, 600));
+	else if (Array.isArray(body.system)) {
+		for (const b of body.system as any[]) if (typeof b?.text === "string") chunks.push(b.text.slice(0, 400));
+	}
+	const lastUser = Array.isArray(body.messages) ? [...(body.messages as any[])].reverse().find((m) => m?.role === "user") : undefined;
+	if (typeof lastUser?.content === "string") chunks.push(lastUser.content.slice(0, 600));
+	else if (Array.isArray(lastUser?.content)) {
+		for (const b of lastUser.content) if (typeof b?.text === "string") chunks.push(b.text.slice(0, 400));
+	}
+	const text = chunks.join("\n");
+	return /(?:^|\s)\/compact\b|summarize the conversation(?: above| so far)|write a concise summary of the conversation|压缩上下文/i.test(text);
 }
 
 /** 旁路解析非流式 JSON 或 SSE 流中各厂商的 Token 用量与模型 ID */
@@ -542,6 +621,25 @@ export class LocalProxy {
 	private listenUrl?: string;
 	private readonly onUrlChange = new Set<(url: string | undefined) => void>();
 	private readonly activeUsage = new Map<string, { costUsd: number; events: number }>();
+	private totalRequests = 0;
+	private totalRetries = 0;
+	private totalBlocked = 0;
+	private totalRedacted = 0;
+	private readonly recentRedactions: RedactionAuditEntry[] = [];
+	private readonly modelAcc = new Map<
+		string,
+		{
+			requests: number;
+			errors: number;
+			inputTokens: number;
+			outputTokens: number;
+			cacheReadTokens: number;
+			durationTotalMs: number;
+			costUsd: number;
+			ttfts: number[];
+			tpsList: number[];
+		}
+	>();
 
 	constructor(deps: LocalProxyDeps) {
 		this.deps = deps;
@@ -578,10 +676,86 @@ export class LocalProxy {
 		return true;
 	}
 
+	snapshot(): ProxyGatewaySnapshot {
+		const cfg = this.deps.getConfig().proxy;
+		const models: ProxyModelStat[] = [...this.modelAcc.entries()]
+			.map(([model, s]) => ({
+				model,
+				requests: s.requests,
+				errors: s.errors,
+				inputTokens: s.inputTokens,
+				outputTokens: s.outputTokens,
+				cacheReadTokens: s.cacheReadTokens,
+				cacheHitRate: s.inputTokens + s.cacheReadTokens > 0 ? Math.round((s.cacheReadTokens / (s.inputTokens + s.cacheReadTokens)) * 100) : null,
+				medianTtftMs: medianOf(s.ttfts),
+				medianTps: medianOf(s.tpsList),
+				avgDurationMs: s.requests ? Math.round(s.durationTotalMs / s.requests) : 0,
+				costUsd: Number(s.costUsd.toFixed(6)),
+			}))
+			.sort((a, b) => b.requests - a.requests);
+		return {
+			enabled: Boolean(cfg?.enabled),
+			mode: cfg?.mode ?? "byok",
+			listenUrl: this.listenUrl ?? null,
+			bridgeEnabled: Boolean(cfg?.anthropicBridge?.enabled),
+			totals: {
+				requests: this.totalRequests,
+				retries: this.totalRetries,
+				blocked: this.totalBlocked,
+				redacted: this.totalRedacted,
+			},
+			pool: this.keyPool.status(),
+			models,
+			recentRedactions: [...this.recentRedactions],
+		};
+	}
+
+	private recordRedactionAudit(entry: RedactionAuditEntry): void {
+		this.totalRedacted += entry.count;
+		this.recentRedactions.unshift(entry);
+		if (this.recentRedactions.length > 30) this.recentRedactions.length = 30;
+	}
+
+	private recordModelMetric(args: {
+		model: string;
+		ok: boolean;
+		durationMs: number;
+		ttftMs: number | null;
+		tps: number | null;
+		usage: TokenUsage;
+		costUsd?: number;
+		retries: number;
+	}): void {
+		this.totalRetries += args.retries;
+		let acc = this.modelAcc.get(args.model);
+		if (!acc) {
+			acc = { requests: 0, errors: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, durationTotalMs: 0, costUsd: 0, ttfts: [], tpsList: [] };
+			this.modelAcc.set(args.model, acc);
+		}
+		acc.requests++;
+		if (!args.ok) acc.errors++;
+		acc.inputTokens += args.usage.input;
+		acc.outputTokens += args.usage.output;
+		acc.cacheReadTokens += args.usage.cacheRead ?? 0;
+		acc.durationTotalMs += args.durationMs;
+		acc.costUsd += args.costUsd ?? 0;
+		if (args.ttftMs !== null) {
+			acc.ttfts.push(args.ttftMs);
+			if (acc.ttfts.length > 100) acc.ttfts.shift();
+		}
+		if (args.tps !== null) {
+			acc.tpsList.push(args.tps);
+			if (acc.tpsList.length > 100) acc.tpsList.shift();
+		}
+	}
+
 	/** 判断 API 成员是否应经过代理（全局启用代理 或 自身配置了多 Key 池） */
 	shouldRouteApiMember(api: ApiMemberConfig): boolean {
 		const cfg = this.deps.getConfig().proxy;
-		if (cfg?.enabled) return true;
+		if (cfg?.enabled) {
+			if (cfg.mode === "relay") return cfg.relay.routeMembers !== false;
+			return true;
+		}
 		return Boolean((api.apiKeys?.length ?? 0) > 1 || (api.credentials?.length ?? 0) > 1);
 	}
 
@@ -747,21 +921,52 @@ export class LocalProxy {
 		}
 
 		const proxyCfg = config.proxy;
+		const now = this.deps.now ?? (() => Date.now());
+		this.totalRequests++;
 		const rawBody = await readRequestBody(req);
 		let outboundBody: Buffer = rawBody;
+		let parsedBody: Record<string, unknown> | undefined;
 		let redactedCount = 0;
+		let redactedKinds: string[] = [];
 		const requestVault = new Map<string, string>();
 		const reqContentType = String(req.headers["content-type"] ?? "");
 		let requestedModel = meta.model;
 
 		if (rawBody.length > 0 && reqContentType.toLowerCase().includes("application/json")) {
 			try {
-				const parsed = JSON.parse(rawBody.toString("utf8")) as Record<string, unknown>;
-				if (typeof parsed.model === "string" && parsed.model) requestedModel = parsed.model;
+				parsedBody = JSON.parse(rawBody.toString("utf8")) as Record<string, unknown>;
+				if (typeof parsedBody.model === "string" && parsedBody.model) requestedModel = parsedBody.model;
 				if (proxyCfg?.redact.enabled) {
-					const redacted = this.ensureRedactor(config).redactJson(parsed, requestVault);
+					const action = proxyCfg.redact.action ?? "mask";
+					const redacted = this.ensureRedactor(config).redactJson(parsedBody, requestVault);
 					redactedCount = redacted.count;
-					if (redactedCount > 0) outboundBody = Buffer.from(JSON.stringify(redacted.value), "utf8");
+					redactedKinds = redacted.kinds;
+					if (redactedCount > 0) {
+						this.recordRedactionAudit({
+							at: now(),
+							agent: meta.agent,
+							protocol: route.protocol,
+							action,
+							count: redactedCount,
+							kinds: redactedKinds,
+						});
+						if (action === "block") {
+							this.totalBlocked++;
+							res.writeHead(403, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+							res.end(
+								protocolErrorBody(
+									route.protocol,
+									`请求包含敏感凭据（${redactedKinds.join(", ")}），已按隐私策略拦截。`,
+									"privacy_policy_blocked",
+								),
+							);
+							return true;
+						}
+						if (action === "mask") {
+							parsedBody = redacted.value as Record<string, unknown>;
+							outboundBody = Buffer.from(JSON.stringify(parsedBody), "utf8");
+						}
+					}
 				}
 			} catch {
 				/* 非法或非 JSON 原样透传 */
@@ -773,7 +978,32 @@ export class LocalProxy {
 		if (searchParams.get("key") === clientToken) searchParams.delete("key");
 		const cleanSearch = searchParams.toString() ? `?${searchParams.toString()}` : "";
 
-		const useRelay = proxyCfg?.mode === "relay" && Boolean(proxyCfg.relay.url) && !route.memberApi;
+		const useRelay = proxyCfg?.mode === "relay" && Boolean(proxyCfg.relay.url) && (!route.memberApi || proxyCfg.relay.routeMembers !== false);
+		const useAnthropicBridge =
+			!useRelay &&
+			route.protocol === "anthropic" &&
+			route.subpath === "/v1/messages" &&
+			Boolean(proxyCfg?.anthropicBridge?.enabled) &&
+			parsedBody !== undefined;
+
+		// 应用 compactModel 降级与 modelMap 别名重写
+		let routedModel = requestedModel;
+		if (parsedBody) {
+			if (proxyCfg?.compactModel && isCompactPrompt(parsedBody)) {
+				routedModel = proxyCfg.compactModel;
+			}
+			const bridgeMap = useAnthropicBridge ? proxyCfg?.anthropicBridge?.modelMap : undefined;
+			const mapped = (routedModel ? bridgeMap?.[routedModel] : undefined) ?? (routedModel ? proxyCfg?.modelMap?.[routedModel] : undefined);
+			if (mapped) routedModel = mapped;
+			if (useAnthropicBridge) {
+				const translated = anthropicToOpenAiRequest(parsedBody, routedModel ?? "gpt-4.1");
+				outboundBody = Buffer.from(JSON.stringify(translated), "utf8");
+			} else if (routedModel && routedModel !== parsedBody.model) {
+				parsedBody = { ...parsedBody, model: routedModel };
+				outboundBody = Buffer.from(JSON.stringify(parsedBody), "utf8");
+			}
+		}
+
 		const stickyCfg = proxyCfg?.sticky ?? { enabled: true, ttlSeconds: 300, cooldownSeconds: 60 };
 		const sessionKey =
 			meta.sessionId ||
@@ -783,11 +1013,13 @@ export class LocalProxy {
 			meta.callId ||
 			meta.agent;
 
+		const poolId = useAnthropicBridge ? "bridge:anthropic-openai" : route.poolId;
 		let targetUrl: string;
 		let candidates: string[];
 		if (useRelay) {
 			const relayUrl = proxyCfg!.relay.url!;
-			targetUrl = joinUpstreamUrl(relayUrl, `/${route.protocol}${route.subpath}`, cleanSearch);
+			const relayPath = route.memberKind ? `/member/${route.memberKind}${route.subpath}` : `/${route.protocol}${route.subpath}`;
+			targetUrl = joinUpstreamUrl(relayUrl, relayPath, cleanSearch);
 			const relayToken = this.resolveRelayToken(config);
 			if (!relayToken) {
 				res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
@@ -795,19 +1027,30 @@ export class LocalProxy {
 				return true;
 			}
 			candidates = [relayToken];
+		} else if (useAnthropicBridge) {
+			const bridge = proxyCfg!.anthropicBridge!;
+			const bridgeBase = bridge.baseUrl ?? proxyCfg?.upstreams.openai.baseUrl ?? "https://api.openai.com";
+			const bridgeKeys = resolveKeyPool(bridge);
+			const keys = bridgeKeys.length ? bridgeKeys : resolveKeyPool(proxyCfg?.upstreams.openai ?? {});
+			targetUrl = joinUpstreamUrl(bridgeBase, "/v1/chat/completions", cleanSearch);
+			candidates = this.keyPool.pickCandidates(poolId, keys, sessionKey, stickyCfg.enabled);
+			if (!candidates.length) {
+				res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
+				res.end(protocolErrorBody(route.protocol, "Anthropic 协议桥接未配置可用 OpenAI 兼容密钥。", "missing_api_key"));
+				return true;
+			}
 		} else {
 			const upstream = this.resolveUpstream(route, config);
 			targetUrl = joinUpstreamUrl(upstream.baseUrl, route.subpath, cleanSearch);
-			candidates = this.keyPool.pickCandidates(route.poolId, upstream.keys, sessionKey, stickyCfg.enabled);
+			candidates = this.keyPool.pickCandidates(poolId, upstream.keys, sessionKey, stickyCfg.enabled);
 			if (!candidates.length) {
 				res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
-				res.end(protocolErrorBody(route.protocol, `上游 ${route.poolId} 未配置可用 API Key。`, "missing_api_key"));
+				res.end(protocolErrorBody(route.protocol, `上游 ${poolId} 未配置可用 API Key。`, "missing_api_key"));
 				return true;
 			}
 		}
 
 		const fetchFn = this.deps.fetchImpl ?? fetch;
-		const now = this.deps.now ?? (() => Date.now());
 		const controller = new AbortController();
 		const onClientAbort = () => controller.abort();
 		req.once("aborted", onClientAbort);
@@ -817,6 +1060,8 @@ export class LocalProxy {
 		let finalResponse: Response | undefined;
 		let retries = 0;
 		let strippedSignatures = false;
+		const upstreamAuthProtocol: ProxyProtocol = useAnthropicBridge ? "openai" : route.protocol;
+		const reqStartedAt = Date.now();
 
 		const buildUpstreamHeaders = (apiKey: string): Headers => {
 			const headers = new Headers();
@@ -824,6 +1069,7 @@ export class LocalProxy {
 				const lower = k.toLowerCase();
 				if (HOP_BY_HOP_HEADERS.has(lower)) continue;
 				if (lower === "authorization" || lower === "x-api-key" || lower === "x-goog-api-key") continue;
+				if (useAnthropicBridge && (lower === "anthropic-version" || lower === "anthropic-beta")) continue;
 				if (Array.isArray(v)) headers.set(k, v.join(", "));
 				else if (typeof v === "string") headers.set(k, v);
 			}
@@ -832,9 +1078,9 @@ export class LocalProxy {
 				if (meta.taskId) headers.set("x-lemma-task-id", meta.taskId);
 				if (meta.sessionId) headers.set("x-lemma-session-id", meta.sessionId);
 				headers.set("x-lemma-member", meta.agent);
-			} else if (route.protocol === "anthropic") {
+			} else if (upstreamAuthProtocol === "anthropic") {
 				headers.set("x-api-key", apiKey);
-			} else if (route.protocol === "gemini") {
+			} else if (upstreamAuthProtocol === "gemini") {
 				headers.set("x-goog-api-key", apiKey);
 			} else {
 				headers.set("authorization", `Bearer ${apiKey}`);
@@ -855,7 +1101,7 @@ export class LocalProxy {
 
 					if (upstreamRes.ok) {
 						if (!useRelay) {
-							this.keyPool.markSuccess(route.poolId, sessionKey, apiKey, stickyCfg.ttlSeconds, stickyCfg.enabled);
+							this.keyPool.markSuccess(poolId, sessionKey, apiKey, stickyCfg.ttlSeconds, stickyCfg.enabled);
 						}
 						finalResponse = upstreamRes;
 						break;
@@ -863,7 +1109,7 @@ export class LocalProxy {
 
 					const errText = await upstreamRes.text();
 					// 若因跨账号/跨中转思考块签名失效返回 400：剥离兼容签名后用同一个健康 Key 重发一次，不误拉黑 Key
-					if (!strippedSignatures && isSignatureRefused(upstreamRes.status, errText)) {
+					if (!useAnthropicBridge && !strippedSignatures && isSignatureRefused(upstreamRes.status, errText)) {
 						const stripped = stripIncompatibleSignatures(route.protocol, outboundBody);
 						if (stripped.stripped) {
 							outboundBody = stripped.body;
@@ -875,14 +1121,14 @@ export class LocalProxy {
 
 					if (!useRelay && attempt + 1 < maxAttempts && shouldFailoverStatus(upstreamRes.status, errText)) {
 						const cooldownMs = parseRetryAfterMs(upstreamRes.headers, errText, stickyCfg.cooldownSeconds, now());
-						this.keyPool.markFailed(route.poolId, sessionKey, apiKey, cooldownMs);
+						this.keyPool.markFailed(poolId, sessionKey, apiKey, cooldownMs);
 						retries++;
 						break;
 					}
 
 					if (!useRelay && shouldFailoverStatus(upstreamRes.status, errText)) {
 						const cooldownMs = parseRetryAfterMs(upstreamRes.headers, errText, stickyCfg.cooldownSeconds, now());
-						this.keyPool.markFailed(route.poolId, sessionKey, apiKey, cooldownMs);
+						this.keyPool.markFailed(poolId, sessionKey, apiKey, cooldownMs);
 					}
 					finalResponse = new Response(errText, { status: upstreamRes.status, headers: upstreamRes.headers });
 					break;
@@ -914,49 +1160,98 @@ export class LocalProxy {
 			if (lower === "content-length" || lower === "content-encoding" || lower === "transfer-encoding" || lower === "connection") return;
 			outHeaders[k] = v;
 		});
-		res.writeHead(finalResponse.status, outHeaders);
 
 		const resContentType = finalResponse.headers.get("content-type");
-		const sniffer = new UsageSniffer(route.protocol, resContentType);
-		const restore = Boolean(proxyCfg?.redact.restoreInResponse && redactedCount > 0);
+		const isSse = (resContentType ?? "").toLowerCase().includes("text/event-stream");
+		const translateBridgeOk = useAnthropicBridge && finalResponse.ok;
+		if (translateBridgeOk) {
+			outHeaders["content-type"] = isSse ? "text/event-stream; charset=utf-8" : "application/json; charset=utf-8";
+		}
+		res.writeHead(finalResponse.status, outHeaders);
+
+		const sniffer = new UsageSniffer(route.protocol, translateBridgeOk && !isSse ? "application/json" : resContentType);
+		const restore = Boolean(proxyCfg?.redact.restoreInResponse && redactedCount > 0 && proxyCfg?.redact.action === "mask");
 		const redactor = this.ensureRedactor(config);
 		const unredactor = restore ? new StreamUnredactor((t) => redactor.restoreText(t, requestVault)) : undefined;
+		let firstChunkAt: number | undefined;
 
-		if (finalResponse.body) {
-			const decoder = new TextDecoder();
-			const reader = finalResponse.body.getReader();
+		if (translateBridgeOk && !isSse) {
 			try {
-				for (;;) {
-					const { done, value } = await reader.read();
-					if (done) break;
-					const text = decoder.decode(value, { stream: true });
-					if (text) {
-						sniffer.push(text);
-						const emit = unredactor ? unredactor.push(text) : text;
+				const rawText = await finalResponse.text();
+				firstChunkAt = Date.now();
+				const parsedOai = JSON.parse(rawText);
+				const anthropicJson = openAiToAnthropicJsonResponse(parsedOai, requestedModel ?? routedModel ?? "unknown");
+				const encoded = JSON.stringify(anthropicJson);
+				sniffer.push(encoded);
+				const emitted = restore ? redactor.restoreText(encoded, requestVault) : encoded;
+				if (!res.destroyed) res.write(emitted);
+			} catch {
+				/* 上游返回非法 JSON 时跳过桥接写空响应 */
+			}
+		} else {
+			const sseTranslator = translateBridgeOk && isSse ? new OpenAiToAnthropicSseTranslator(requestedModel ?? routedModel ?? "unknown") : undefined;
+			if (finalResponse.body) {
+				const decoder = new TextDecoder();
+				const reader = finalResponse.body.getReader();
+				try {
+					for (;;) {
+						const { done, value } = await reader.read();
+						if (done) break;
+						const text = decoder.decode(value, { stream: true });
+						if (text) {
+							if (firstChunkAt === undefined) firstChunkAt = Date.now();
+							const normalized = sseTranslator ? sseTranslator.push(text) : text;
+							if (normalized) {
+								sniffer.push(normalized);
+								const emit = unredactor ? unredactor.push(normalized) : normalized;
+								if (emit && !res.destroyed) res.write(emit);
+							}
+						}
+					}
+					const tail = decoder.decode();
+					const flushedBridge = (sseTranslator ? sseTranslator.push(tail) + sseTranslator.finish() : tail);
+					if (flushedBridge) {
+						if (firstChunkAt === undefined) firstChunkAt = Date.now();
+						sniffer.push(flushedBridge);
+						const emit = unredactor ? unredactor.push(flushedBridge) : flushedBridge;
 						if (emit && !res.destroyed) res.write(emit);
 					}
+					if (unredactor) {
+						const rem = unredactor.flush();
+						if (rem && !res.destroyed) res.write(rem);
+					}
+				} catch {
+					/* 流中断时仍尽量提交已嗅探到的部分用量 */
 				}
-				const tail = decoder.decode();
-				if (tail) {
-					sniffer.push(tail);
-					const emit = unredactor ? unredactor.push(tail) : tail;
-					if (emit && !res.destroyed) res.write(emit);
+			} else if (sseTranslator) {
+				const emptyDone = sseTranslator.finish();
+				if (emptyDone) {
+					sniffer.push(emptyDone);
+					if (!res.destroyed) res.write(emptyDone);
 				}
-				if (unredactor) {
-					const rem = unredactor.flush();
-					if (rem && !res.destroyed) res.write(rem);
-				}
-			} catch {
-				/* 流中断时仍尽量提交已嗅探到的部分用量 */
 			}
 		}
 		sniffer.finish();
 		if (!res.writableEnded) res.end();
 
+		const endedAt = Date.now();
+		const durationMs = Math.max(1, endedAt - reqStartedAt);
+		const ttftMs = firstChunkAt !== undefined ? Math.max(0, firstChunkAt - reqStartedAt) : null;
 		const usage = sniffer.toTokenUsage();
-		const usedModel = sniffer.model ?? requestedModel;
+		const tps = usage.output >= 20 ? Number((usage.output / (Math.max(1, endedAt - (firstChunkAt ?? reqStartedAt)) / 1000)).toFixed(1)) : null;
+		const usedModel = useAnthropicBridge ? (routedModel ?? requestedModel) : (sniffer.model ?? routedModel ?? requestedModel);
 		const hasTokens = usage.input > 0 || usage.output > 0 || (usage.cacheRead ?? 0) > 0;
 		const costUsd = hasTokens ? calculateUsageCost(this.priceFor(meta, usedModel, config), usage) : undefined;
+		this.recordModelMetric({
+			model: usedModel ?? route.poolId,
+			ok: finalResponse.ok,
+			durationMs,
+			ttftMs,
+			tps,
+			usage,
+			costUsd,
+			retries,
+		});
 		if (meta.callId && costUsd !== undefined && costUsd > 0) {
 			const prev = this.activeUsage.get(meta.callId) ?? { costUsd: 0, events: 0 };
 			prev.costUsd += costUsd;
