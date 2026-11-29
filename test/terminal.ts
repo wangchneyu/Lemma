@@ -497,9 +497,10 @@ try {
 	}
 	const previews = resolve("data/terminal-preview"); mkdirSync(previews, { recursive: true });
 	ui.bind(binding); ui.applyConversation({ items: [{ id: 1300, type: "user", text: "请核对这份报告的数据，再整理需要补充的资料。" }, { id: 1301, type: "assistant", text: "已核对现有资料。\n\n- 已确认：金额与来源一致。\n- 待补充：第二条记录的日期。\n\n补充日期后可继续原任务，无需重做已验收部分。", toolCalls: [] }], live: idle });
-	ui.setStatus({ busy: false, jobs: [], spent: 0.12, budget: 3, pending: 1 });
+	ui.setStatus({ busy: false, jobs: ["J1 claude [等输入]"], spent: 0.12, budget: 3, pending: 1, proxy: { enabled: true, cooled: 2, retries: 1, blocked: 0 } });
 	for (const [width, height] of [[100, 30], [42, 18], [18, 8]]) { terminal.columns = width!; terminal.rows = height!; terminal.resize(); const rendered = frame(); assert(ui.tui.getScreenLines().every((line) => visibleWidth(line) <= width!)); writeFileSync(resolve(previews, `${width}x${height}.txt`), rendered); }
 	terminal.columns = 100; terminal.rows = 30; terminal.resize();
+	assert(frame().includes("冷却 2") && frame().includes("[等输入]"));
 	ui.bind({ ...binding, conversationId: "child-7", conversationLabel: "子对话 CID · 只读" }); assert(frame().includes("只读浏览") && frame().includes("/main"));
 	check(true, "空状态、带角色消息、只读提示和中英文状态栏在宽窄终端均不越界，渲染帧已保存");
 

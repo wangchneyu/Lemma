@@ -231,6 +231,7 @@ export interface TerminalStatus {
 	spent: number;
 	budget: number | null;
 	pending: number;
+	proxy?: { enabled: boolean; cooled: number; retries: number; blocked: number };
 }
 export interface TerminalBinding {
 	workdir: string;
@@ -490,7 +491,14 @@ export class AgentTerminal {
 		const tools = (this.view?.tools ?? this.view?.live.tools ?? []).filter((tool) => !["done", "error", "aborted", "interrupted"].includes(tool.status)), queued = tools.filter((tool) => ["waiting", "sleeping", "pending"].includes(tool.status)).length;
 		const inbox = this.view?.live.inbox.length ?? 0;
 		const activity = `${tools.length ? ` · 工具 ${tools.length}${queued ? `（等待 ${queued}）` : ""}` : ""}${inbox ? ` · 待处理消息 ${inbox}` : ""}${s.jobs.length ? ` · 后台 ${s.jobs.map((job) => terminalLabel(job)).join(" / ")}` : ""}`;
-		return terminalRow(` ${state}${activity}`, `成员 ${budget} · 待合并 ${s.pending}`, width);
+		const proxyHint = s.proxy?.enabled
+			? s.proxy.cooled > 0
+				? ` · ${c.yellow(`冷却 ${s.proxy.cooled}`)}`
+				: s.proxy.retries > 0
+					? ` · 切流 ${s.proxy.retries}`
+					: ""
+			: "";
+		return terminalRow(` ${state}${activity}`, `成员 ${budget} · 待合并 ${s.pending}${proxyHint}`, width);
 	}
 	start(): void {
 		if (this.started || this.stopped) return;

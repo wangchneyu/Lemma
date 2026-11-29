@@ -5199,6 +5199,77 @@ pre {
 	align-items: center;
 	gap: 8px;
 }
+.df-comment-btn {
+	opacity: 0;
+	border: 1px solid var(--line);
+	background: var(--panel);
+	color: var(--signal);
+	border-radius: 4px;
+	width: 16px;
+	height: 16px;
+	line-height: 14px;
+	padding: 0;
+	margin-right: 6px;
+	cursor: pointer;
+	font-size: 11px;
+}
+.df-line.commentable:hover .df-comment-btn,
+.df-comment-btn:focus-visible {
+	opacity: 1;
+}
+.df-comment-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 12px 4px 96px;
+	background: color-mix(in srgb, var(--signal) 9%, var(--panel));
+	border-left: 2px solid var(--signal);
+	font-size: 12px;
+}
+.df-comment-text {
+	flex: 1 1 auto;
+}
+.df-comment-form {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 12px 6px 96px;
+	background: var(--bg-soft, rgba(128, 128, 128, 0.08));
+}
+.df-comment-input {
+	flex: 1 1 auto;
+	min-width: 180px;
+}
+.gl-comment-summary {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	font-size: 12px;
+	color: var(--signal);
+}
+.gl-draft-box {
+	padding: 8px 10px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--panel);
+	display: grid;
+	gap: 6px;
+}
+.gl-draft-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	font-size: 12px;
+}
+.gl-draft-pre {
+	margin: 0;
+	white-space: pre-wrap;
+	font-size: 12px;
+	max-height: 180px;
+	overflow: auto;
+}
 .gl-int-sub {
 	padding-top: 8px;
 	border-top: 1px dashed var(--line);

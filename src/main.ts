@@ -1183,8 +1183,26 @@ async function startTui() {
 				refreshAgain = false;
 				const [jobs, budget] = await Promise.all([activeApp.harness.snapshot(Jobs, context), activeApp.harness.snapshot(RunBudget, context)]);
 				if (!current()) return;
-				ui.setStatus({ busy, jobs: Object.values(jobs?.jobs ?? {}).filter((j) => j.status === "running").map((j) => `${j.id} ${j.agent}`),
-					spent: budget?.spent ?? 0, budget: config.budget.perRunUsd, pending: pendingChanges(activeApp.changes).length });
+				const proxySnap = activeApp.proxy.snapshot();
+				ui.setStatus({
+					busy,
+					jobs: Object.values(jobs?.jobs ?? {})
+						.filter((j) => j.status === "running")
+						.map((j) => {
+							const rt = activeApp.jobs.runtimeState(j.id)?.state;
+							const tag = rt === "waiting_input" ? " [等输入]" : rt === "auth_expired" ? " [需登录]" : rt === "rate_limited" ? " [限流]" : "";
+							return `${j.id} ${j.agent}${tag}`;
+						}),
+					spent: budget?.spent ?? 0,
+					budget: config.budget.perRunUsd,
+					pending: pendingChanges(activeApp.changes).length,
+					proxy: {
+						enabled: proxySnap.enabled,
+						cooled: proxySnap.pool.cooledKeys.length,
+						retries: proxySnap.totals.retries,
+						blocked: proxySnap.totals.blocked,
+					},
+				});
 			} while (refreshAgain && current());
 		} catch (error) { if (current()) report(error); }
 		finally { refreshing = false; }

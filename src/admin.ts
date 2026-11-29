@@ -10,7 +10,7 @@ import type { Context } from "@earendil-works/chord/context";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { agentAdapter } from "./agents.ts";
 import { memberKey, memberToolNames } from "./api-member.ts";
-import { applyChange, cleanChanges, dropChange } from "./change-ops.ts";
+import { applyChange, buildChangeDeliveryDraft, cleanChanges, dropChange, formatChangeRevisionPrompt } from "./change-ops.ts";
 import {
 	commitManagedRepo,
 	fetchManagedRepo,
@@ -537,11 +537,19 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 		return { items, hasMore };
 	}
 
-	/** 后台派工列表：进行中的在前，带最近的实时输出 */
+	/** 后台派工列表：进行中的在前，带最近的实时输出与运行子状态 */
 	function jobList() {
 		return Object.values(jobs)
 			.sort((a, b) => Number(b.status === "running") - Number(a.status === "running") || b.startedAt - a.startedAt)
-			.map((j) => ({ ...j, waiter: undefined, output: j.status === "running" ? app.jobs.recent(j.id).slice(-20) : undefined }));
+			.map((j) => {
+				const rt = j.status === "running" ? app.jobs.runtimeState(j.id) : undefined;
+				return {
+					...j,
+					waiter: undefined,
+					output: j.status === "running" ? app.jobs.recent(j.id).slice(-20) : undefined,
+					...(rt ? { runtimeState: rt.state, runtimeDetail: rt.detail } : {}),
+				};
+			});
 	}
 
 	/**
@@ -1317,10 +1325,44 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				options.notify?.(`后台网页：${r.message}`);
 				return sendJson(res, r.ok ? 200 : 409, r);
 			}
-			const changeAction = url.pathname.match(/^\/api\/changes\/([^/]+)\/(apply|drop)$/);
+			const changeDraft = url.pathname.match(/^\/api\/changes\/([^/]+)\/draft$/);
+			if (changeDraft && req.method === "GET") {
+				const id = decodeURIComponent(changeDraft[1]!);
+				const change = changes.get(id);
+				if (!change) throw new HttpError(404, `找不到改动 ${id}`);
+				return sendJson(res, 200, buildChangeDeliveryDraft(change));
+			}
+			const changeAction = url.pathname.match(/^\/api\/changes\/([^/]+)\/(apply|drop|revise)$/);
 			if (changeAction && req.method === "POST") {
-				await readControlBody(req);
+				const body = await readControlBody(req, 32768);
 				const id = decodeURIComponent(changeAction[1]!);
+				if (changeAction[2] === "revise") {
+					const target = changes.get(id);
+					if (!target) throw new HttpError(404, `找不到改动 ${id}`);
+					if (target.status !== "pending" && target.status !== "conflict") {
+						throw new HttpError(409, `改动 #${id} 当前状态为 ${target.status}，无法打回修改`);
+					}
+					const rawComments = Array.isArray(body.comments) ? body.comments.slice(0, 50) : [];
+					const comments = rawComments
+						.map((item) => {
+							if (!item || typeof item !== "object") return undefined;
+							const rec = item as Record<string, unknown>;
+							const noteText = typeof rec.note === "string" ? rec.note.trim().slice(0, 1000) : "";
+							if (!noteText) return undefined;
+							const file = typeof rec.file === "string" ? rec.file.trim().slice(0, 300) || undefined : undefined;
+							const line = typeof rec.line === "number" && Number.isFinite(rec.line) && rec.line > 0 ? Math.trunc(rec.line) : undefined;
+							return { file, line, note: noteText };
+						})
+						.filter((x): x is NonNullable<typeof x> => Boolean(x));
+					const overallNote = typeof body.note === "string" ? body.note.trim().slice(0, 2000) : "";
+					if (!comments.length && !overallNote) {
+						throw new HttpError(400, "请至少填写一条修改意见或行级批注");
+					}
+					const prompt = formatChangeRevisionPrompt(target, comments, overallNote);
+					await root.submit({ type: "input", content: prompt, whenBusy: "followUp" }, context);
+					options.notify?.(`后台网页：已将改动 #${id} 打回修改（${comments.length} 条批注）`);
+					return sendJson(res, 200, { ok: true, changeId: id, commentCount: comments.length });
+				}
 				const r = changeAction[2] === "apply" ? await applyChange(changes, id) : await dropChange(changes, id);
 				if (!r.ok) throw new HttpError(r.message.startsWith("找不到") ? 404 : 409, r.message);
 				if (changeAction[2] === "apply") {

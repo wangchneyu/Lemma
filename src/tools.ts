@@ -115,6 +115,7 @@ function createJobTask(deps: DispatchDeps, commands: Map<AgentKind, string[]>, o
 		},
 		memo: (name, candidate) => (candidate === undefined ? runtime.memo(name, context) : runtime.memo(name, candidate, context)),
 		output: (chunk) => hub.output(input.job, chunk),
+		onRuntimeState: (state, detail) => hub.setRuntimeState(input.job, state, detail),
 		details: async (value) => {
 			await runtime.commit(async (tx: any) => {
 				const job = ((await tx.doc(Jobs)) as JobsState).jobs[input.job];

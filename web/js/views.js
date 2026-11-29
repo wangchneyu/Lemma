@@ -258,14 +258,23 @@ function overview() {
 			const sync = store.live.tools
 				.filter((t) => t.status !== "done" && isDispatch(t.name))
 				.map((t) => ({ key: t.callId, agent: kindOf(t.name), task: callInfo(t.callId)?.task ?? "", since: slotStart.get(t.callId), last: String(t.output ?? "").trim().split("\n").at(-1) ?? "", tag: "" }));
-			const jobs = runningJobs().map((j) => ({ key: j.callId, agent: j.agent, task: j.task, since: j.startedAt, last: (j.output ?? []).at(-1) ?? "", tag: j.id }));
+			const RT_BADGE = { waiting_input: "等待输入", auth_expired: "需重新登录", rate_limited: "触发限流" };
+			const jobs = runningJobs().map((j) => ({
+				key: j.callId,
+				agent: j.agent,
+				task: j.task,
+				since: j.startedAt,
+				last: (j.output ?? []).at(-1) ?? "",
+				tag: j.id,
+				rt: j.runtimeState && RT_BADGE[j.runtimeState] ? RT_BADGE[j.runtimeState] : "",
+			}));
 			const rows = [...sync, ...jobs];
 			box.hidden = !rows.length;
 			if (!rows.length) return;
 			box.innerHTML = `<span class="strip-head"><span class="pulse-dot"></span>正在执行 ${rows.length}</span>${rows
 				.map(
 					(r) => `<button type="button" class="strip-item" data-call="${esc(r.key)}" style="--c:${agentColor(r.agent)}">
-						<b>${esc(AGENT_LABEL[r.agent] ?? r.agent)}${r.tag ? ` · ${esc(r.tag)}` : ""}</b>
+						<b>${esc(AGENT_LABEL[r.agent] ?? r.agent)}${r.tag ? ` · ${esc(r.tag)}` : ""}${r.rt ? ` <span class="pill" data-s="pending">${esc(r.rt)}</span>` : ""}</b>
 						<span class="strip-task">${esc(short(r.task, 40))}</span>
 						<span class="strip-last">${esc(short(r.last, 50))}</span>
 						<time>${r.since ? duration(Date.now() - r.since) : ""}</time>
@@ -1356,6 +1365,7 @@ function usage() {
 			const ps = state.proxyStatus ?? null;
 			const psTotals = ps?.totals ?? { requests: 0, retries: 0, blocked: 0, redacted: 0 };
 			const psCooled = ps?.pool?.cooledKeys ?? [];
+			const psChannels = ps?.pool?.channels ?? [];
 			const psAccounts = ps?.discoveredAccounts ?? [];
 			const psModels = ps?.models ?? [];
 			const psRedactions = ps?.recentRedactions ?? [];
@@ -1373,9 +1383,17 @@ function usage() {
 						<div class="kpis kpis-4">
 							<div class="kpi"><div class="kpi-top"><span class="kpi-label">网关请求</span></div><strong>${num(psTotals.requests)}</strong><span class="kpi-sub">故障切换 / 重试 ${num(psTotals.retries)} 次</span></div>
 							<div class="kpi"><div class="kpi-top"><span class="kpi-label">隐私脱敏</span></div><strong>${num(psTotals.redacted)}</strong><span class="kpi-sub">敏感拦截 ${num(psTotals.blocked)} 次</span></div>
-							<div class="kpi"><div class="kpi-top"><span class="kpi-label">冷却密钥</span></div><strong>${num(psCooled.length)}</strong><span class="kpi-sub">${psCooled.length ? psCooled.map((k) => `${esc(k.poolId)} (${k.remainingSec}s)`).join(" · ") : "全部 Key 健康"}</span></div>
+							<div class="kpi"><div class="kpi-top"><span class="kpi-label">冷却密钥</span></div><strong>${num(psCooled.length)}</strong><span class="kpi-sub">${psCooled.length ? psCooled.map((k) => `${esc(k.label || k.poolId)} (${k.remainingSec}s)`).join(" · ") : "全部 Key 健康"}</span></div>
 							<div class="kpi"><div class="kpi-top"><span class="kpi-label">本机已发现账号</span></div><strong>${num(psAccounts.filter((a) => a.detected).length)} / ${num(psAccounts.length)}</strong><span class="kpi-sub">${psAccounts.length ? psAccounts.map((a) => `${esc(a.provider)}:${a.detected ? esc(a.authMode) : "无"}`).join(" · ") : "已关闭扫描"}</span></div>
 						</div>
+						${
+							psChannels.length
+								? `<div class="table-wrap" style="margin-top:12px"><table class="table">
+									<thead><tr><th>通道池</th><th>目标</th><th>协议</th><th>健康状态</th><th class="num">成功</th><th class="num">限流/失败</th><th class="num">切流接管</th></tr></thead>
+									<tbody>${psChannels.map((ch) => `<tr><td class="mono">${esc(ch.poolId)}</td><td>${esc(ch.label)}</td><td class="mono">${esc(ch.protocol)}</td><td>${ch.healthy ? `<span class="pill" data-s="done">健康</span>` : `<span class="pill" data-s="pending">冷却 ${ch.remainingSec}s</span>`}</td><td class="num mono">${num(ch.successes)}</td><td class="num mono">${num(ch.failures)}</td><td class="num mono">${num(ch.failovers)}</td></tr>`).join("")}</tbody>
+								</table></div>`
+								: ""
+						}
 						${
 							psModels.length
 								? `<div class="table-wrap" style="margin-top:12px"><table class="table">

@@ -9,7 +9,7 @@ import { defineDoc, LiveDoc, type ConversationId, type Extension, type JsonObjec
 import { agentAdapter, type TokenUsage } from "./agents.ts";
 import { Board, taskBrief, type BoardState, type ProjectFiles } from "./board.ts";
 import type { ChangeRecord, ChangeStore } from "./changes.ts";
-import { cleanEnv, runCli } from "./cli-runner.ts";
+import { cleanEnv, detectCliRuntimeState, runCli, type CliRuntimeState } from "./cli-runner.ts";
 import { autonomyChecksForRoot, type AgentKind, type AppConfig, type ModelOption } from "./config.ts";
 import { WORKTREE_CONVENTION_FILES } from "./conventions.ts";
 import { addWorktree, commitAll, git, linkIgnoredDirs, numstat, repoRoot, snapshot } from "./git.ts";
@@ -100,6 +100,7 @@ export interface DispatchIO {
 	commit<T>(change: (tx: Tx) => T | Promise<T>): Promise<T>;
 	memo<T extends JsonValue>(name: string, candidate?: T): Promise<T | undefined>;
 	output(chunk: string): void;
+	onRuntimeState?: (state: CliRuntimeState, detail?: string) => void;
 	details(value: JsonObject): Promise<void>;
 }
 
@@ -568,6 +569,7 @@ export async function runDispatch(kind: AgentKind, command: string[], deps: Disp
 				callId: io.callId,
 				model,
 			});
+			let lastRuntimeAlert: CliRuntimeState | undefined;
 			try {
 				result = await runCli({
 					command: command[0]!,
@@ -578,6 +580,20 @@ export async function runDispatch(kind: AgentKind, command: string[], deps: Disp
 					timeoutMs: agent.timeoutMinutes * 60_000,
 					signal: io.signal,
 					onLine: (line, stream) => {
+						const detected = detectCliRuntimeState(line, stream);
+						if (detected) {
+							io.onRuntimeState?.(detected.state, detected.detail);
+							if (detected.state !== "working" && detected.state !== lastRuntimeAlert) {
+								lastRuntimeAlert = detected.state;
+								const label =
+									detected.state === "waiting_input"
+										? "CLI 等待交互确认"
+										: detected.state === "auth_expired"
+											? "CLI 登录/凭据异常"
+											: "CLI 触发上游限流";
+								io.output(`[${label}] ${detected.detail}\n`);
+							}
+						}
 						if (stream !== "stdout") return;
 						const p = adapter.progress(line);
 						if (p.model) reportedModel = p.model;

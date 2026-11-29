@@ -23,6 +23,49 @@ export interface RunResult {
 	durationMs: number;
 }
 
+export type CliRuntimeState = "working" | "waiting_input" | "auth_expired" | "rate_limited";
+
+const OSC_TITLE_RE = /\x1b\](?:0|2);([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+const ANSI_ESCAPE_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/g;
+
+function cleanCliLine(raw: string): { text: string; titles: string[] } {
+	const titles: string[] = [];
+	for (const m of raw.matchAll(OSC_TITLE_RE)) {
+		const t = m[1]?.trim();
+		if (t) titles.push(t);
+	}
+	const text = raw.replace(ANSI_ESCAPE_RE, "").replace(/\s+/g, " ").trim();
+	return { text, titles };
+}
+
+/** 根据 CLI 子进程 stdout/stderr/OSC 标题识别细粒度实时状态 */
+export function detectCliRuntimeState(
+	line: string,
+	stream: "stdout" | "stderr",
+): { state: CliRuntimeState; detail: string } | undefined {
+	const { text, titles } = cleanCliLine(line);
+	const probe = [text, ...titles].filter(Boolean).join(" | ");
+	if (!probe) return undefined;
+
+	if (/\b(?:not logged in|login required|authentication failed|invalid api key|token expired|unauthorized)\b|please run\b.*\blogin\b|登录已过期|未登录|需要登录/i.test(probe)) {
+		return { state: "auth_expired", detail: (text || titles[0] || "登录态失效").slice(0, 140) };
+	}
+	if (/\b(?:rate[- ]?limit|too many requests|quota exceeded|overloaded|retry-after)\b|\b429\b/i.test(probe)) {
+		return { state: "rate_limited", detail: (text || titles[0] || "触发限流").slice(0, 140) };
+	}
+	if (/\((?:y\/n|Y\/n|y\/N)\)|\[(?:Y\/n|y\/N|y\/n)\]|waiting for input|press enter to|do you want to|allow .*?\?|confirm to proceed|approve\?/i.test(probe)) {
+		return { state: "waiting_input", detail: (text || titles[0] || "等待确认/输入").slice(0, 140) };
+	}
+	if (
+		stream === "stdout" &&
+		(/\b(?:reading|writing|editing|running|searching|thinking|tool_use|content_block)\b/i.test(text) ||
+			(text.startsWith("{") && text.includes('"type"')))
+	) {
+		return { state: "working", detail: text.slice(0, 120) };
+	}
+	return undefined;
+}
+
 /** Windows 上 kill() 只杀外层进程，需要 taskkill /T 杀掉整棵进程树 */
 function killTree(pid: number | undefined): void {
 	if (pid === undefined) return;

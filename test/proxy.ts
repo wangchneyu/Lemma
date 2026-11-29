@@ -12,7 +12,8 @@ import { applyOnboardingPlan } from "../src/onboarding.ts";
 import { editSettings } from "../src/settings.ts";
 import { createOrchestratorModel } from "../src/models.ts";
 import { startAdmin } from "../src/admin.ts";
-import { cleanEnv } from "../src/cli-runner.ts";
+import { buildChangeDeliveryDraft, formatChangeRevisionPrompt } from "../src/change-ops.ts";
+import { cleanEnv, detectCliRuntimeState } from "../src/cli-runner.ts";
 import { normalizeConfig, type AppConfig } from "../src/config.ts";
 import { LocalProxy, StickyKeyPool, startProxyServer, type ProxyUsageEvent } from "../src/proxy.ts";
 import { Redactor, StreamUnredactor } from "../src/redact.ts";
@@ -761,11 +762,15 @@ try {
 			await fetch(`${s2.env.OPENAI_BASE_URL}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${s2.token}` }, body: JSON.stringify({ model: "auto", messages: [] }) });
 			await fetch(`${s1.env.OPENAI_BASE_URL}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${s1.token}` }, body: JSON.stringify({ model: "auto", messages: [] }) });
 			const oaiHits = groupUpstream.requests.filter((r) => r.url === "/v1/chat/completions" && r.headers.authorization !== "Bearer sk-backup-ds-key");
+			const poolSnap = gProxy.snapshot();
 			check(
 				oaiHits.length === 3 &&
 					oaiHits[0]!.headers.authorization !== oaiHits[1]!.headers.authorization &&
-					oaiHits[2]!.headers.authorization === oaiHits[0]!.headers.authorization,
-				"proxy.groups rotate 在不同会话间轮转且同会话保持粘性",
+					oaiHits[2]!.headers.authorization === oaiHits[0]!.headers.authorization &&
+					(poolSnap.pool.channels?.length ?? 0) >= 3 &&
+					poolSnap.pool.channels.some((c) => c.failovers > 0) &&
+					!JSON.stringify(poolSnap.pool.channels).includes("sk-backup-ds-key"),
+				"proxy.groups rotate 在不同会话间轮转、同会话保持粘性，且 channels 统计记录健康/冷却/切流计数（零明文密钥）",
 			);
 		} finally {
 			await gSrv.close();
@@ -846,6 +851,86 @@ try {
 		} finally {
 			if (prevCredEnv === undefined) delete process.env.LEMMA_CREDENTIALS_FILE;
 			else process.env.LEMMA_CREDENTIALS_FILE = prevCredEnv;
+		}
+	}
+
+	// ---- 8. Diff 批注打回、Commit/PR 草稿生成、CLI 细粒度状态感知 ----
+	{
+		check(detectCliRuntimeState("\x1b]0;Claude Code - Waiting for input\x07", "stdout")?.state === "waiting_input", "识别 OSC 标题中的 waiting_input 状态");
+		check(detectCliRuntimeState("Allow bash tool execution? [Y/n]", "stderr")?.state === "waiting_input", "识别标准交互确认提示为 waiting_input");
+		check(detectCliRuntimeState("Error: Not logged in. Please run `claude login`.", "stderr")?.state === "auth_expired", "识别登录失效错误为 auth_expired");
+		check(detectCliRuntimeState("HTTP 429 Too Many Requests: rate limit exceeded", "stderr")?.state === "rate_limited", "识别 429 报错为 rate_limited");
+		check(detectCliRuntimeState("Editing src/proxy.ts...", "stdout")?.state === "working", "识别正常工具活动为 working");
+
+		const sampleChange = {
+			id: "c-42",
+			callId: "call-c42",
+			task: "修复 auth/login.ts 中的空指针崩溃",
+			agent: "claude" as const,
+			model: "claude-sonnet-5-5",
+			branch: "lemma/c-42",
+			base: "abc",
+			head: "def",
+			root: workdir,
+			path: workdir,
+			subdir: ".",
+			files: [{ path: "src/auth/login.ts", add: 12, del: 3 }],
+			add: 12,
+			del: 3,
+			status: "pending" as const,
+			createdAt: Date.now(),
+			updatedAt: Date.now(),
+			integration: {
+				id: "c-42",
+				controllerId: "1",
+				taskId: "t-42",
+				sources: [],
+				baselineTree: "tree-0",
+				checks: [{ name: "unit", command: "npm", args: ["test"] }],
+				reports: [{ name: "unit", passed: true, exitCode: 0, output: "ok", at: Date.now() }],
+				status: "passed" as const,
+				repairAttempts: 0,
+			},
+		};
+		const revPrompt = formatChangeRevisionPrompt(sampleChange, [{ file: "src/auth/login.ts", line: 27, note: "这里需要判空 return null" }], "注意保持幂等");
+		check(revPrompt.includes("#c-42") && revPrompt.includes("`src/auth/login.ts:27`") && revPrompt.includes("注意保持幂等"), "formatChangeRevisionPrompt 生成带文件行号的打回指令");
+
+		const draft = buildChangeDeliveryDraft(sampleChange);
+		check(
+			draft.commitTitle.startsWith("fix(claude):") &&
+				draft.commitMessage.includes("src/auth/login.ts") &&
+				draft.prBody.includes("[PASS] unit") &&
+				draft.ghCommand.includes("gh pr create"),
+			"buildChangeDeliveryDraft 生成规范 Commit Message、PR 说明与 gh 命令",
+		);
+
+		const orch = createOrchestratorModel({ type: "anthropic-compatible", modelId: "claude-sonnet-5-5", apiKeyFromClaudeSettings: false });
+		const cfgRev = makeConfig(workdir, { orchestrator: { type: "anthropic-compatible", modelId: "claude-sonnet-5-5", apiKeyFromClaudeSettings: false } });
+		const appRev = await openApp(cfgRev, orch, BACKGROUND_CONTEXT, { memory: true });
+		appRev.changes.upsert(sampleChange);
+		const adminRev = await startAdmin({ app: appRev, config: cfgRev, configPath: join(workdir, "rev-cfg.json"), orchestrator: orch, port: 0, context: BACKGROUND_CONTEXT });
+		try {
+			const draftRes = await fetch(`${adminRev.url}/api/changes/c-42/draft`);
+			const draftJson = (await draftRes.json()) as any;
+			check(draftRes.status === 200 && draftJson.commitTitle.startsWith("fix(claude):"), "GET /api/changes/:id/draft 返回交付草稿");
+
+			const badRevRes = await fetch(`${adminRev.url}/api/changes/c-42/revise`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ comments: [], note: "" }),
+			});
+			check(badRevRes.status === 400, "POST /api/changes/:id/revise 空意见返回 400");
+
+			const okRevRes = await fetch(`${adminRev.url}/api/changes/c-42/revise`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ comments: [{ file: "src/auth/login.ts", line: 27, note: "加空值检查" }] }),
+			});
+			const okRevJson = (await okRevRes.json()) as any;
+			check(okRevRes.status === 200 && okRevJson.ok === true && okRevJson.commentCount === 1, "POST /api/changes/:id/revise 成功将行级批注打回给总控");
+		} finally {
+			await adminRev.close();
+			await appRev.harness.close(BACKGROUND_CONTEXT);
 		}
 	}
 

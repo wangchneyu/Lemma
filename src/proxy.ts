@@ -224,11 +224,23 @@ export interface UpstreamCandidate {
 	label: string;
 }
 
+export interface ProxyChannelHealth {
+	poolId: string;
+	label: string;
+	protocol: string;
+	healthy: boolean;
+	remainingSec: number;
+	successes: number;
+	failures: number;
+	failovers: number;
+}
+
 /** 粘性 Key / 多上游路由组管理器：支持 order 主备与 rotate 轮转 + Prompt Cache 粘性 + 429 冷却 + 哈希持久化 */
 export class StickyKeyPool {
 	private readonly sticky = new Map<string, { keyHash: string; expiresAt: number }>();
 	private readonly cooldown = new Map<string, number>();
 	private readonly rrCursor = new Map<string, number>();
+	private readonly channelStats = new Map<string, { poolId: string; keyHash: string; label: string; protocol: string; successes: number; failures: number; failovers: number }>();
 	private readonly now: () => number;
 	private readonly affinityFile?: string;
 
@@ -333,8 +345,39 @@ export class StickyKeyPool {
 		return this.pickFromCandidates(poolId, wrapped, sessionKey, stickyEnabled, "rotate").map((w) => w.raw);
 	}
 
-	markSuccessById(poolId: string, sessionKey: string | undefined, cooldownId: string, ttlSeconds: number, stickyEnabled: boolean): void {
+	private ensureChannelStat(poolId: string, cooldownId: string, meta?: { label?: string; protocol?: string }) {
+		const ck = this.cooldownKey(poolId, cooldownId);
+		let stat = this.channelStats.get(ck);
+		if (!stat) {
+			stat = {
+				poolId,
+				keyHash: cooldownId,
+				label: meta?.label || poolId,
+				protocol: meta?.protocol || (poolId.startsWith("proto:") ? poolId.slice(6) : "unknown"),
+				successes: 0,
+				failures: 0,
+				failovers: 0,
+			};
+			this.channelStats.set(ck, stat);
+		} else {
+			if (meta?.label) stat.label = meta.label;
+			if (meta?.protocol) stat.protocol = meta.protocol;
+		}
+		return stat;
+	}
+
+	markSuccessById(
+		poolId: string,
+		sessionKey: string | undefined,
+		cooldownId: string,
+		ttlSeconds: number,
+		stickyEnabled: boolean,
+		meta?: { label?: string; protocol?: string; failover?: boolean },
+	): void {
 		this.cooldown.delete(this.cooldownKey(poolId, cooldownId));
+		const stat = this.ensureChannelStat(poolId, cooldownId, meta);
+		stat.successes++;
+		if (meta?.failover) stat.failovers++;
 		if (stickyEnabled && sessionKey && ttlSeconds > 0) {
 			const stickKey = `${poolId}\0${sessionKey}`;
 			if (this.sticky.size >= MAX_STICKY_ENTRIES && !this.sticky.has(stickKey)) {
@@ -346,8 +389,16 @@ export class StickyKeyPool {
 		}
 	}
 
-	markFailedById(poolId: string, sessionKey: string | undefined, cooldownId: string, cooldownMs: number): void {
+	markFailedById(
+		poolId: string,
+		sessionKey: string | undefined,
+		cooldownId: string,
+		cooldownMs: number,
+		meta?: { label?: string; protocol?: string },
+	): void {
 		this.cooldown.set(this.cooldownKey(poolId, cooldownId), this.now() + cooldownMs);
+		const stat = this.ensureChannelStat(poolId, cooldownId, meta);
+		stat.failures++;
 		if (sessionKey) {
 			const stickKey = `${poolId}\0${sessionKey}`;
 			if (this.sticky.get(stickKey)?.keyHash === cooldownId) {
@@ -365,19 +416,38 @@ export class StickyKeyPool {
 		this.markFailedById(poolId, sessionKey, keyHashOf(key), cooldownMs);
 	}
 
-	status(): { activeStickyCount: number; cooledKeys: { poolId: string; keyHash: string; remainingSec: number }[] } {
+	status(): {
+		activeStickyCount: number;
+		cooledKeys: { poolId: string; label?: string; keyHash: string; remainingSec: number }[];
+		channels: ProxyChannelHealth[];
+	} {
 		const t = this.now();
 		let activeStickyCount = 0;
 		for (const v of this.sticky.values()) if (v.expiresAt > t) activeStickyCount++;
-		const cooledKeys: { poolId: string; keyHash: string; remainingSec: number }[] = [];
+		const cooledKeys: { poolId: string; label?: string; keyHash: string; remainingSec: number }[] = [];
 		for (const [ck, until] of this.cooldown.entries()) {
 			if (until <= t) continue;
 			const sep = ck.indexOf("\0");
 			const poolId = sep >= 0 ? ck.slice(0, sep) : ck;
 			const cooldownId = sep >= 0 ? ck.slice(sep + 1) : "";
-			cooledKeys.push({ poolId, keyHash: cooldownId, remainingSec: Math.ceil((until - t) / 1000) });
+			const stat = this.channelStats.get(ck);
+			cooledKeys.push({ poolId, ...(stat?.label ? { label: stat.label } : {}), keyHash: cooldownId, remainingSec: Math.ceil((until - t) / 1000) });
 		}
-		return { activeStickyCount, cooledKeys };
+		const channels: ProxyChannelHealth[] = [...this.channelStats.entries()].map(([ck, stat]) => {
+			const until = this.cooldown.get(ck) ?? 0;
+			const remainingSec = until > t ? Math.ceil((until - t) / 1000) : 0;
+			return {
+				poolId: stat.poolId,
+				label: stat.label,
+				protocol: stat.protocol,
+				healthy: remainingSec === 0,
+				remainingSec,
+				successes: stat.successes,
+				failures: stat.failures,
+				failovers: stat.failovers,
+			};
+		});
+		return { activeStickyCount, cooledKeys, channels };
 	}
 }
 
@@ -417,7 +487,8 @@ export interface ProxyGatewaySnapshot {
 	};
 	pool: {
 		activeStickyCount: number;
-		cooledKeys: { poolId: string; keyHash: string; remainingSec: number }[];
+		cooledKeys: { poolId: string; label?: string; keyHash: string; remainingSec: number }[];
+		channels: ProxyChannelHealth[];
 	};
 	models: ProxyModelStat[];
 	recentRedactions: RedactionAuditEntry[];
@@ -1192,7 +1263,11 @@ export class LocalProxy {
 
 					if (upstreamRes.ok) {
 						if (!useRelay) {
-							this.keyPool.markSuccessById(poolId, sessionKey, cand.cooldownId, stickyCfg.ttlSeconds, stickyCfg.enabled);
+							this.keyPool.markSuccessById(poolId, sessionKey, cand.cooldownId, stickyCfg.ttlSeconds, stickyCfg.enabled, {
+								label: cand.label,
+								protocol: cand.protocol,
+								failover: attempt > 0,
+							});
 						}
 						finalResponse = upstreamRes;
 						winningCandidate = cand;
@@ -1215,14 +1290,20 @@ export class LocalProxy {
 
 					if (!useRelay && attempt + 1 < maxAttempts && shouldFailoverStatus(upstreamRes.status, errText)) {
 						const cooldownMs = parseRetryAfterMs(upstreamRes.headers, errText, stickyCfg.cooldownSeconds, now());
-						this.keyPool.markFailedById(poolId, sessionKey, cand.cooldownId, cooldownMs);
+						this.keyPool.markFailedById(poolId, sessionKey, cand.cooldownId, cooldownMs, {
+							label: cand.label,
+							protocol: cand.protocol,
+						});
 						retries++;
 						break;
 					}
 
 					if (!useRelay && shouldFailoverStatus(upstreamRes.status, errText)) {
 						const cooldownMs = parseRetryAfterMs(upstreamRes.headers, errText, stickyCfg.cooldownSeconds, now());
-						this.keyPool.markFailedById(poolId, sessionKey, cand.cooldownId, cooldownMs);
+						this.keyPool.markFailedById(poolId, sessionKey, cand.cooldownId, cooldownMs, {
+							label: cand.label,
+							protocol: cand.protocol,
+						});
 					}
 					finalResponse = new Response(errText, { status: upstreamRes.status, headers: upstreamRes.headers });
 					winningCandidate = cand;

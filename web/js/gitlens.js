@@ -18,16 +18,49 @@ const CHANGE_LABEL = { running: "进行中", pending: "待合并", conflict: "�
 const CHANGE_PILL = { running: "running", pending: "pending", conflict: "error", applied: "done", empty: "aborted", dropped: "aborted" };
 const GATE_ACTION_LABEL = { commit: "提交确认", push: "推送确认", force_push: "风险强推 / 分叉", pull: "分叉拉取" };
 
-/** 统一差异 → 带行号的着色视图（先转义，不信任内容） */
-export function renderDiff(text) {
+/** 统一差异 → 带行号的着色视图（先转义，不信任内容；支持可选行级批注） */
+export function renderDiff(text, opts = {}) {
 	if (!text.trim()) return `<div class="empty-inline"><span class="dot"></span>没有差异</div>`;
 	const out = [];
 	let oldNo = 0;
 	let newNo = 0;
+	let currentFile = "";
+	const commentable = Boolean(opts.commentable && opts.changeId);
+	const comments = Array.isArray(opts.comments) ? opts.comments : [];
+	const active = opts.activeTarget;
+
+	const renderLineExtras = (file, line) => {
+		if (!commentable || !file || !line) return "";
+		const items = comments.filter((c) => c.file === file && Number(c.line) === Number(line));
+		const commentRows = items
+			.map(
+				(c) => `<div class="df-comment-row">
+					<span class="mono muted">${esc(c.file)}:${esc(String(c.line))}</span>
+					<span class="df-comment-text">${esc(c.note)}</span>
+					<button type="button" class="linkish tiny" data-del-comment="${esc(opts.changeId)}" data-comment-id="${esc(c.id)}">删除</button>
+				</div>`,
+			)
+			.join("");
+		const isEditing = active && active.changeId === opts.changeId && active.file === file && Number(active.line) === Number(line);
+		const editor = isEditing
+			? `<div class="df-comment-form" data-comment-box="${esc(opts.changeId)}">
+					<input type="text" class="df-comment-input" data-n="inlineCommentInput" placeholder="输入对该行 (${esc(file)}:${esc(String(line))}) 的修改批注，Enter 保存…" />
+					<button type="button" class="primary-btn tiny" data-save-comment="${esc(opts.changeId)}" data-file="${esc(file)}" data-line="${esc(String(line))}">保存批注</button>
+					<button type="button" class="ghost-btn tiny" data-cancel-comment="1">取消</button>
+				</div>`
+			: "";
+		return commentRows + editor;
+	};
+
+	const commentBtn = (file, line) =>
+		commentable && file && line
+			? `<button type="button" class="df-comment-btn" title="在此行添加批注" data-comment-line="${esc(opts.changeId)}" data-file="${esc(file)}" data-line="${esc(String(line))}">+</button>`
+			: "";
+
 	for (const line of text.split("\n")) {
 		if (line.startsWith("diff --git")) {
-			const file = line.replace(/^diff --git a\/(.+?) b\/.+$/, "$1");
-			out.push(`<div class="df-file">${esc(file)}</div>`);
+			currentFile = line.replace(/^diff --git a\/(.+?) b\/.+$/, "$1");
+			out.push(`<div class="df-file">${esc(currentFile)}</div>`);
 			continue;
 		}
 		if (/^(index |--- |\+\+\+ |new file mode|deleted file mode|similarity|rename )/.test(line)) continue;
@@ -38,10 +71,22 @@ export function renderDiff(text) {
 			out.push(`<div class="df-hunk"><span></span><span></span><code>${esc(line)}</code></div>`);
 			continue;
 		}
-		if (line.startsWith("+")) out.push(`<div class="df-line add"><span></span><span>${newNo++}</span><code>${esc(line)}</code></div>`);
-		else if (line.startsWith("-")) out.push(`<div class="df-line del"><span>${oldNo++}</span><span></span><code>${esc(line)}</code></div>`);
-		else if (line.startsWith("\\")) out.push(`<div class="df-line meta"><span></span><span></span><code>${esc(line)}</code></div>`);
-		else if (line.length || oldNo) out.push(`<div class="df-line"><span>${oldNo++}</span><span>${newNo++}</span><code>${esc(line || " ")}</code></div>`);
+		if (line.startsWith("+")) {
+			const ln = newNo++;
+			out.push(`<div class="df-line add${commentable ? " commentable" : ""}" data-diff-file="${esc(currentFile)}" data-diff-line="${ln}"><span></span><span>${ln}</span><code>${commentBtn(currentFile, ln)}${esc(line)}</code></div>`);
+			out.push(renderLineExtras(currentFile, ln));
+		} else if (line.startsWith("-")) {
+			const ln = oldNo++;
+			out.push(`<div class="df-line del${commentable ? " commentable" : ""}" data-diff-file="${esc(currentFile)}" data-diff-line="${ln}"><span>${ln}</span><span></span><code>${commentBtn(currentFile, ln)}${esc(line)}</code></div>`);
+			out.push(renderLineExtras(currentFile, ln));
+		} else if (line.startsWith("\\")) {
+			out.push(`<div class="df-line meta"><span></span><span></span><code>${esc(line)}</code></div>`);
+		} else if (line.length || oldNo) {
+			oldNo++;
+			const ln = newNo++;
+			out.push(`<div class="df-line${commentable ? " commentable" : ""}" data-diff-file="${esc(currentFile)}" data-diff-line="${ln}"><span>${oldNo - 1}</span><span>${ln}</span><code>${commentBtn(currentFile, ln)}${esc(line || " ")}</code></div>`);
+			out.push(renderLineExtras(currentFile, ln));
+		}
 	}
 	return `<div class="diff">${out.join("")}</div>`;
 }
@@ -202,6 +247,9 @@ export function createChangesView() {
 	let loadingDetail = false;
 	let divergedPrompt = null; // { branch, remote, ahead, behind, error } | null
 	let lastGateSig = "";
+	const changeComments = new Map(); // changeId -> Array<{ id, file, line, note }>
+	let activeCommentTarget = null; // { changeId, file, line } | null
+	const changeDrafts = new Map(); // changeId -> ChangeDeliveryDraft
 
 	function renderGraphRowsHtml(laneRows, maxLanes, emptyMsg) {
 		return laneRows.length
@@ -552,13 +600,15 @@ export function createChangesView() {
 					}).join("") : `<div class="empty-inline"><span class="dot"></span>没有文件变更</div>`}
 				</div>
 				<h3 class="eyebrow">${selectedFile ? `Diff · ${esc(selectedFile)}` : "Diff 视图"}</h3>
-				<div data-n="diff">${d.diff ? renderDiff(d.diff) : `<div class="empty-inline"><span class="dot"></span>无文本差异（可能是二进制或未跟踪空文件）</div>`}${d.truncated ? `<p class="footnote">差异超过 350KB 已截断，可点击上方单个文件查看局部 Diff。</p>` : ""}</div>
+				<div data-n="diff">${d.diff ? renderDiff(d.diff, primaryChange ? { commentable: actionable, changeId: primaryChange.id, comments: changeComments.get(primaryChange.id) ?? [], activeTarget: activeCommentTarget } : {}) : `<div class="empty-inline"><span class="dot"></span>无文本差异（可能是二进制或未跟踪空文件）</div>`}${d.truncated ? `<p class="footnote">差异超过 350KB 已截断，可点击上方单个文件查看局部 Diff。</p>` : ""}</div>
 			</div>`;
 		bindInspectorEvents(box, primaryChange, d.isWorktree);
 	}
 
 	function renderLinkedChangeBanner(c, actionable, dispatch) {
 		const cmd = (verb) => `/${verb} ${c.id}`;
+		const comments = changeComments.get(c.id) ?? [];
+		const draft = changeDrafts.get(c.id);
 		return `<div class="change-msg gl-change-card">
 			<div class="gl-change-card-top">
 				<strong>Lemma 改动 #${esc(c.id)}</strong>
@@ -569,10 +619,25 @@ export function createChangesView() {
 			${c.message ? `<p>${esc(c.message)}</p>` : ""}
 			<div class="row-actions">
 				${actionable ? `<button type="button" class="primary-btn tiny" data-apply-change="${esc(c.id)}">合并到主目录</button>` : ""}
+				${actionable ? `<button type="button" class="ghost-btn tiny" data-revise-change="${esc(c.id)}">${comments.length ? `打回修改 (${comments.length} 条批注)` : "打回修改"}</button>` : ""}
+				${c.status !== "dropped" ? `<button type="button" class="ghost-btn tiny" data-draft-change="${esc(c.id)}">Commit / PR 草稿</button>` : ""}
 				${c.branch && c.status !== "dropped" ? `<button type="button" class="ghost-btn tiny" data-push-branch="${esc(c.branch)}">推送分支到远端</button>` : ""}
 				${actionable ? `<button type="button" class="ghost-btn tiny" data-drop-change="${esc(c.id)}">丢弃改动</button>` : ""}
 				${actionable ? `<button type="button" class="copy-cmd mono" data-copy="${cmd("apply")}">${cmd("apply")}</button>` : ""}
 			</div>
+			${
+				comments.length
+					? `<div class="gl-comment-summary"><span>待提交批注 ${comments.length} 条（点击 Diff 代码行左侧 + 可继续添加）</span><button type="button" class="linkish tiny" data-clear-comments="${esc(c.id)}">清空</button></div>`
+					: ""
+			}
+			${
+				draft
+					? `<div class="gl-draft-box">
+						<div class="gl-draft-head"><strong>交付草稿（Commit / PR）</strong><div class="row-actions"><button type="button" class="ghost-btn tiny" data-copy-draft="${esc(c.id)}" data-kind="commit">复制 Commit</button><button type="button" class="ghost-btn tiny" data-copy-draft="${esc(c.id)}" data-kind="pr">复制 PR</button><button type="button" class="ghost-btn tiny" data-copy-draft="${esc(c.id)}" data-kind="gh">复制 gh 命令</button></div></div>
+						<pre class="gl-draft-pre mono">${esc(draft.commitMessage)}</pre>
+					</div>`
+					: ""
+			}
 			${c.integration ? `<div class="gl-int-sub"><strong>联合集成 · ${esc(c.integration.status)}${c.integration.supersededBy ? `（已被 #${esc(c.integration.supersededBy)} 替代）` : ""}</strong><p>来源：${c.integration.sources.map((s) => `<a href="#/changes/${esc(s.id)}">#${esc(s.id)}</a>`).join(" + ")}</p>${(c.integration.reports ?? []).map((rp) => `<details><summary>${esc(rp.name)} · ${rp.passed ? "通过" : "失败"}</summary><pre>${esc(rp.output || "没有输出")}</pre></details>`).join("")}${!c.integration.supersededBy && !["applied", "dropped"].includes(c.status) ? `<div class="row-actions">${["conflict", "failed"].includes(c.integration.status) ? `<button type="button" class="primary-btn tiny" data-int-repair="${esc(c.id)}">派成员修复</button>` : ""}${!["preparing", "merging", "repairing", "testing"].includes(c.integration.status) ? `<button type="button" class="ghost-btn tiny" data-int-rerun="${esc(c.id)}">重跑集成检查</button>` : ""}</div>` : ""}</div>` : ""}
 		</div>`;
 	}
@@ -586,8 +651,8 @@ export function createChangesView() {
 			${renderLinkedChangeBanner(c, actionable, dispatch)}
 			<h3 class="eyebrow">改了哪些文件 <span class="eyebrow-note">${c.files.length} 个 · +${c.add} −${c.del}</span></h3>
 			<div class="file-list">${c.files.length ? c.files.map((f) => `<div class="file-row"><span class="mono">${esc(f.path)}</span>${diffBlocksHtml(f.add, f.del)}</div>`).join("") : `<div class="empty-inline"><span class="dot"></span>没有修改文件</div>`}</div>
-			<h3 class="eyebrow">差异</h3>
-			<div>${d.error ? `<div class="change-msg err">${esc(d.error)}</div>` : renderDiff(d.diff)}</div>
+			<h3 class="eyebrow">差异${actionable ? ` <span class="eyebrow-note">鼠标悬停代码行点击 + 可写行级批注</span>` : ""}</h3>
+			<div>${d.error ? `<div class="change-msg err">${esc(d.error)}</div>` : renderDiff(d.diff, { commentable: actionable, changeId: c.id, comments: changeComments.get(c.id) ?? [], activeTarget: activeCommentTarget })}</div>
 		</div>`;
 	}
 
@@ -802,6 +867,108 @@ export function createChangesView() {
 					const cid = repairBtn.dataset.intRepair;
 					const it = (store.state?.integrations ?? []).find((x) => x.id === cid) ?? store.changes.find((x) => x.id === cid)?.integration;
 					if (it) openRepairIntegrationDialog({ ...it, id: cid }, store.state?.agents ?? []);
+					return;
+				}
+				const addLineBtn = target.closest("[data-comment-line]");
+				if (addLineBtn) {
+					activeCommentTarget = {
+						changeId: addLineBtn.dataset.commentLine,
+						file: addLineBtn.dataset.file,
+						line: Number(addLineBtn.dataset.line),
+					};
+					renderInspector();
+					root.querySelector('[data-n="inlineCommentInput"]')?.focus();
+					return;
+				}
+				if (target.closest("[data-cancel-comment]")) {
+					activeCommentTarget = null;
+					renderInspector();
+					return;
+				}
+				const saveCommentBtn = target.closest("[data-save-comment]");
+				if (saveCommentBtn) {
+					const cid = saveCommentBtn.dataset.saveComment;
+					const inp = root.querySelector('[data-n="inlineCommentInput"]');
+					const noteText = inp?.value?.trim() ?? "";
+					if (!noteText) { inp?.focus(); return; }
+					const list = changeComments.get(cid) ?? [];
+					list.push({
+						id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+						file: saveCommentBtn.dataset.file,
+						line: Number(saveCommentBtn.dataset.line),
+						note: noteText,
+					});
+					changeComments.set(cid, list);
+					activeCommentTarget = null;
+					renderInspector();
+					return;
+				}
+				const delCommentBtn = target.closest("[data-del-comment]");
+				if (delCommentBtn) {
+					const cid = delCommentBtn.dataset.delComment;
+					const commentId = delCommentBtn.dataset.commentId;
+					const nextList = (changeComments.get(cid) ?? []).filter((x) => x.id !== commentId);
+					if (nextList.length) changeComments.set(cid, nextList);
+					else changeComments.delete(cid);
+					renderInspector();
+					return;
+				}
+				const clearCommentsBtn = target.closest("[data-clear-comments]");
+				if (clearCommentsBtn) {
+					changeComments.delete(clearCommentsBtn.dataset.clearComments);
+					renderInspector();
+					return;
+				}
+				const reviseBtn = target.closest("[data-revise-change]");
+				if (reviseBtn) {
+					const cid = reviseBtn.dataset.reviseChange;
+					const comments = changeComments.get(cid) ?? [];
+					let note = "";
+					if (!comments.length) {
+						note = window.prompt(`输入对改动 #${cid} 的修改意见（或在下方 Diff 行点击 + 添加行级批注）：`) ?? "";
+						if (!note.trim()) return;
+					}
+					reviseBtn.disabled = true;
+					try {
+						const r = await post(`/api/changes/${encodeURIComponent(cid)}/revise`, { comments, note });
+						changeComments.delete(cid);
+						toast(`已将改动 #${cid} 打回修改（${r.commentCount ?? comments.length} 条批注）`);
+						renderInspector();
+					} catch (err) {
+						toast(err.message);
+					} finally {
+						reviseBtn.disabled = false;
+					}
+					return;
+				}
+				const draftBtn = target.closest("[data-draft-change]");
+				if (draftBtn) {
+					const cid = draftBtn.dataset.draftChange;
+					draftBtn.disabled = true;
+					try {
+						const draft = await getJson(`/api/changes/${encodeURIComponent(cid)}/draft`);
+						changeDrafts.set(cid, draft);
+						if (!commitMessageDraft && draft.commitMessage) commitMessageDraft = draft.commitMessage;
+						renderInspector();
+					} catch (err) {
+						toast(err.message);
+					} finally {
+						draftBtn.disabled = false;
+					}
+					return;
+				}
+				const copyDraftBtn = target.closest("[data-copy-draft]");
+				if (copyDraftBtn) {
+					const draft = changeDrafts.get(copyDraftBtn.dataset.copyDraft);
+					if (!draft) return;
+					const kind = copyDraftBtn.dataset.kind;
+					copy(kind === "pr" ? draft.prBody : kind === "gh" ? draft.ghCommand : draft.commitMessage);
+				}
+			});
+			root.addEventListener("keydown", (e) => {
+				if (e.key === "Enter" && e.target instanceof HTMLInputElement && e.target.dataset.n === "inlineCommentInput") {
+					e.preventDefault();
+					root.querySelector("[data-save-comment]")?.click();
 				}
 			});
 			root.addEventListener("input", (e) => {

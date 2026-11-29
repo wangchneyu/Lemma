@@ -8,6 +8,107 @@ export interface OpResult {
 	message: string;
 }
 
+export interface InlineReviewComment {
+	file?: string;
+	line?: number;
+	note: string;
+}
+
+export interface ChangeDeliveryDraft {
+	commitTitle: string;
+	commitBody: string;
+	commitMessage: string;
+	prTitle: string;
+	prBody: string;
+	ghCommand: string;
+}
+
+function inferCommitType(task: string): string {
+	const t = task.toLowerCase();
+	if (/(fix|bug|修复|报错|异常|崩溃|故障)/.test(t)) return "fix";
+	if (/(test|spec|单测|测试|覆盖)/.test(t)) return "test";
+	if (/(doc|readme|文档|说明|注释)/.test(t)) return "docs";
+	if (/(refactor|cleanup|重构|清理|整理|拆分)/.test(t)) return "refactor";
+	if (/(chore|build|ci|deps|升级|依赖|发布)/.test(t)) return "chore";
+	return "feat";
+}
+
+function shellDoubleQuote(value: string): string {
+	return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$").replace(/`/g, "\\`")}"`;
+}
+
+/** 根据人工在 Diff 中的行级批注生成结构化打回修改指令 */
+export function formatChangeRevisionPrompt(change: ChangeRecord, comments: InlineReviewComment[], note?: string): string {
+	const cleaned = comments
+		.map((c) => ({
+			file: c.file?.trim() || undefined,
+			line: typeof c.line === "number" && Number.isFinite(c.line) && c.line > 0 ? Math.trunc(c.line) : undefined,
+			note: c.note.trim(),
+		}))
+		.filter((c) => c.note.length > 0);
+	const summary = note?.trim();
+	const lines = [
+		`[网页 Diff 审查打回] 请针对改动 #${change.id}（成员 ${change.agent} · 分支 ${change.branch}）进行定点修改：`,
+		`原任务：${change.task}`,
+		...(summary ? [`总体审查意见：${summary}`] : []),
+		...(cleaned.length
+			? [
+					"逐行/逐文件批注：",
+					...cleaned.map((c) => {
+						const loc = c.file ? (c.line ? `\`${c.file}:${c.line}\`` : `\`${c.file}\``) : "整体改动";
+						return `- ${loc}: ${c.note}`;
+					}),
+				]
+			: []),
+		`请优先续接该任务对应的成员会话或基于改动 #${change.id} 所在范围返工并运行验证，勿修改无关文件。`,
+	];
+	return lines.join("\n");
+}
+
+/** 基于改动元信息、盲审/集成报告与文件统计生成 Commit Message 与 PR 草稿 */
+export function buildChangeDeliveryDraft(change: ChangeRecord): ChangeDeliveryDraft {
+	const cleanTask = change.task.replace(/\s+/g, " ").trim() || `apply change #${change.id}`;
+	const prefix = inferCommitType(cleanTask);
+	const shortSubject = cleanTask.length > 60 ? `${cleanTask.slice(0, 57)}...` : cleanTask;
+	const commitTitle = `${prefix}(${change.agent}): ${shortSubject}`;
+	const fileSummary = change.files.slice(0, 12).map((f) => `- ${f.path} (+${f.add} -${f.del})`);
+	if (change.files.length > 12) fileSummary.push(`- ... 其余 ${change.files.length - 12} 个文件`);
+
+	const reports = change.integration?.reports ?? [];
+	const reportLines = reports.map((r) => `- [${r.passed ? "PASS" : "FAIL"}] ${r.name}`);
+	if (change.verification && !reports.length) {
+		reportLines.push(`- [${change.verification.passed ? "PASS" : "FAIL"}] verification (${change.verification.head.slice(0, 7)})`);
+	}
+
+	const commitBodyParts = [
+		`Change: #${change.id} (${change.agent} · branch ${change.branch})`,
+		`Stats: ${change.files.length} files, +${change.add} -${change.del}`,
+		...(fileSummary.length ? ["Files:", ...fileSummary] : []),
+		...(reportLines.length ? ["Checks:", ...reportLines] : []),
+	];
+	const commitBody = commitBodyParts.join("\n");
+	const commitMessage = `${commitTitle}\n\n${commitBody}`;
+
+	const prTitle = `[Lemma #${change.id}] ${shortSubject}`;
+	const prBody = [
+		"## 变更目标",
+		cleanTask,
+		"",
+		`## 改动文件 (${change.files.length} 个文件, +${change.add} / -${change.del})`,
+		...(fileSummary.length ? fileSummary : ["- (无文件列表)"]),
+		"",
+		"## 验证与集成报告",
+		...(reportLines.length ? reportLines : ["- 已通过人工工作区审查，待合并后提交验证"]),
+		"",
+		"## 协作来源",
+		`- 执行成员：\`${change.agent}\`${change.model ? ` (\`${change.model}\`)` : ""}`,
+		`- 改动分支：\`${change.branch}\`（改动 #${change.id}）`,
+	].join("\n");
+
+	const ghCommand = `gh pr create --title ${shellDoubleQuote(prTitle)} --body ${shellDoubleQuote(prBody.replace(/\r?\n/g, "\\n"))}`;
+	return { commitTitle, commitBody, commitMessage, prTitle, prBody, ghCommand };
+}
+
 function find(store: ChangeStore, id: string): ChangeRecord | undefined {
 	return id ? store.get(id) : undefined;
 }

@@ -5,6 +5,7 @@ import { EventEmitter } from "node:events";
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, defineSignal, type Harness } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
+import type { CliRuntimeState } from "./cli-runner.ts";
 import type { AgentKind } from "./config.ts";
 
 export type JobStatus = "running" | "done" | "failed" | "cancelled";
@@ -94,6 +95,7 @@ export function clip(text: string, max: number): string {
 export class JobHub extends EventEmitter {
 	private controllers = new Map<string, { controller: AbortController; by?: "user" | "orchestrator" }>();
 	private lines = new Map<string, string[]>();
+	private states = new Map<string, { state: CliRuntimeState; detail?: string; updatedAt: number }>();
 	/** 正在执行的会话：同一个会话不能同时被两次派工续接 */
 	readonly busySessions = new Map<string, string>();
 	/** 进程正在关闭：被打断的派工不收尾，重启后续接 */
@@ -109,7 +111,20 @@ export class JobHub extends EventEmitter {
 	release(id: string): "user" | "orchestrator" | undefined {
 		const entry = this.controllers.get(id);
 		this.controllers.delete(id);
+		this.states.delete(id);
 		return entry?.by;
+	}
+
+	setRuntimeState(id: string, state: CliRuntimeState, detail?: string): void {
+		const prev = this.states.get(id);
+		if (prev?.state === state && prev?.detail === detail) return;
+		this.states.set(id, { state, ...(detail ? { detail } : {}), updatedAt: Date.now() });
+		this.emit("state", id, state, detail);
+		if (prev?.state !== state) this.changed();
+	}
+
+	runtimeState(id: string): { state: CliRuntimeState; detail?: string; updatedAt: number } | undefined {
+		return this.states.get(id);
 	}
 
 	running(id: string): boolean {
