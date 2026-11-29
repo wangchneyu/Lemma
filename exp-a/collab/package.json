@@ -1,0 +1,7 @@
+{
+  "name": "lemma-logstats",
+  "private": true,
+  "type": "module",
+  "version": "0.0.0",
+  "description": "日志解析与统计命令行工具（仅 Node.js 标准库，无第三方依赖）"
+}

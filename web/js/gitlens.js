@@ -3,7 +3,7 @@
 import { openDispatch } from "./drawer.js";
 import { openRepairIntegrationDialog, runControlAction } from "./editors.js";
 import { store } from "./store.js";
-import { AGENT_LABEL, agentColor, ago, copy, esc, getJson, post, short, stamp, toast } from "./util.js";
+import { AGENT_LABEL, agentColor, ago, confirmDialog, copy, esc, getJson, post, short, stamp, toast } from "./util.js";
 
 const LANE_COLORS = [
 	"var(--run)",
@@ -802,7 +802,15 @@ export function createChangesView() {
 				}
 				if (target.closest("[data-diverge-force]")) {
 					const b = divergedPrompt?.branch ?? graphData?.repo?.branch;
-					if (!confirm(`确认使用 --force-with-lease 强推分支 ${b}？远端未被本地包含的提交将被安全覆盖。`)) return;
+					if (
+						!(await confirmDialog({
+							title: `安全强推分支 ${b}`,
+							message: "确认使用 --force-with-lease 推送到远端？",
+							details: ["远端未被本地包含的提交将被覆盖（若远端有其他人新推送，Git 会拒绝以防误覆盖）。"],
+							confirmText: "确认强推",
+							danger: true,
+						}))
+					) return;
 					await doPush({ branch: b, forceWithLease: true });
 					return;
 				}
@@ -834,7 +842,14 @@ export function createChangesView() {
 				const pushBrBtn = target.closest("[data-push-branch]");
 				if (pushBrBtn) { await doPush({ branch: pushBrBtn.dataset.pushBranch, setUpstream: true }); return; }
 				if (target.closest("[data-clean-changes]")) {
-					if (!confirm("清理所有已合并（applied）或无改动的 worktree 和分支？")) return;
+					if (
+						!(await confirmDialog({
+							title: "清理已结束的 worktree 与分支",
+							message: "清理所有已合并（applied）或无改动的隔离 worktree 和临时分支？",
+							details: ["待合并（pending）或有冲突（conflict）的改动不会被删除。"],
+							confirmText: "开始清理",
+						}))
+					) return;
 					try { await runControlAction("/api/changes/clean", {}); await refreshAll(); }
 					catch (err) { toast(err.message); }
 					return;
@@ -843,7 +858,14 @@ export function createChangesView() {
 				if (applyBtn) {
 					const cid = applyBtn.dataset.applyChange;
 					const rec = store.changes.find((x) => x.id === cid);
-					if (!confirm(`确认将改动 #${cid}（${rec?.files?.length ?? 0} 个文件，+${rec?.add ?? 0} -${rec?.del ?? 0}）合并到主工作目录？不自动 commit。`)) return;
+					if (
+						!(await confirmDialog({
+							title: `合并改动 #${cid}`,
+							message: `将 ${rec?.files?.length ?? 0} 个文件的改动（+${rec?.add ?? 0} -${rec?.del ?? 0}）合并到主工作目录？`,
+							details: ["操作只写工作区文件，不自动执行 git commit，合并后你仍可二次检查或提交。"],
+							confirmText: "确认合并",
+						}))
+					) return;
 					try { await runControlAction(`/api/changes/${encodeURIComponent(cid)}/apply`, {}); await loadGraph(); }
 					catch (err) { toast(err.message); }
 					return;
@@ -851,7 +873,15 @@ export function createChangesView() {
 				const dropBtn = target.closest("[data-drop-change]");
 				if (dropBtn) {
 					const cid = dropBtn.dataset.dropChange;
-					if (!confirm(`确认丢弃改动 #${cid}？对应的 worktree 和未合并分支将被删除！`)) return;
+					if (
+						!(await confirmDialog({
+							title: `丢弃改动 #${cid}`,
+							message: "确认永久丢弃这项未合并改动？",
+							details: ["对应的隔离 worktree 目录与未合并分支将被删除且无法恢复。"],
+							confirmText: "确认丢弃",
+							danger: true,
+						}))
+					) return;
 					try { await runControlAction(`/api/changes/${encodeURIComponent(cid)}/drop`, {}); selectedTarget = null; await refreshAll(); }
 					catch (err) { toast(err.message); }
 					return;

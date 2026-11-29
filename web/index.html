@@ -4,7 +4,7 @@
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
 	<title>Lemma 后台</title>
-	<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314171c'/%3E%3Ccircle cx='10' cy='11' r='3.2' fill='%23e8875b'/%3E%3Ccircle cx='22' cy='11' r='3.2' fill='%233ecfa5'/%3E%3Ccircle cx='16' cy='22' r='3.2' fill='%237c8cff'/%3E%3C/svg%3E" />
+	<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Crect x='8' y='7' width='4.5' height='18' rx='1.5' fill='%236c8cff'/%3E%3Crect x='12.5' y='13.5' width='12' height='5' rx='1.5' fill='%2338bdf8'/%3E%3C/svg%3E" />
 	<link rel="preconnect" href="https://fonts.googleapis.com" />
 	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 	<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@400;500;700&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet" />
@@ -41,6 +41,7 @@
 			<nav class="nav" id="nav" aria-label="页面">
 				<p class="nav-group">工作台</p>
 				<a href="#/overview" data-view="overview"><svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z"/></svg><span>总览</span></a>
+				<a href="#/gateway" data-view="gateway"><svg viewBox="0 0 24 24"><path d="M4 6h5v5H4zM15 6h5v5h-5zM9.5 14h5v5h-5zM9 8.5h6M12 8.5V14"/></svg><span>本地网关</span><em class="count" data-count="gateway"></em></a>
 				<a href="#/project" data-view="project"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM9 5v14M14 9h4M14 13h4"/></svg><span>项目</span><em class="count" data-count="project"></em></a>
 				<a href="#/dag" data-view="dag"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2.2"/><circle cx="12" cy="6" r="2.2"/><circle cx="12" cy="18" r="2.2"/><circle cx="19" cy="12" r="2.2"/><path d="M7 11l3-4M7 13l3 4M14 7l3 4M14 17l3-4"/></svg><span>任务图谱</span><em class="count" data-count="dag"></em></a>
 				<a href="#/topology" data-view="topology"><svg viewBox="0 0 24 24"><path d="M4 7h8M4 12h14M4 17h10"/><circle cx="15" cy="7" r="2"/><circle cx="20" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></svg><span>协作时间线</span><em class="count" data-count="topology"></em></a>

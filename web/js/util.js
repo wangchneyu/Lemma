@@ -115,6 +115,91 @@ export async function copy(text) {
 		toast(text);
 	}
 }
+
+let confirmDialogEl;
+/** 自定义确认弹窗（替代浏览器原生 confirm），返回 "confirm" | "alt" | false */
+export function confirmDialog({ title = "确认操作", message = "", details = [], confirmText = "确认", cancelText = "取消", danger = false, altText = "" }) {
+	if (!confirmDialogEl) {
+		confirmDialogEl = document.createElement("dialog");
+		confirmDialogEl.className = "confirm-dialog";
+		confirmDialogEl.innerHTML = `
+			<div class="confirm-box">
+				<header class="confirm-head">
+					<h3 data-c="title"></h3>
+					<button type="button" class="icon-btn" data-c="close" aria-label="关闭">
+						<svg viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+					</button>
+				</header>
+				<div class="confirm-body">
+					<p class="confirm-msg" data-c="msg"></p>
+					<ul class="confirm-list" data-c="list" hidden></ul>
+				</div>
+				<footer class="confirm-foot">
+					<button type="button" class="ghost-btn" data-c="alt" hidden></button>
+					<button type="button" class="ghost-btn" data-c="cancel"></button>
+					<button type="button" class="primary-btn" data-c="ok"></button>
+				</footer>
+			</div>`;
+		document.body.append(confirmDialogEl);
+	}
+	const d = confirmDialogEl;
+	d.querySelector('[data-c="title"]').textContent = title;
+	d.querySelector('[data-c="msg"]').textContent = message;
+	const listEl = d.querySelector('[data-c="list"]');
+	if (details.length) {
+		listEl.innerHTML = details.map((item) => `<li>${esc(item)}</li>`).join("");
+		listEl.hidden = false;
+	} else {
+		listEl.innerHTML = "";
+		listEl.hidden = true;
+	}
+	const altBtn = d.querySelector('[data-c="alt"]');
+	altBtn.textContent = altText;
+	altBtn.hidden = !altText;
+	const cancelBtn = d.querySelector('[data-c="cancel"]');
+	cancelBtn.textContent = cancelText;
+	const okBtn = d.querySelector('[data-c="ok"]');
+	okBtn.textContent = confirmText;
+	okBtn.classList.toggle("danger-btn", Boolean(danger));
+
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (val) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			if (d.open) d.close();
+			resolve(val);
+		};
+		const onOk = () => finish("confirm");
+		const onAlt = () => finish("alt");
+		const onCancel = () => finish(false);
+		const onBackdrop = (e) => {
+			if (e.target === d) finish(false);
+		};
+		const onDialogCancel = (e) => {
+			e.preventDefault();
+			finish(false);
+		};
+		const closeBtn = d.querySelector('[data-c="close"]');
+		const cleanup = () => {
+			okBtn.removeEventListener("click", onOk);
+			altBtn.removeEventListener("click", onAlt);
+			cancelBtn.removeEventListener("click", onCancel);
+			closeBtn.removeEventListener("click", onCancel);
+			d.removeEventListener("click", onBackdrop);
+			d.removeEventListener("cancel", onDialogCancel);
+		};
+		okBtn.addEventListener("click", onOk);
+		altBtn.addEventListener("click", onAlt);
+		cancelBtn.addEventListener("click", onCancel);
+		closeBtn.addEventListener("click", onCancel);
+		d.addEventListener("click", onBackdrop);
+		d.addEventListener("cancel", onDialogCancel);
+		if (typeof d.showModal === "function") d.showModal();
+		else d.setAttribute("open", "");
+	});
+}
 let conversationScope;
 let conversationVersion = 0;
 export function setConversationScope(id) {

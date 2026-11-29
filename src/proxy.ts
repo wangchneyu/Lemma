@@ -474,6 +474,29 @@ export interface ProxyModelStat {
 	costUsd: number;
 }
 
+export interface ProxyRequestLogEntry {
+	at: number;
+	agent: AgentKind;
+	protocol: ProxyProtocol;
+	poolId: string;
+	requestedModel?: string;
+	targetModel?: string;
+	targetLabel: string;
+	status: number;
+	ok: boolean;
+	bridged: boolean;
+	retries: number;
+	redactedCount: number;
+	blocked?: boolean;
+	durationMs: number;
+	ttftMs: number | null;
+	tps: number | null;
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadTokens: number;
+	costUsd?: number;
+}
+
 export interface ProxyGatewaySnapshot {
 	enabled: boolean;
 	mode: "byok" | "relay";
@@ -492,6 +515,7 @@ export interface ProxyGatewaySnapshot {
 	};
 	models: ProxyModelStat[];
 	recentRedactions: RedactionAuditEntry[];
+	recentRequests: ProxyRequestLogEntry[];
 }
 
 function medianOf(nums: number[]): number | null {
@@ -728,6 +752,7 @@ export class LocalProxy {
 	private totalBlocked = 0;
 	private totalRedacted = 0;
 	private readonly recentRedactions: RedactionAuditEntry[] = [];
+	private readonly recentRequests: ProxyRequestLogEntry[] = [];
 	private readonly modelAcc = new Map<
 		string,
 		{
@@ -809,6 +834,7 @@ export class LocalProxy {
 			pool: this.keyPool.status(),
 			models,
 			recentRedactions: [...this.recentRedactions],
+			recentRequests: [...this.recentRequests],
 		};
 	}
 
@@ -816,6 +842,11 @@ export class LocalProxy {
 		this.totalRedacted += entry.count;
 		this.recentRedactions.unshift(entry);
 		if (this.recentRedactions.length > 30) this.recentRedactions.length = 30;
+	}
+
+	private recordRequestLog(entry: ProxyRequestLogEntry): void {
+		this.recentRequests.unshift(entry);
+		if (this.recentRequests.length > 50) this.recentRequests.length = 50;
 	}
 
 	private recordModelMetric(args: {
@@ -1054,6 +1085,26 @@ export class LocalProxy {
 						});
 						if (action === "block") {
 							this.totalBlocked++;
+							this.recordRequestLog({
+								at: now(),
+								agent: meta.agent,
+								protocol: route.protocol,
+								poolId: route.poolId,
+								...(requestedModel ? { requestedModel } : {}),
+								targetLabel: "privacy-guard",
+								status: 403,
+								ok: false,
+								bridged: false,
+								retries: 0,
+								redactedCount,
+								blocked: true,
+								durationMs: 0,
+								ttftMs: null,
+								tps: null,
+								inputTokens: 0,
+								outputTokens: 0,
+								cacheReadTokens: 0,
+							});
 							res.writeHead(403, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
 							res.end(
 								protocolErrorBody(
@@ -1429,6 +1480,27 @@ export class LocalProxy {
 			usage,
 			costUsd,
 			retries,
+		});
+		this.recordRequestLog({
+			at: endedAt,
+			agent: meta.agent,
+			protocol: route.protocol,
+			poolId,
+			...(requestedModel ? { requestedModel } : {}),
+			...(usedModel ? { targetModel: usedModel } : {}),
+			targetLabel: winningCandidate?.label ?? poolId,
+			status: finalResponse.status,
+			ok: finalResponse.ok,
+			bridged: usedBridge,
+			retries,
+			redactedCount,
+			durationMs,
+			ttftMs,
+			tps,
+			inputTokens: usage.input,
+			outputTokens: usage.output,
+			cacheReadTokens: usage.cacheRead ?? 0,
+			...(costUsd !== undefined ? { costUsd } : {}),
 		});
 		if (meta.callId && costUsd !== undefined && costUsd > 0) {
 			const prev = this.activeUsage.get(meta.callId) ?? { costUsd: 0, events: 0 };

@@ -2,7 +2,7 @@
 import { closeDrawer } from "./drawer.js";
 import { buildRuns, connect, pendingChanges, runningJobs, store, subscribe } from "./store.js";
 import { noteSlots } from "./ticket.js";
-import { $, $$, FAILURE_LABEL, copy, post, toast } from "./util.js";
+import { $, $$, FAILURE_LABEL, confirmDialog, copy, post, toast } from "./util.js";
 import { VIEWS } from "./views.js";
 import "./conversations.js";
 
@@ -74,8 +74,17 @@ function renderChrome() {
 			return tasks.length ? `${tasks.length} 活跃` : "";
 		})(),
 		topology: runningJobs().length ? `后台 ${runningJobs().length}` : "",
+		gateway: (() => {
+			const ps = state?.proxyStatus;
+			if (!ps?.enabled) return "";
+			const cooled = ps.pool?.cooledKeys?.length ?? 0;
+			return cooled > 0 ? `冷却 ${cooled}` : "运行";
+		})(),
 	};
-	for (const [k, v] of Object.entries(counts)) $(`[data-count="${k}"]`).textContent = v ? String(v) : "";
+	for (const [k, v] of Object.entries(counts)) {
+		const el = $(`[data-count="${k}"]`);
+		if (el) el.textContent = v ? String(v) : "";
+	}
 }
 
 subscribe((kind, payload) => {
@@ -111,7 +120,23 @@ $("#stopBtn").addEventListener("click", async () => {
 	}
 });
 $("#resetBtn").addEventListener("click", async () => {
-	if (!confirm("只重置当前总控上下文？记录仍保留在当前对话中，任务和用量不会分开。需要独立聊天与后台数据，请取消后点“新对话”。")) return;
+	const choice = await confirmDialog({
+		title: "重置当前总控上下文",
+		message: "将总控模型（总调度）的本轮对话记忆清零，相当于在聊天里发一次“忘记刚才说的、重新开始”。",
+		details: [
+			"会重置：总控下一条消息不再携带之前的上下文（可省 Token、摆脱跑偏或上游内容拦截）。",
+			"会保留：当前对话的聊天记录、派工明细、待合并改动与用量统计都会留在当前会话中。",
+			"如果你想另起一套完全独立的会话和后台数据，可以点左下角的“改为新建对话”。",
+		],
+		confirmText: "确认重置上下文",
+		cancelText: "取消",
+		altText: "改为新建对话",
+	});
+	if (choice === "alt") {
+		$("#sideNewConversationBtn")?.click();
+		return;
+	}
+	if (!choice) return;
 	try {
 		await post("/api/reset", { expectedSession: store.state?.conversation?.id });
 		toast("已开始新的上下文");

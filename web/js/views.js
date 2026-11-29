@@ -15,6 +15,8 @@ import {
 	STATUS_LABEL,
 	agentColor,
 	ago,
+	confirmDialog,
+	copy,
 	duration,
 	el,
 	esc,
@@ -498,7 +500,14 @@ function project() {
 				const applyIntBtn = target.closest("[data-int-apply]");
 				if (applyIntBtn) {
 					const id = applyIntBtn.dataset.intApply;
-					if (!confirm(`确认将联合集成 #${id} 合并到主目录？操作只写工作区文件，不自动 commit。`)) return;
+					if (
+						!(await confirmDialog({
+							title: `合并联合集成 #${id}`,
+							message: "确认将该联合集成的改动应用到主工作目录？",
+							details: ["仅写入本地工作区文件，不会自动执行 git commit 或推送。"],
+							confirmText: "确认合并",
+						}))
+					) return;
 					applyIntBtn.disabled = true;
 					try { await runControlAction(`/api/changes/${encodeURIComponent(id)}/apply`, {}, `联合集成 #${id} 已应用到主目录`); }
 					catch (err) { toast(err.message); applyIntBtn.disabled = false; }
@@ -507,7 +516,15 @@ function project() {
 				const cancelIntBtn = target.closest("[data-int-cancel]");
 				if (cancelIntBtn) {
 					const id = cancelIntBtn.dataset.intCancel;
-					if (!confirm(`确认取消联合集成 #${id}？来源分支改动会保留。`)) return;
+					if (
+						!(await confirmDialog({
+							title: `取消联合集成 #${id}`,
+							message: "确认取消本次联合集成任务？",
+							details: ["各成员来源分支上的已有改动会保留，不会被删除。"],
+							confirmText: "确认取消",
+							danger: true,
+						}))
+					) return;
 					cancelIntBtn.disabled = true;
 					try { await runControlAction(`/api/integrations/${encodeURIComponent(id)}/cancel`, {}, `已取消联合集成 #${id}`); }
 					catch (err) { toast(err.message); cancelIntBtn.disabled = false; }
@@ -1582,4 +1599,434 @@ function config() {
 	};
 }
 
-export const VIEWS = { overview, project, dag, topology, runs, dispatches, changes, agents, conventions, sessions, usage, config };
+function gateway() {
+	let root;
+	let currency = "USD";
+	let chartMode = "tokens";
+	let reqFilter = "all";
+
+	const fmtCost = (usd) => {
+		if (usd === undefined || usd === null) return "—";
+		if (usd === 0) return currency === "CNY" ? "¥0" : "$0";
+		const v = currency === "CNY" ? usd * 7.2 : usd;
+		const sym = currency === "CNY" ? "¥" : "$";
+		return v < 0.01 ? `${sym}${v.toFixed(4)}` : `${sym}${v.toFixed(2)}`;
+	};
+
+	const renderActivitySvg = (requests) => {
+		const series = requests.slice(0, 24).reverse();
+		if (!series.length) {
+			return `<div class="gw-chart-empty"><div class="empty-inline"><span class="dot"></span>发生代理请求后，这里会实时绘制近 24 次请求的${chartMode === "tokens" ? " Token 吞吐量" : "首字 / 响应延迟"}柱状图。</div></div>`;
+		}
+		const vals = series.map((r) => (chartMode === "tokens" ? (r.inputTokens ?? 0) + (r.outputTokens ?? 0) + (r.cacheReadTokens ?? 0) : r.ttftMs ?? r.durationMs ?? 0));
+		const maxVal = Math.max(1, ...vals);
+		const peakVal = Math.max(...vals);
+		const w = 520;
+		const h = 152;
+		const padL = 6;
+		const padR = 6;
+		const padT = 14;
+		const padB = 22;
+		const plotW = w - padL - padR;
+		const plotH = h - padT - padB;
+		const slotW = plotW / Math.max(1, series.length);
+		const barW = Math.max(6, Math.min(22, slotW * 0.68));
+		const colorFor = (r) => {
+			if (!r.ok || r.blocked) return "var(--danger)";
+			if ((r.retries ?? 0) > 0) return "var(--lead)";
+			if (r.bridged) return "var(--run)";
+			return "var(--signal)";
+		};
+		const bars = series
+			.map((r, i) => {
+				const v = vals[i];
+				const bh = Math.max(v > 0 ? 4 : 2, Math.round((v / maxVal) * plotH));
+				const x = (padL + i * slotW + (slotW - barW) / 2).toFixed(1);
+				const y = (padT + plotH - bh).toFixed(1);
+				const fill = colorFor(r);
+				const modelName = r.targetModel ?? r.requestedModel ?? r.poolId ?? "-";
+				const metricLabel = chartMode === "tokens" ? `${num(v)} tokens` : `${num(v)} ms`;
+				const tip = `${stamp(r.at)} · ${AGENT_LABEL[r.agent] ?? r.agent} · ${modelName} · ${r.status} · ${metricLabel}${r.retries ? ` · 切流×${r.retries}` : ""}${r.bridged ? " · 桥接" : ""}`;
+				return `<g class="gw-bar-g">
+					<rect x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${bh}" rx="3" fill="${fill}" opacity="0.9"><title>${esc(tip)}</title></rect>
+				</g>`;
+			})
+			.join("");
+		const gridY1 = padT;
+		const gridY2 = Math.round(padT + plotH / 2);
+		const gridY3 = padT + plotH;
+		const firstTime = stamp(series[0].at);
+		const lastTime = stamp(series[series.length - 1].at);
+		const peakText = chartMode === "tokens" ? `峰值 ${num(peakVal)} tok` : `峰值 ${num(peakVal)} ms`;
+		return `
+			<div class="gw-chart-wrap">
+				<div class="gw-chart-peak mono">${esc(peakText)}</div>
+				<svg class="gw-chart-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="近期请求趋势">
+					<line x1="${padL}" y1="${gridY1}" x2="${w - padR}" y2="${gridY1}" stroke="var(--line)" stroke-dasharray="3 3" />
+					<line x1="${padL}" y1="${gridY2}" x2="${w - padR}" y2="${gridY2}" stroke="var(--line)" stroke-dasharray="3 3" />
+					<line x1="${padL}" y1="${gridY3}" x2="${w - padR}" y2="${gridY3}" stroke="var(--line-strong)" />
+					${bars}
+					<text x="${padL}" y="${h - 5}" fill="var(--muted)" font-size="10" font-family="var(--font-mono)">${esc(firstTime)}</text>
+					<text x="${w - padR}" y="${h - 5}" text-anchor="end" fill="var(--muted)" font-size="10" font-family="var(--font-mono)">${esc(lastTime)}</text>
+				</svg>
+				<div class="gw-legend">
+					<span><i style="background:var(--signal)"></i>正常路由</span>
+					<span><i style="background:var(--run)"></i>协议桥接</span>
+					<span><i style="background:var(--lead)"></i>429 切流</span>
+					<span><i style="background:var(--danger)"></i>异常 / 拦截</span>
+				</div>
+			</div>`;
+	};
+
+	const renderTokenDonut = (models, requests) => {
+		const src = models.length ? models : requests;
+		const input = src.reduce((s, x) => s + (x.inputTokens ?? 0), 0);
+		const cache = src.reduce((s, x) => s + (x.cacheReadTokens ?? 0), 0);
+		const output = src.reduce((s, x) => s + (x.outputTokens ?? 0), 0);
+		const total = input + cache + output;
+		const promptTotal = input + cache;
+		const hitPct = promptTotal > 0 ? Math.round((cache / promptTotal) * 100) : null;
+		const r = 42;
+		const c = 2 * Math.PI * r;
+		const segs = [
+			{ key: "cache", label: "缓存命中", val: cache, color: "var(--ok)" },
+			{ key: "input", label: "新增输入", val: input, color: "var(--signal)" },
+			{ key: "output", label: "模型输出", val: output, color: "var(--run)" },
+		];
+		let offset = 0;
+		const arcs =
+			total > 0
+				? segs
+						.filter((s) => s.val > 0)
+						.map((s) => {
+							const len = (s.val / total) * c;
+							const arc = `<circle cx="60" cy="60" r="${r}" fill="none" stroke="${s.color}" stroke-width="14" stroke-dasharray="${len.toFixed(2)} ${c.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 60 60)"><title>${s.label}: ${num(s.val)} (${Math.round((s.val / total) * 100)}%)</title></circle>`;
+							offset += len;
+							return arc;
+						})
+						.join("")
+				: "";
+
+		const topModels = [...models].sort((a, b) => (b.inputTokens + b.outputTokens + b.cacheReadTokens) - (a.inputTokens + a.outputTokens + a.cacheReadTokens) || b.requests - a.requests).slice(0, 4);
+		const maxModelVol = Math.max(1, ...topModels.map((m) => m.inputTokens + m.outputTokens + m.cacheReadTokens || m.requests));
+		const modelBarsHtml = topModels.length
+			? `<div class="gw-model-bars">${topModels
+					.map((m) => {
+						const vol = m.inputTokens + m.outputTokens + m.cacheReadTokens || m.requests;
+						const pct = Math.max(6, Math.round((vol / maxModelVol) * 100));
+						return `<div class="gw-model-bar-row">
+							<span class="mono gw-model-name" title="${esc(m.model)}">${esc(m.model)}</span>
+							<span class="gw-bar-track"><i class="gw-bar-fill" style="width:${pct}%"></i></span>
+							<span class="mono muted">${num(m.requests)}次 · ${fmtCost(m.costUsd)}</span>
+						</div>`;
+					})
+					.join("")}</div>`
+			: "";
+
+		return `
+			<div class="gw-donut-wrap">
+				<svg class="gw-donut-svg" viewBox="0 0 120 120" role="img" aria-label="Token 构成与缓存占比">
+					<circle cx="60" cy="60" r="${r}" fill="none" stroke="var(--panel-2)" stroke-width="14" />
+					${arcs}
+					<text x="60" y="57" text-anchor="middle" fill="var(--ink)" font-size="16" font-weight="700" font-family="var(--font-mono)">${hitPct === null ? (total > 0 ? num(total) : "—") : `${hitPct}%`}</text>
+					<text x="60" y="73" text-anchor="middle" fill="var(--muted)" font-size="9.5">${hitPct === null ? "总 Tokens" : "缓存命中率"}</text>
+				</svg>
+				<div class="gw-donut-legend">
+					${segs
+						.map((s) => {
+							const share = total > 0 ? `${Math.round((s.val / total) * 100)}%` : "—";
+							return `<div class="gw-donut-row">
+								<span class="gw-donut-key"><i style="background:${s.color}"></i>${s.label}</span>
+								<span class="mono">${num(s.val)} <span class="muted">(${share})</span></span>
+							</div>`;
+						})
+						.join("")}
+				</div>
+			</div>
+			${modelBarsHtml}`;
+	};
+
+	const render = () => {
+		if (!root) return;
+		const s = store.state;
+		if (!s) {
+			root.innerHTML = `<div class="empty"><span class="dot"></span>等待网关状态…</div>`;
+			return;
+		}
+		const ps = s.proxyStatus ?? {};
+		const totals = ps.totals ?? { requests: 0, retries: 0, blocked: 0, redacted: 0 };
+		const cooled = ps.pool?.cooledKeys ?? [];
+		const channels = ps.pool?.channels ?? [];
+		const accounts = ps.discoveredAccounts ?? [];
+		const models = ps.models ?? [];
+		const redactions = ps.recentRedactions ?? [];
+		const requests = ps.recentRequests ?? [];
+		const groups = Object.entries(ps.groups ?? {});
+
+		const totalTokens = models.reduce((sum, m) => sum + (m.inputTokens ?? 0) + (m.outputTokens ?? 0) + (m.cacheReadTokens ?? 0), 0) || requests.reduce((sum, r) => sum + (r.inputTokens ?? 0) + (r.outputTokens ?? 0) + (r.cacheReadTokens ?? 0), 0);
+		const totalCacheRead = models.reduce((sum, m) => sum + (m.cacheReadTokens ?? 0), 0) || requests.reduce((sum, r) => sum + (r.cacheReadTokens ?? 0), 0);
+		const totalPromptIn = (models.reduce((sum, m) => sum + (m.inputTokens ?? 0), 0) || requests.reduce((sum, r) => sum + (r.inputTokens ?? 0), 0)) + totalCacheRead;
+		const overallCacheHit = totalPromptIn > 0 ? Math.round((totalCacheRead / totalPromptIn) * 100) : null;
+		const totalCostUsd = models.length ? models.reduce((sum, m) => sum + (m.costUsd ?? 0), 0) : requests.reduce((sum, r) => sum + (r.costUsd ?? 0), 0);
+
+		const maxTtft = Math.max(1, ...models.map((m) => m.medianTtftMs ?? 0));
+		const maxTps = Math.max(1, ...models.map((m) => m.medianTps ?? 0));
+
+		const filteredRequests = requests.filter((r) => {
+			if (reqFilter === "failover") return (r.retries ?? 0) > 0;
+			if (reqFilter === "bridged") return Boolean(r.bridged);
+			if (reqFilter === "error") return !r.ok || Boolean(r.blocked);
+			return true;
+		});
+
+		const groupHtml = groups.length
+			? groups
+					.map(
+						([proto, g]) => `<div class="gw-group-card">
+							<div class="gw-group-head">
+								<strong class="mono">${esc(proto)}</strong>
+								<span class="pill" data-s="${g.strategy === "order" ? "pending" : "done"}">${g.strategy === "order" ? "主备容灾 order" : "粘性轮转 rotate"}</span>
+							</div>
+							<div class="gw-target-list">${(g.targets ?? [])
+								.map(
+									(t, i) => `<div class="gw-target-item">
+										<span><b class="mono">#${i + 1}</b> ${esc(t.name)} <span class="muted">(${esc(t.protocol)})</span></span>
+										<span class="mono muted">${esc(t.host)}${t.model ? ` · ${esc(t.model)}` : ""}${t.keyCount ? ` · ${t.keyCount} Key` : ""}</span>
+									</div>`,
+								)
+								.join("")}</div>
+						</div>`,
+					)
+					.join("")
+			: `<div class="empty-inline"><span class="dot"></span>暂未配置自定义 proxy.groups；请求将按默认 protocol upstream / Key 池路由。</div>`;
+
+		const accHtml = accounts.length
+			? accounts
+					.map(
+						(a) => `<div class="gw-acc-card">
+							<div class="gw-acc-head">
+								<strong>${esc(AGENT_LABEL[a.provider] ?? a.provider)}</strong>
+								<span class="pill" data-s="${a.detected ? "done" : "aborted"}">${a.detected ? esc(a.authMode) : "未检测到"}</span>
+							</div>
+							<div class="mono muted" style="font-size:12px">${a.detected ? `${esc(a.source)}${a.keyCount > 1 ? ` · ${a.keyCount} Key 池` : ""}` : "未扫描到本机登录态或配置文件"}</div>
+						</div>`,
+					)
+					.join("")
+			: `<div class="empty-inline"><span class="dot"></span>本机账号扫描已关闭。</div>`;
+
+		root.innerHTML = `
+			<section class="gw-hero">
+				<div class="gw-hero-meta">
+					<div class="gw-badges">
+						<span class="pill" data-s="${ps.enabled ? "done" : "aborted"}">${ps.enabled ? "本地网关运行中" : "网关未启用"}</span>
+						<span class="pill" data-s="${ps.mode === "relay" ? "running" : "pending"}">${ps.mode === "relay" ? "Hosted Relay 托管中转" : "BYOK 多 Key 粘性轮转"}</span>
+						${ps.bridgeEnabled ? `<span class="pill" data-s="done">Claude↔OpenAI 桥接已开</span>` : ""}
+						<span class="pill" data-s="${ps.redactEnabled ? "done" : "aborted"}">出站脱敏：${esc(ps.redactAction ?? "mask")}</span>
+					</div>
+					<div class="mono muted" style="font-size:12.5px">
+						${ps.listenUrl ? `监听地址：<b>${esc(ps.listenUrl)}</b>` : "未启动回环监听"}
+						${ps.relayUrl ? ` · 云端中转：${esc(ps.relayUrl)}` : ""}
+						${ps.compactModel ? ` · 压缩降级模型：${esc(ps.compactModel)}` : ""}
+						${ps.modelMapCount ? ` · modelMap ${ps.modelMapCount} 条` : ""}
+					</div>
+				</div>
+				<div class="row-actions">
+					<div class="seg" data-gw-currency="1">${segButtons([["USD", "$ USD"], ["CNY", "¥ CNY"]], currency)}</div>
+					${ps.listenUrl ? `<button type="button" class="ghost-btn tiny" data-copy-url="${esc(ps.listenUrl)}">复制网关地址</button>` : ""}
+					<button type="button" class="primary-btn" data-gw-onboard="1">配置 / 切换网关方案</button>
+				</div>
+			</section>
+
+			<div class="kpis kpis-4">
+				<div class="kpi"><div class="kpi-top"><span class="kpi-label">网关请求</span></div><strong>${num(totals.requests)}</strong><span class="kpi-sub">故障切流 / 重试 ${num(totals.retries)} 次</span></div>
+				<div class="kpi"><div class="kpi-top"><span class="kpi-label">网关估算花费</span></div><strong>${fmtCost(totalCostUsd)}</strong><span class="kpi-sub">累计吞吐 ${num(totalTokens)} tokens</span></div>
+				<div class="kpi"><div class="kpi-top"><span class="kpi-label">提示词缓存命中</span></div><strong>${overallCacheHit === null ? "—" : `${overallCacheHit}%`}</strong><span class="kpi-sub">缓存读 ${num(totalCacheRead)} tokens</span></div>
+				<div class="kpi"><div class="kpi-top"><span class="kpi-label">通道健康与隐私防线</span></div><strong>${cooled.length ? `${num(cooled.length)} 冷却中` : "全健康"}</strong><span class="kpi-sub">粘性 ${num(ps.pool?.activeStickyCount ?? 0)} · 脱敏 ${num(totals.redacted)} · 拦截 ${num(totals.blocked)}</span></div>
+			</div>
+
+			<section class="gw-viz-grid" style="margin-top:14px">
+				<article class="card">
+					<header class="card-head">
+						<div class="card-heading">
+							<h2 class="card-title">近期请求趋势（近 24 笔）</h2>
+							<div class="card-sub">按时间从左到右展示网关请求${chartMode === "tokens" ? "吞吐规模" : "首字 / 响应延迟"}</div>
+						</div>
+						<div class="seg" data-gw-chart="1">${segButtons([["tokens", "Token"], ["latency", "延迟 ms"]], chartMode)}</div>
+					</header>
+					<div class="card-body">${renderActivitySvg(requests)}</div>
+				</article>
+				<article class="card">
+					<header class="card-head">
+						<div class="card-heading">
+							<h2 class="card-title">Token 构成与模型分布</h2>
+							<div class="card-sub">新增输入、提示词缓存与输出占比及主力模型份额</div>
+						</div>
+						<span class="card-note">${models.length ? `${models.length} 个模型` : "暂无模型汇总"}</span>
+					</header>
+					<div class="card-body">${renderTokenDonut(models, requests)}</div>
+				</article>
+			</section>
+
+			<section class="card" style="margin-top:14px">
+				<header class="card-head"><h2 class="card-title">多通道路由策略与健康仪</h2><span class="card-note">绝不存储或透出明文密钥</span></header>
+				<div class="card-body" style="display:grid;gap:14px">
+					<div class="gw-groups">${groupHtml}</div>
+					${
+						channels.length
+							? `<div class="table-wrap"><table class="table">
+								<thead><tr><th>通道池</th><th>目标</th><th>协议</th><th>健康度（成功率）</th><th>状态</th><th class="num">成功 / 失败</th><th class="num">切流接管</th></tr></thead>
+								<tbody>${channels
+									.map((ch) => {
+										const totalCh = (ch.successes ?? 0) + (ch.failures ?? 0);
+										const rate = totalCh > 0 ? Math.round(((ch.successes ?? 0) / totalCh) * 100) : 100;
+										const meterCls = !ch.healthy ? "cool" : rate < 75 ? "warn" : "ok";
+										return `<tr>
+											<td class="mono">${esc(ch.poolId)}</td>
+											<td>${esc(ch.label)}</td>
+											<td class="mono">${esc(ch.protocol)}</td>
+											<td><div class="gw-meter"><span class="gw-meter-track"><i class="gw-meter-fill ${meterCls}" style="width:${rate}%"></i></span><span class="mono">${rate}%</span></div></td>
+											<td>${ch.healthy ? `<span class="pill" data-s="done">健康</span>` : `<span class="pill" data-s="pending">冷却 ${ch.remainingSec}s</span>`}</td>
+											<td class="num mono"><span class="ok-t">${num(ch.successes)}</span> / <span class="${ch.failures ? "err-t" : "muted"}">${num(ch.failures)}</span></td>
+											<td class="num mono">${num(ch.failovers)}</td>
+										</tr>`;
+									})
+									.join("")}</tbody>
+							</table></div>`
+							: ""
+					}
+				</div>
+			</section>
+
+			<section class="card" style="margin-top:14px">
+				<header class="card-head">
+					<div class="card-heading">
+						<h2 class="card-title">路由决策实时流水</h2>
+						<div class="card-sub">记录最近 50 笔路由结果、模型重写、协议桥接、429 切流与实测速率（不含明文载荷）</div>
+					</div>
+					<div class="seg" data-gw-filter="1">${segButtons([["all", `全部 (${requests.length})`], ["failover", "故障切流"], ["bridged", "协议桥接"], ["error", "异常 / 拦截"]], reqFilter)}</div>
+				</header>
+				<div class="card-body">
+					${
+						filteredRequests.length
+							? `<div class="table-wrap"><table class="table">
+								<thead><tr><th>时间</th><th>成员</th><th>模型路由与标记</th><th>上游目标</th><th>状态</th><th class="num">首字 / 速率</th><th class="num hide-sm">Tokens / 缓存</th><th class="num">花费</th></tr></thead>
+								<tbody>${filteredRequests
+									.slice(0, 30)
+									.map((r) => {
+										const reqM = r.requestedModel ?? "";
+										const tgtM = r.targetModel ?? "";
+										const routeText = reqM && tgtM && reqM !== tgtM ? `${reqM} → ${tgtM}` : tgtM || reqM || r.poolId;
+										const tags = [
+											r.bridged ? `<span class="gw-tag bridge">桥接</span>` : "",
+											r.retries ? `<span class="gw-tag failover">切流×${r.retries}</span>` : "",
+											r.redactedCount ? `<span class="gw-tag redact">脱敏×${r.redactedCount}</span>` : "",
+											r.blocked ? `<span class="gw-tag block">拦截</span>` : "",
+										]
+											.filter(Boolean)
+											.join("");
+										const stPill = r.ok ? "done" : r.status === 429 || r.status === 403 ? "pending" : "error";
+										const tokTotal = (r.inputTokens ?? 0) + (r.outputTokens ?? 0) + (r.cacheReadTokens ?? 0);
+										const perf = r.ttftMs != null || r.tps != null ? `${r.ttftMs != null ? `${num(r.ttftMs)}ms` : "—"} / ${r.tps != null ? `${r.tps}t/s` : "—"}` : `${num(r.durationMs)}ms`;
+										return `<tr>
+											<td class="mono muted">${esc(stamp(r.at))}</td>
+											<td>${agentTag(r.agent)}</td>
+											<td><span class="mono">${esc(routeText)}</span>${tags ? ` <span class="gw-tags">${tags}</span>` : ""}</td>
+											<td class="mono">${esc(r.targetLabel)} <span class="muted">(${esc(r.protocol)})</span></td>
+											<td><span class="pill" data-s="${stPill}">${r.status}</span></td>
+											<td class="num mono">${perf}</td>
+											<td class="num mono hide-sm">${tokTotal ? `${num(tokTotal)}${r.cacheReadTokens ? ` <span class="ok-t">(命中${num(r.cacheReadTokens)})</span>` : ""}` : "—"}</td>
+											<td class="num mono">${fmtCost(r.costUsd)}</td>
+										</tr>`;
+									})
+									.join("")}</tbody>
+							</table></div>`
+							: `<div class="empty-inline"><span class="dot"></span>${requests.length ? "当前筛选条件下暂无匹配记录。" : "暂无网关路由流水；启用网关并发起一次成员调用后将在此实时显示。"}</div>`
+					}
+				</div>
+			</section>
+
+			<section class="card" style="margin-top:14px">
+				<header class="card-head"><h2 class="card-title">本机已发现方案</h2><span class="card-note">仅显示探测来源与密钥个数</span></header>
+				<div class="card-body"><div class="gw-accounts">${accHtml}</div></div>
+			</section>
+
+			<section class="card" style="margin-top:14px">
+				<header class="card-head"><h2 class="card-title">模型速率与出站脱敏审计</h2></header>
+				<div class="card-body">
+					${
+						models.length
+							? `<div class="table-wrap"><table class="table">
+								<thead><tr><th>网关模型</th><th class="num">请求</th><th>TTFT 中位</th><th>TPS 中位</th><th class="num">缓存命中</th><th class="num hide-sm">输入 / 输出</th><th class="num">估算花费</th></tr></thead>
+								<tbody>${models
+									.map((m) => {
+										const ttftPct = m.medianTtftMs != null ? Math.max(8, Math.round((m.medianTtftMs / maxTtft) * 100)) : 0;
+										const tpsPct = m.medianTps != null ? Math.max(8, Math.round((m.medianTps / maxTps) * 100)) : 0;
+										return `<tr>
+											<td class="mono">${esc(m.model)}</td>
+											<td class="num mono">${num(m.requests)}${m.errors ? ` <span class="err-t">(${m.errors}错)</span>` : ""}</td>
+											<td class="cell-bar">${m.medianTtftMs == null ? "—" : `<span class="inline-bar"><i style="width:${ttftPct}%;background:var(--lead)"></i></span><span class="mono">${num(m.medianTtftMs)}ms</span>`}</td>
+											<td class="cell-bar">${m.medianTps == null ? "—" : `<span class="inline-bar"><i style="width:${tpsPct}%;background:var(--ok)"></i></span><span class="mono">${m.medianTps} t/s</span>`}</td>
+											<td class="num mono">${m.cacheHitRate == null ? "—" : `${m.cacheHitRate}%`}</td>
+											<td class="num mono hide-sm">${num(m.inputTokens)} / ${num(m.outputTokens)}</td>
+											<td class="num mono">${m.costUsd ? fmtCost(m.costUsd) : "—"}</td>
+										</tr>`;
+									})
+									.join("")}</tbody>
+							</table></div>`
+							: `<div class="empty-inline"><span class="dot"></span>启用网关并发生模型请求后，这里会展示实测首字延迟、生成速率与缓存命中率。</div>`
+					}
+					${
+						redactions.length
+							? `<div class="table-wrap" style="margin-top:12px"><table class="table">
+								<thead><tr><th>时间</th><th>成员</th><th>协议</th><th>策略</th><th class="num">命中数</th><th>识别类型（不含明文）</th></tr></thead>
+								<tbody>${redactions.slice(0, 12).map((r) => `<tr><td class="mono">${esc(stamp(r.at))}</td><td>${agentTag(r.agent)}</td><td class="mono">${esc(r.protocol)}</td><td><span class="pill" data-s="${r.action === "block" ? "error" : "pending"}">${esc(r.action)}</span></td><td class="num mono">${num(r.count)}</td><td class="mono">${esc(r.kinds.join(", "))}</td></tr>`).join("")}</tbody>
+							</table></div>`
+							: ""
+					}
+				</div>
+			</section>
+		`;
+	};
+
+	return {
+		title: "本地网关",
+		sub: "多通道路由决策、Token 缓存分布、429 容灾健康度与实测速率",
+		mount(el) {
+			root = el;
+			root.addEventListener("click", (e) => {
+				const target = e.target instanceof Element ? e.target : null;
+				if (!target) return;
+				const curBtn = target.closest("[data-gw-currency] button");
+				if (curBtn) {
+					currency = curBtn.dataset.k === "CNY" ? "CNY" : "USD";
+					render();
+					return;
+				}
+				const chartBtn = target.closest("[data-gw-chart] button");
+				if (chartBtn) {
+					chartMode = chartBtn.dataset.k === "latency" ? "latency" : "tokens";
+					render();
+					return;
+				}
+				const filterBtn = target.closest("[data-gw-filter] button");
+				if (filterBtn) {
+					reqFilter = filterBtn.dataset.k || "all";
+					render();
+					return;
+				}
+				if (target.closest("[data-gw-onboard]")) {
+					openOnboardingWizard();
+					return;
+				}
+				const cp = target.closest("[data-copy-url]");
+				if (cp) copy(cp.dataset.copyUrl);
+			});
+			render();
+		},
+		update(kind) {
+			if (kind === "state" || kind === "all") render();
+		},
+	};
+}
+
+export const VIEWS = { overview, gateway, project, dag, topology, runs, dispatches, changes, agents, conventions, sessions, usage, config };

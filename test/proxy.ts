@@ -587,14 +587,18 @@ try {
 				"compactModel 生效且 OpenAI tool_calls SSE 流完整转为 Anthropic tool_use SSE 事件",
 			);
 
-			// 验证观测快照（TTFT、TPS、缓存命中率、脱敏审计）
+			// 验证观测快照（TTFT、TPS、缓存命中率、脱敏审计与实时路由流水）
 			const snap = bridgeProxy.snapshot();
 			check(
 				snap.totals.requests === 2 &&
 					snap.totals.redacted >= 1 &&
 					snap.recentRedactions[0]?.action === "warn" &&
-					snap.models.some((m) => m.medianTtftMs !== null && m.medianTps !== null && m.cacheHitRate !== null),
-				"Proxy snapshot 记录 TTFT 中位、TPS 中位、缓存命中率与仅元数据脱敏审计",
+					snap.models.some((m) => m.medianTtftMs !== null && m.medianTps !== null && m.cacheHitRate !== null) &&
+					snap.recentRequests.length === 2 &&
+					snap.recentRequests.every((r) => r.bridged === true && r.ok === true && r.status === 200) &&
+					snap.recentRequests.some((r) => r.requestedModel === "claude-sonnet-5-5" && r.targetModel === "deepseek-reasoner") &&
+					!JSON.stringify(snap.recentRequests).includes(warnSecret),
+				"Proxy snapshot 记录 TTFT 中位、TPS 中位、缓存命中率、仅元数据脱敏审计与桥接路由流水（零明文）",
 			);
 		} finally {
 			await bridgeSrv.close();
@@ -667,11 +671,16 @@ try {
 			const stateRes = await fetch(`${admin.url}/api/state`);
 			const stateJson = (await stateRes.json()) as any;
 			const stateText = JSON.stringify(stateJson.proxyStatus);
+			const recentReqs = (stateJson.proxyStatus?.recentRequests ?? []) as any[];
 			check(
 				stateJson.proxyStatus?.totals?.blocked === 1 &&
 					stateJson.proxyStatus?.discoveredAccounts?.length > 0 &&
-					!stateText.includes("relay-member-secret-777"),
-				"/api/state 透出 proxyStatus（含统计/脱敏审计/发现账号）且零明文凭据泄漏",
+					recentReqs.length === 2 &&
+					recentReqs.some((r) => r.status === 403 && r.blocked === true && r.ok === false && r.targetLabel === "privacy-guard") &&
+					recentReqs.some((r) => r.status === 200 && r.ok === true && r.agent === "deepseek") &&
+					!stateText.includes("relay-member-secret-777") &&
+					!stateText.includes("secret-block-me"),
+				"/api/state 透出 proxyStatus（含统计/脱敏审计/发现账号/拦截与放行路由流水）且零明文凭据泄漏",
 			);
 		} finally {
 			delete process.env.LEMMA_RELAY_MEMBER_TOK;
@@ -769,8 +778,9 @@ try {
 					oaiHits[2]!.headers.authorization === oaiHits[0]!.headers.authorization &&
 					(poolSnap.pool.channels?.length ?? 0) >= 3 &&
 					poolSnap.pool.channels.some((c) => c.failovers > 0) &&
+					poolSnap.recentRequests.some((r) => r.retries >= 1 && r.bridged === true && r.ok === true && r.targetModel === "deepseek-chat") &&
 					!JSON.stringify(poolSnap.pool.channels).includes("sk-backup-ds-key"),
-				"proxy.groups rotate 在不同会话间轮转、同会话保持粘性，且 channels 统计记录健康/冷却/切流计数（零明文密钥）",
+				"proxy.groups rotate 在不同会话间轮转、同会话保持粘性，且 channels 与 recentRequests 记录切流/桥接计数（零明文密钥）",
 			);
 		} finally {
 			await gSrv.close();

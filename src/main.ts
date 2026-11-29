@@ -358,6 +358,7 @@ async function printBanner() {
 		proxyEnabled: Boolean(config.proxy?.enabled),
 	})) log(line);
 	log(c.cyan(`会话：${sessionId} · ${sessionCatalog.get(sessionId).title} · 总控 CID:${root.id}`));
+	if (admin) log(`${c.dim("后台网页：")}${c.cyan(admin.url)}`);
 	log(c.dim(`总调度：${orchestrator.info?.type ?? config.orchestrator.type} · 配置文件：${configPath} · 会话存储：${config.storage}`));
 	for (const a of agents.filter((item) => !item.available)) {
 		log(`  ${c.red("○")} ${a.label ?? a.kind} (${a.kind}) — ${a.reason}`);

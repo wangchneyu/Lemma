@@ -2,7 +2,7 @@
 // 同一个成员的多条泳道 = 它开过的多个会话；时间条重叠 = 并行；虚线框 = 后台派工；虚线箭头 = 基于另一次改动开工。
 import { openDispatch } from "./drawer.js";
 import { runningJobs, store } from "./store.js";
-import { AGENT_LABEL, KINDS, agentColor, clipDisplay, duration, esc, getJson, money, post, short, stamp, toast } from "./util.js";
+import { AGENT_LABEL, KINDS, agentColor, clipDisplay, confirmDialog, duration, esc, getJson, money, post, short, stamp, toast } from "./util.js";
 
 const NS = "http://www.w3.org/2000/svg";
 const LANE_H = 34;
@@ -412,7 +412,15 @@ export function topology() {
 				const b = e.target instanceof Element ? e.target.closest("[data-cancel]") : null;
 				if (!b) return;
 				const id = b.dataset.cancel;
-				if (!confirm(`取消后台派工 ${id}？已有的改动会留在它的分支里，任务退回待办，总调度会收到通知。`)) return;
+				if (
+					!(await confirmDialog({
+						title: `取消后台派工 ${id}`,
+						message: "确认中止并取消该后台派工？",
+						details: ["成员在独立分支/worktree 里已产生的改动会保留，任务会退回待办并通知总调度。"],
+						confirmText: "确认取消派工",
+						danger: true,
+					}))
+				) return;
 				b.disabled = true;
 				try {
 					await post(`/api/jobs/${encodeURIComponent(id)}/cancel`);

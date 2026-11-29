@@ -796,6 +796,31 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 			proxyStatus: {
 				...app.proxy.snapshot(),
 				discoveredAccounts: discoverLocalAccounts(config),
+				redactAction: config.proxy?.redact.action ?? "mask",
+				redactEnabled: Boolean(config.proxy?.redact.enabled),
+				captureCli: config.proxy?.captureCli ?? { claude: true, codex: true, gemini: true },
+				compactModel: config.proxy?.compactModel ?? null,
+				modelMapCount: Object.keys(config.proxy?.modelMap ?? {}).length,
+				relayUrl: config.proxy?.mode === "relay" ? (config.proxy?.relay.url ?? null) : null,
+				groups: Object.fromEntries(
+					Object.entries(config.proxy?.groups ?? {}).map(([key, g]) => [
+						key,
+						{
+							strategy: g.strategy,
+							targets: g.targets.map((t) => {
+								let host = t.baseUrl;
+								try { host = new URL(t.baseUrl).host; } catch {}
+								return {
+									name: t.name ?? host,
+									protocol: t.protocol ?? (key === "anthropic" || key === "openai" || key === "gemini" ? key : "openai"),
+									host,
+									model: t.model ?? null,
+									keyCount: (t.apiKeys?.length ?? 0) + (t.credentials?.length ?? 0),
+								};
+							}),
+						},
+					]),
+				),
 			},
 			needsOnboarding: Boolean(orchestratorKeyWarning(config.orchestrator)),
 			onboardingPresets: ONBOARDING_PRESETS,

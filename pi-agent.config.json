@@ -1,59 +1,219 @@
 {
-	"orchestrator": {
-		"type": "anthropic-compatible",
-		"modelId": "claude-sonnet-5-5",
-		"discoverModels": true,
-		"apiKeyEnv": ["PI_ORCHESTRATOR_API_KEY"],
-		"apiKeyFromClaudeSettings": true,
-		"maxTurns": 40
-	},
-	"workdir": ".",
-	"storage": "./data/session.sqlite",
-	"isolation": { "enabled": true, "linkDirs": ["node_modules", ".venv", "venv"] },
-	"budget": { "perRunUsd": 3 },
-	"autonomy": {
-		"enabled": true,
-		"maxRepairAttempts": 2,
-		"resultMaxChars": 4000,
-		"checks": [
-			{ "name": "TypeScript 类型检查", "command": "node", "args": ["node_modules/typescript/bin/tsc", "-p", "."], "timeoutSeconds": 120 }
-		]
-	},
-	"agents": {
-		"claude": {
-			"enabled": true,
-			"extraArgs": ["--permission-mode", "acceptEdits", "--allowedTools", "Bash(npm test:*)", "Bash(npm run:*)", "Bash(npx:*)", "Bash(node:*)", "Bash(git init:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)"],
-			"defaultModel": "claude-sonnet-5-5",
-			"models": [
-				{ "id": "claude-haiku-5-5", "tier": "economy", "note": "简单、机械的活：查资料、改格式、写小段文档" },
-				{ "id": "claude-sonnet-5-5", "tier": "standard", "note": "日常默认：写代码、重构、审查" },
-				{ "id": "claude-opus-5-5", "tier": "premium", "note": "复杂设计、跨模块重构、疑难问题" }
-			],
-			"timeoutMinutes": 30
-		},
-		"codex": {
-			"enabled": true,
-			"extraArgs": ["-c", "sandbox_mode=\"workspace-write\""],
-			"defaultModel": "gpt-6.1-sol",
-			"models": [{ "id": "gpt-6.1-sol", "tier": "standard", "note": "实现功能、跑测试、调试" }],
-			"timeoutMinutes": 30
-		},
-		"gemini": {
-			"enabled": true,
-			"extraArgs": ["--approval-mode", "auto_edit", "--skip-trust"],
-			"defaultModel": "gemini-3.5-flash-lite",
-			"models": [{ "id": "gemini-3.5-flash-lite", "tier": "economy", "note": "通读大量文件、调研、给第二意见（免费档只有这个可用）" }],
-			"timeoutMinutes": 30
-		},
-		"deepseek": {
-			"enabled": true,
-			"defaultModel": "deepseek-flash",
-			"models": [
-				{ "id": "deepseek-flash", "tier": "economy", "note": "V4.1 Flash，很便宜：按设计写代码、写测试、改小 bug", "price": { "input": 0.3, "output": 1.2, "cacheRead": 0.006 } },
-				{ "id": "deepseek-v4-pro", "tier": "standard", "note": "V4 Pro：较复杂的实现和调试", "price": { "input": 1.32, "output": 3.96, "cacheRead": 0.044 } }
-			],
-			"timeoutMinutes": 30,
-			"api": { "baseUrl": "https://api.deepseek.com", "apiKeyEnv": ["DEEPSEEK_API_KEY"], "contextWindow": 1000000, "maxTokens": 32000 }
-		}
-	}
+  "orchestrator": {
+    "type": "openai-compatible",
+    "modelId": "deepseek-chat",
+    "discoverModels": true,
+    "apiKeyEnv": [
+      "DEEPSEEK_API_KEY",
+      "PI_ORCHESTRATOR_API_KEY"
+    ],
+    "apiKeyFromClaudeSettings": false,
+    "maxTurns": 40,
+    "baseUrl": "https://api.deepseek.com",
+    "price": {
+      "input": 0.27,
+      "output": 1.1,
+      "cacheRead": 0.07
+    }
+  },
+  "workdir": ".",
+  "storage": "./data/session.sqlite",
+  "isolation": {
+    "enabled": true,
+    "linkDirs": [
+      "node_modules",
+      ".venv",
+      "venv"
+    ]
+  },
+  "budget": {
+    "perRunUsd": 3
+  },
+  "autonomy": {
+    "enabled": true,
+    "maxRepairAttempts": 2,
+    "resultMaxChars": 4000,
+    "checks": [
+      {
+        "name": "TypeScript 类型检查",
+        "command": "node",
+        "args": [
+          "node_modules/typescript/bin/tsc",
+          "-p",
+          "."
+        ],
+        "timeoutSeconds": 120
+      }
+    ]
+  },
+  "agents": {
+    "claude": {
+      "enabled": true,
+      "extraArgs": [
+        "--permission-mode",
+        "acceptEdits",
+        "--allowedTools",
+        "Bash(npm test:*)",
+        "Bash(npm run:*)",
+        "Bash(npx:*)",
+        "Bash(node:*)",
+        "Bash(git init:*)",
+        "Bash(git status:*)",
+        "Bash(git diff:*)",
+        "Bash(git log:*)"
+      ],
+      "defaultModel": "claude-sonnet-5-5",
+      "models": [
+        {
+          "id": "claude-haiku-5-5",
+          "tier": "economy",
+          "note": "简单、机械的活：查资料、改格式、写小段文档"
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "tier": "standard",
+          "note": "日常默认：写代码、重构、审查"
+        },
+        {
+          "id": "claude-opus-5-5",
+          "tier": "premium",
+          "note": "复杂设计、跨模块重构、疑难问题"
+        }
+      ],
+      "timeoutMinutes": 30
+    },
+    "codex": {
+      "enabled": true,
+      "extraArgs": [
+        "-c",
+        "sandbox_mode=\"workspace-write\""
+      ],
+      "defaultModel": "gpt-6.1-sol",
+      "models": [
+        {
+          "id": "gpt-6.1-sol",
+          "tier": "standard",
+          "note": "实现功能、跑测试、调试"
+        }
+      ],
+      "timeoutMinutes": 30
+    },
+    "gemini": {
+      "enabled": true,
+      "extraArgs": [
+        "--approval-mode",
+        "auto_edit",
+        "--skip-trust"
+      ],
+      "defaultModel": "gemini-3.5-flash-lite",
+      "models": [
+        {
+          "id": "gemini-3.5-flash-lite",
+          "tier": "economy",
+          "note": "通读大量文件、调研、给第二意见（免费档只有这个可用）"
+        }
+      ],
+      "timeoutMinutes": 30
+    },
+    "deepseek": {
+      "enabled": true,
+      "defaultModel": "deepseek-chat",
+      "models": [
+        {
+          "id": "deepseek-flash",
+          "tier": "economy",
+          "note": "V4.1 Flash，很便宜：按设计写代码、写测试、改小 bug",
+          "price": {
+            "input": 0.3,
+            "output": 1.2,
+            "cacheRead": 0.006
+          }
+        },
+        {
+          "id": "deepseek-v4-pro",
+          "tier": "standard",
+          "note": "V4 Pro：较复杂的实现和调试",
+          "price": {
+            "input": 1.32,
+            "output": 3.96,
+            "cacheRead": 0.044
+          }
+        }
+      ],
+      "timeoutMinutes": 30,
+      "api": {
+        "baseUrl": "https://api.deepseek.com",
+        "apiKeyEnv": [
+          "DEEPSEEK_API_KEY"
+        ],
+        "contextWindow": 1000000,
+        "maxTokens": 32000
+      }
+    }
+  },
+  "proxy": {
+    "enabled": true,
+    "mode": "byok",
+    "relay": {
+      "tokenEnv": [
+        "LEMMA_RELAY_TOKEN"
+      ],
+      "routeMembers": true
+    },
+    "captureCli": {
+      "claude": true,
+      "codex": true,
+      "gemini": true
+    },
+    "sticky": {
+      "enabled": true,
+      "ttlSeconds": 300,
+      "cooldownSeconds": 60
+    },
+    "redact": {
+      "enabled": true,
+      "action": "mask",
+      "restoreInResponse": false,
+      "allowlist": [],
+      "customPatterns": []
+    },
+    "upstreams": {
+      "anthropic": {
+        "baseUrl": "https://api.anthropic.com",
+        "apiKeyEnv": [
+          "ANTHROPIC_API_KEY",
+          "ANTHROPIC_AUTH_TOKEN"
+        ]
+      },
+      "openai": {
+        "baseUrl": "https://api.deepseek.com",
+        "apiKeyEnv": [
+          "OPENAI_API_KEY"
+        ]
+      },
+      "gemini": {
+        "baseUrl": "https://generativelanguage.googleapis.com",
+        "apiKeyEnv": [
+          "GEMINI_API_KEY"
+        ]
+      }
+    },
+    "compactModel": "deepseek-chat",
+    "groups": {
+      "openai": {
+        "strategy": "rotate",
+        "targets": [
+          {
+            "name": "deepseek",
+            "protocol": "openai",
+            "baseUrl": "https://api.deepseek.com",
+            "model": "deepseek-chat",
+            "apiKeyEnv": [
+              "OPENAI_API_KEY"
+            ]
+          }
+        ]
+      }
+    }
+  }
 }
