@@ -38,7 +38,7 @@ import { LEAD_TOOL } from "./lead.ts";
 import { editSettings, type SettingsDraft } from "./settings.ts";
 import { prepareRecovery, type RecoveryRequest } from "./task-recovery.ts";
 import { AgentSessions, RunBudget } from "./tools.ts";
-import { UxTelemetry, computeUxMetrics } from "./ux-telemetry.ts";
+import { UxTelemetry, appendUxEvent, computeUxMetrics } from "./ux-telemetry.ts";
 import { Learning } from "./learning.ts";
 import { Integrations, integrationSummary } from "./integrations.ts";
 import { readyTasks } from "./task-readiness.ts";
@@ -1279,6 +1279,18 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				const id = decodeURIComponent(changeAction[1]!);
 				const r = changeAction[2] === "apply" ? await applyChange(changes, id) : await dropChange(changes, id);
 				if (!r.ok) throw new HttpError(r.message.startsWith("找不到") ? 404 : 409, r.message);
+				if (changeAction[2] === "apply") {
+					const applied = changes.get(id);
+					await harness.commit((tx) =>
+						appendUxEvent(tx, {
+							sessionId: String(root.id),
+							eventType: "APPLIED",
+							payload: { changeId: id, lines: (applied?.add ?? 0) + (applied?.del ?? 0), via: "web" },
+							createdAt: Date.now(),
+						}),
+						context,
+					);
+				}
 				options.notify?.(`后台网页：${r.message}`);
 				return sendJson(res, 200, r);
 			}

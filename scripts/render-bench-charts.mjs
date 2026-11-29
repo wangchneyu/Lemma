@@ -9,6 +9,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BENCH_DIR = join(ROOT, "data", "benchmarks");
 const ASSETS_DIR = join(ROOT, "docs", "assets");
 const README_PATH = join(ROOT, "README.md");
+const EVAL_DOC_PATH = join(ROOT, "docs", "benchmarks", "tiered-coding-evaluation.md");
 
 const PALETTE = {
 	bg: "#0d1117",
@@ -734,12 +735,39 @@ function buildBrandSection() {
 	return lines.join("\n");
 }
 
-function buildReadmeBenchSection({ baseline, tier1Source, optBatches, latestComplete, flashComplete, offlineDataset }) {
-	const t1Fast = summarizeRuns(tier1Source.runs.filter((r) => r.tier === 1 && r.arm === "lemma-adaptive"));
-	const t1NoFast = summarizeRuns(tier1Source.runs.filter((r) => r.tier === 1 && r.arm === "ablation-no-fastpath"));
-	const reqDrop = t1NoFast.avgRequests > 0 ? Math.round(((t1NoFast.avgRequests - t1Fast.avgRequests) / t1NoFast.avgRequests) * 100) : 0;
-	const timeDrop = t1NoFast.avgDurationMs > 0 ? Math.round(((t1NoFast.avgDurationMs - t1Fast.avgDurationMs) / t1NoFast.avgDurationMs) * 100) : 0;
+function buildReadmeBenchSection({ latestComplete }) {
+	const chartEmbeds = [
+		`以下可视化图表由 \`npm run bench:chart\`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）扫描 \`data/benchmarks/\` 下实测 JSON 自动生成；完整分层表格、逐批次 Token/费用与失败七维归因已归档至 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)（[评测规范](docs/benchmarks/evaluation-spec.md)）。`,
+		``,
+		`### 1. 自适应快慢路由与隔离架构`,
+		``,
+		`![Lemma Adaptive 自适应路由架构](docs/assets/bench-architecture-flow.svg)`,
+		``,
+		`- **架构意图**：简单单文件修改走直连快路，跳过多 Agent 编排税；跨模块复杂任务切换为异步并行拆分、剥离自述的盲审返工、Pre-Flight Gate 强拦截与 Worktree 三方联合集成。`,
+		``,
+		`### 2. 快路机制与分层消融收益`,
+		``,
+		`![Tier 1 单跳快路消融对比](docs/assets/bench-tier1-fastpath.svg)`,
+		``,
+		`- **快路可视化对比**：在单文件任务上，自适应快路显著压缩无谓往返请求与端到端耗时；关闭快路会触发多余拆解税，使请求量与耗时呈倍数放大。`,
+		...(latestComplete
+			? [
+				``,
+				`### 3. 闭环演进与全量实验臂效率矩阵`,
+				``,
+				`![分层架构同口径闭环演进](docs/assets/bench-p1-optimization.svg)`,
+				``,
+				`![全量实验臂综合效能与开销对比](docs/assets/bench-ablation-matrix.svg)`,
+				``,
+				`- **演进与矩阵解读**：盲审机制与 Pre-Flight 门禁消除了虚假通过与提前交卷，Scope 路径锁在压测中物理阻断越界修改并驱动自愈收敛；各机制消融组与不同成本底座（\`pro\` / \`flash\`）的开销—解决率权衡详见 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)。`,
+			]
+			: []),
+	];
 
+	return chartEmbeds.join("\n");
+}
+
+function buildEvalDocTablesSection({ baseline, optBatches, latestComplete, flashComplete }) {
 	const compareBatches = [
 		...(latestComplete ? [latestComplete] : optBatches.slice(-1)),
 		...(flashComplete && flashComplete.name !== latestComplete?.name ? [flashComplete] : []),
@@ -777,29 +805,7 @@ function buildReadmeBenchSection({ baseline, tier1Source, optBatches, latestComp
 		return `| \`${row.label}\` (${row.tag}) | ${s.passed}/${s.total} (${fmtPct(s.passed, s.total)}) | ${s.hiddenPassed}/${s.hiddenTotal} (${fmtPct(s.hiddenPassed, s.hiddenTotal)}) | ${routeStr} | ${s.avgRequests.toFixed(1)} | ${fmtSec(s.avgDurationMs)} | ${fmtTokens(s.totalTokens)} | ${fmtCost(s.totalCostUsd)} | ${extra} |`;
 	});
 
-	const offlineNote = offlineDataset
-		? `最近一次离线全链路回归（\`${offlineDataset.name}\`）共 **${offlineDataset.runs.length} 次运行**，\`lemma-adaptive\` 核心与 \`Tier-Edge\` 均全量跑通。`
-		: "";
-
-	const chartEmbeds = [
-		`![Lemma Adaptive 自适应路由架构](docs/assets/bench-architecture-flow.svg)`,
-		``,
-		`![Tier 1 单跳快路消融对比](docs/assets/bench-tier1-fastpath.svg)`,
-		...(latestComplete
-			? [
-				``,
-				`![分层架构同口径闭环演进](docs/assets/bench-p1-optimization.svg)`,
-				``,
-				`![全量实验臂综合效能与开销对比](docs/assets/bench-ablation-matrix.svg)`,
-			]
-			: []),
-	];
-
 	return [
-		`以下图表与表格由 \`npm run bench:chart\`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）**直接扫描 \`data/benchmarks/\` 下实测 JSON 自动渲染**。为确保评测口径严谨，主视觉仅展示**完全对齐的同口径实测对照**（Tier 1 快路对比去快路请求 **-${reqDrop}%**、耗时 **-${timeDrop}%**）；Tier 2/3 重型闭环、故障注入（Chaos）及 \`Tier-Edge\` 独立结果及归因详见 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)。${offlineNote}`,
-		``,
-		...chartEmbeds,
-		``,
 		`### 同口径核心对照（\`lemma-adaptive\` · Core 9 题口径对齐）`,
 		``,
 		evoHeader,
@@ -833,10 +839,23 @@ function main() {
 
 	let readme = readFileSync(README_PATH, "utf8");
 	readme = replaceBetween(readme, "<!-- BRAND_START -->", "<!-- BRAND_END -->", buildBrandSection());
-	readme = replaceBetween(readme, "<!-- BENCH_START -->", "<!-- BENCH_END -->", buildReadmeBenchSection({ baseline, tier1Source, optBatches, latestComplete, flashComplete, offlineDataset }));
+	readme = replaceBetween(readme, "<!-- BENCH_START -->", "<!-- BENCH_END -->", buildReadmeBenchSection({ latestComplete }));
 	writeFileSync(README_PATH, readme, "utf8");
 
-	console.log(`已自动扫描 ${realDatasets.length} 组真实评测批次（基线=${baseline.name}, 最新=${latest.name}），生成 5 张 SVG 至 docs/assets/ 并同步更新 README.md ✅`);
+	if (existsSync(EVAL_DOC_PATH)) {
+		let evalDoc = readFileSync(EVAL_DOC_PATH, "utf8");
+		if (evalDoc.includes("<!-- BENCH_DATA_START -->") && evalDoc.includes("<!-- BENCH_DATA_END -->")) {
+			evalDoc = replaceBetween(
+				evalDoc,
+				"<!-- BENCH_DATA_START -->",
+				"<!-- BENCH_DATA_END -->",
+				buildEvalDocTablesSection({ baseline, optBatches, latestComplete, flashComplete }),
+			);
+			writeFileSync(EVAL_DOC_PATH, evalDoc, "utf8");
+		}
+	}
+
+	console.log(`已自动扫描 ${realDatasets.length} 组真实评测批次（基线=${baseline.name}, 最新=${latest.name}），生成 5 张 SVG 至 docs/assets/，同步更新 README.md 可视化分析与评测档案表 ✅`);
 }
 
 main();

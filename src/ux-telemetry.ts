@@ -1,5 +1,7 @@
 // 人机协同产品体验遥测（第六维指标）：基于 Pi Durable 持久化于 session.sqlite，
 // 追踪任务开始、阻塞转人工、人工恢复、合并应用与合入后二次修改。
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { defineDoc, type Tx } from "@earendil-works/pi-durable";
 
 export type UxEventType =
@@ -116,4 +118,45 @@ export function computeUxMetrics(events: readonly UxTelemetryEvent[]): UxMetrics
 		postApplyEditedLines,
 		postApplyEditRate: appliedLines > 0 ? postApplyEditedLines / appliedLines : null,
 	};
+}
+
+/** 拍摄已合入文件在当前工作区的文本快照，用于计算后续人工二次修改行数。 */
+export function snapshotAppliedFiles(repoDir: string, files: readonly string[]): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const rel of files) {
+		const full = join(repoDir, rel);
+		out[rel] = existsSync(full) ? readFileSync(full, "utf8") : "";
+	}
+	return out;
+}
+
+/** 统计单文件合入快照与人工二次修改后文本之间变更的行数（新增 + 删除）。 */
+export function countEditedLinesBetweenSnapshots(
+	baseline: Record<string, string>,
+	current: Record<string, string>,
+): number {
+	const paths = new Set([...Object.keys(baseline), ...Object.keys(current)]);
+	let edited = 0;
+	for (const rel of paths) {
+		const before = (baseline[rel] ?? "").split(/\r?\n/);
+		const after = (current[rel] ?? "").split(/\r?\n/);
+		const beforeFreq = new Map<string, number>();
+		for (const line of before) beforeFreq.set(line, (beforeFreq.get(line) ?? 0) + 1);
+		let common = 0;
+		for (const line of after) {
+			const n = beforeFreq.get(line) ?? 0;
+			if (n > 0) {
+				common += 1;
+				beforeFreq.set(line, n - 1);
+			}
+		}
+		edited += (before.length - common) + (after.length - common);
+	}
+	return edited;
+}
+
+/** 从工作区重新读取之前已合入的文件列表，计算人工二次修改总行数（Post-Apply Edit）。 */
+export function measurePostApplyEdits(repoDir: string, baseline: Record<string, string>): number {
+	const current = snapshotAppliedFiles(repoDir, Object.keys(baseline));
+	return countEditedLinesBetweenSnapshots(baseline, current);
 }

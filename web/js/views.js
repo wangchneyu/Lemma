@@ -1323,6 +1323,28 @@ function usage() {
 			const maxTime = Math.max(1, ...KINDS.map((k) => stats[k]?.durationMs ?? 0));
 			const maxCost = Math.max(1e-9, ...KINDS.map((k) => stats[k]?.cost ?? 0));
 			const inline = (v, max, color, text) => `<span class="inline-bar"><i style="width:${max ? Math.max(v ? 3 : 0, (v / max) * 100) : 0}%;background:${color}"></i></span><span class="mono">${text}</span>`;
+			const ux = state.uxTelemetry ?? null;
+			const uxZeroTouch = ux?.zeroTouchRate == null ? "—" : `${Math.round(ux.zeroTouchRate * 100)}%`;
+			const uxUnblock = ux?.meanTimeToUnblockMs == null ? "—" : duration(ux.meanTimeToUnblockMs);
+			const uxPostEdit = ux?.postApplyEditRate == null ? "—" : `${Math.round(ux.postApplyEditRate * 100)}%`;
+			const uxCardHtml = `
+				<section class="card" data-card="ux-telemetry">
+					<header class="card-head">
+						<div class="card-heading">
+							<h2 class="card-title">人机协同体验（UX 第六维指标）</h2>
+							<div class="card-sub">追踪零干预直通率、人工解阻平均耗时与合入后二次修改率</div>
+						</div>
+						<span class="card-note">累计事件 ${ux ? num(ux.totalEvents) : "0"}</span>
+					</header>
+					<div class="card-body">
+						<div class="kpis kpis-4">
+							<div class="kpi"><div class="kpi-top"><span class="kpi-label">零干预直通率</span></div><strong>${uxZeroTouch}</strong><span class="kpi-sub">${ux ? `${ux.zeroTouchTasks} / ${ux.totalTasksStarted} 任务直通` : "暂无任务遥测"}</span></div>
+							<div class="kpi"><div class="kpi-top"><span class="kpi-label">人工解阻平均耗时</span></div><strong>${uxUnblock}</strong><span class="kpi-sub">${ux ? `${ux.unblockCount} 次人工解阻` : "暂无解阻记录"}</span></div>
+							<div class="kpi"><div class="kpi-top"><span class="kpi-label">合入后二次修改率</span></div><strong>${uxPostEdit}</strong><span class="kpi-sub">${ux ? `手动改 ${num(ux.postApplyEditedLines)} / 合入 ${num(ux.appliedLines)} 行` : "暂无合入统计"}</span></div>
+							<div class="kpi"><div class="kpi-top"><span class="kpi-label">UX 持久化事件</span></div><strong>${ux ? num(ux.totalEvents) : "0"}</strong><span class="kpi-sub">${ux && ux.totalEvents > 0 ? "已记录于 session.sqlite" : "等待任务流触发"}</span></div>
+						</div>
+					</div>
+				</section>`;
 			root.innerHTML = `
 				<div class="kpis kpis-4">
 					<div class="kpi"><div class="kpi-top"><span class="kpi-label">总调度 tokens</span></div><strong>${num(input + output)}</strong><span class="kpi-sub">输入 ${num(input)} · 输出 ${num(output)}</span></div>
@@ -1330,6 +1352,7 @@ function usage() {
 					<div class="kpi"><div class="kpi-top"><span class="kpi-label">花费</span></div><strong>${money(t.cost + orchCost)}</strong><span class="kpi-sub">成员 ${money(t.cost)} · 总调度 ${orchCost ? money(orchCost) : "—"}</span></div>
 					<div class="kpi"><div class="kpi-top"><span class="kpi-label">成员累计耗时</span></div><strong>${duration(t.durationMs)}</strong><span class="kpi-sub">${t.total} 次派工</span></div>
 				</div>
+				${uxCardHtml}
 				<section class="card">
 					<header class="card-head"><div class="card-heading"><h2 class="card-title">派工活动</h2><div class="card-sub"><span><b>${act.total}</b> 次 · ${mode === "day" ? "最近 24 小时，每小时" : "最近 14 天，每天"}</span></div></div>
 						<div class="act-legend">${KINDS.map((k) => `<span><i style="background:${agentColor(k)}"></i>${esc(AGENT_LABEL[k] ?? k)}</span>`).join("")}</div>

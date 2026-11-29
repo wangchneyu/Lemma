@@ -227,7 +227,7 @@ function extractText(content: unknown): string {
 }
 
 /** 扫描单个会话的历史消息，捕获连续 2 次相同参数 + 相同报错的死循环，同时抽取路由与契约轨迹信号 */
-function analyzeConversationMessages(messages: any[], seenScopeResultIds: Set<string>) {
+export function analyzeConversationMessages(messages: any[], seenScopeResultIds: Set<string>) {
 	let multiModulePlanned = false;
 	let scopeChecked = false;
 	let integrationCalled = false;
@@ -569,7 +569,7 @@ export function localTieredCodingRuntime(task: CodingBenchmarkTask, arm: Benchma
 }
 
 /** 选取最新且未被 basedOn 衍生替代的活跃非集成改动 */
-function pickLatestActiveChange(allChanges: ReturnType<Awaited<ReturnType<typeof openApp>>["changes"]["list"]>) {
+export function pickLatestActiveChange(allChanges: ReturnType<Awaited<ReturnType<typeof openApp>>["changes"]["list"]>) {
 	const valid = allChanges.filter((c) => !c.integration && c.files.length > 0 && c.status !== "dropped");
 	if (!valid.length) return undefined;
 	const parents = new Set(valid.map((c) => c.basedOn).filter((id): id is string => !!id));

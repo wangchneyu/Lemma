@@ -1,11 +1,14 @@
 // UX 体验遥测（第六维指标）与失败七维归因分类回归测试。
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { startAdmin } from "../src/admin.ts";
 import { openApp } from "../src/app.ts";
 import { classifyFailureAttribution } from "../src/coding-benchmark-suite.ts";
-import { appendUxEvent, computeUxMetrics, UxTelemetry } from "../src/ux-telemetry.ts";
+import { appendUxEvent, computeUxMetrics, measurePostApplyEdits, snapshotAppliedFiles, UxTelemetry } from "../src/ux-telemetry.ts";
 import { check, fauxOrchestrator, testConfig } from "./helpers.ts";
 
 // 1. 验证失败七维归因标签映射全覆盖
@@ -81,6 +84,68 @@ try {
 		assert.equal(data.uxTelemetry.zeroTouchTasks, 1);
 		assert.equal(data.uxTelemetry.meanTimeToUnblockMs, 6000);
 		assert.equal(data.uxTelemetry.postApplyEditRate, 0.15);
+
+		// 验证前端 views.js 正确包含 UX 第六维指标卡片
+		const viewsJs = await (await fetch(`${admin.url}/js/views.js`)).text();
+		assert.ok(viewsJs.includes('data-card="ux-telemetry"'), "Web 前端 views.js 包含 UX 体验卡");
+		assert.ok(viewsJs.includes("人机协同体验（UX 第六维指标）") && viewsJs.includes("zeroTouchRate") && viewsJs.includes("postApplyEditRate"), "Web 前端渲染零干预率与二次修改率");
+
+		// 验证通过 Web /api/changes/:id/apply 合并真实改动也会持久化 APPLIED UX 事件
+		const repoDir = mkdtempSync(join(tmpdir(), "ux-web-apply-"));
+		try {
+			const g = (args: string[]) => spawnSync("git", args, { cwd: repoDir, encoding: "utf8", windowsHide: true });
+			g(["init", "-b", "main"]);
+			g(["config", "user.name", "test"]);
+			g(["config", "user.email", "test@example.com"]);
+			writeFileSync(join(repoDir, "app.txt"), "line1\n", "utf8");
+			g(["add", "app.txt"]);
+			g(["commit", "-m", "init"]);
+			const base = g(["rev-parse", "HEAD"]).stdout.trim();
+			g(["checkout", "-b", "feat"]);
+			writeFileSync(join(repoDir, "app.txt"), "line1\nline2\nline3\n", "utf8");
+			g(["add", "app.txt"]);
+			g(["commit", "-m", "feat"]);
+			const head = g(["rev-parse", "HEAD"]).stdout.trim();
+			g(["checkout", "main"]);
+
+			const worktreePath = join(repoDir, ".wt-feat");
+			mkdirSync(worktreePath, { recursive: true });
+			const now = Date.now();
+			app.changes.upsert({
+				id: "uxc1",
+				callId: "ux-call-1",
+				root: repoDir,
+				subdir: "",
+				path: worktreePath,
+				branch: "feat",
+				base,
+				head,
+				agent: "coder",
+				task: "web apply test",
+				status: "pending",
+				files: [{ path: "app.txt", add: 2, del: 0 }],
+				add: 2,
+				del: 0,
+				createdAt: now,
+				updatedAt: now,
+				message: "",
+			});
+			const applyRes = await fetch(`${admin.url}/api/changes/uxc1/apply`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: "{}",
+			});
+			assert.equal(applyRes.status, 200);
+			const afterState = (await (await fetch(`${admin.url}/api/state`)).json()) as any;
+			assert.equal(afterState.uxTelemetry.appliedLines, 102, "Web /apply 后 appliedLines 从 100 累加到 102");
+
+			// 验证合入后人工二次修改行数计算
+			const snap = snapshotAppliedFiles(repoDir, ["app.txt"]);
+			writeFileSync(join(repoDir, "app.txt"), "line1\nline2-edited\nline3\n", "utf8");
+			assert.equal(measurePostApplyEdits(repoDir, snap), 2, "合入后人工替换 1 行计为 2 行编辑（1 删 + 1 增）");
+		} finally {
+			try { rmSync(repoDir, { recursive: true, force: true }); } catch {}
+		}
 	} finally {
 		await admin.close();
 	}
@@ -93,7 +158,7 @@ const orch2 = fauxOrchestrator();
 const app2 = await openApp(cfg, orch2, ctx);
 try {
 	const snap2 = await app2.harness.snapshot(UxTelemetry, ctx);
-	assert.equal((snap2?.events as any[])?.length, 6, "UxTelemetry 随 SQLite 重启完整保留");
+	assert.equal((snap2?.events as any[])?.length, 7, "UxTelemetry 随 SQLite 重启完整保留（含 Web /apply 事件）");
 	check(true, "UxTelemetry 事件记录、计算指标与 SQLite 重启持久化及 /api/state 透出全部验证通过");
 } finally {
 	await app2.harness.close(ctx);
