@@ -68,35 +68,37 @@ npm start
 ## 可视化分析
 
 <!-- BENCH_START -->
-以下全部可视化图表由 `npm run bench:chart`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）扫描 `data/benchmarks/` 与上下文/协作实测 JSON 自动生成；完整分层表格、逐批次 Token/费用与失败七维归因已归档至 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)（[评测规范](docs/benchmarks/evaluation-spec.md)）。
+以下 5 张可视化图表由 `npm run bench:chart`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）扫描实测 JSON 自动生成。如果你刚接触 Lemma，看前 3 张即可了解它“**能干什么、省不省 Token、怎么工作**”；详细原始批次数值表见 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)（[六维评测规范](docs/benchmarks/evaluation-spec.md)）。
 
-### 1. Lemma 全栈整体效能与六维评测全景
+### 1. 场景能力与交付质量：比普通 AI 强在哪里？
 
-![Lemma 六维评测全景总览](docs/assets/bench-system-overview.svg)
+![能力边界与交付质量对比](docs/assets/bench-capability-quality.svg)
 
-- **整体净增益**：Lemma 完整协同体系将 Core 9 题通过率从 Single 基线 **33% 提升至 89%**，全 13 题（含 Chaos 故障注入与 Tier-Edge 边缘防御）整体 **85%（隐测 88%）**；叠加轻量级交接上下文裁剪（Token **-44.3%**）、全链路契约阻断与持久化自愈，实现真正的系统级交付增益。
+### 2. Token 使用量、耗时与成本真相：多 Agent 会更贵吗？
 
-### 2. 自适应快慢路由与隔离架构
+![Token 使用量、耗时与成本真相](docs/assets/bench-token-economics.svg)
+
+### 3. 自适应路由与工程防线流转机制
 
 ![Lemma Adaptive 自适应路由架构](docs/assets/bench-architecture-flow.svg)
 
-- **架构分流**：简单单文件修改走直连快路，跳过编排税；跨模块任务切换为并行拆分、只读盲审返工、Pre-Flight Gate 强制预检与 Git Worktree 三方联合集成。
+### 4. 人机协同体验、异构生态与评测可信度边界
 
-### 3. Single vs P1 vs 最新完整 Lemma（同分母分层演进）
+![人机协同体验、异构生态与评测可信度边界](docs/assets/bench-trust-ux-ecosystem.svg)
 
-![分层架构同口径闭环演进](docs/assets/bench-p1-optimization.svg)
+### 5. 不同场景怎么选配最划算？
 
-- **分层跨越**：在严格对齐同分母的 Core 9 题上，Tier 3 多模块联合集成从 Single 与早期基线的 **0% 跃升至 100%**，Core 总体达到 **89%**（完整 13 题 **85%**）。
+| 你的场景 | 推荐配比 | 预期表现与参考花费 |
+|---|---|---|
+| **日常敏捷开发 / 严格控预算** | 全栈 `deepseek-flash` | 单文件约 **$0.0006**、复杂多模块约 **$0.041**；全压测 **69%** 过关、隐藏测试 **79%** |
+| **核心架构 / 跨分支重型开发** | `v4-pro` 主控与盲审 + `flash` 编码 | 多模块并行集成 **100%** 全通、标准工程题 **89%**（完整全集 **85%**，单题均值 **$0.095**） |
+| **已有 Claude / Codex / Gemini 订阅** | 本机 CLI 混编（角色可配回退链） | 直接复用本地 CLI 工具链，受 `beforeTool` 路径锁、盲审与人类 `/apply` 审批同等保护 |
 
-### 4. 完整系统配置与 Single 基线横向对比（无局部消融混排）
-
-![完整系统配置与 Single 基线对比](docs/assets/bench-ablation-matrix.svg)
-
-### 5. 核心机制独立消融专项（严格 1v1 同范围开关对照）
+### 6. 核心机制 1v1 独立消融证明（给技术评审的可控开关实验）
 
 ![核心机制独立消融对照](docs/assets/bench-mechanisms-ablation.svg)
 
-- **严格控制变量消融**：每项消融均仅切换单一工程机制，在各自同模同题子集内对比开关收益（FastPath 请求 **-93%** / 耗时 **-97%**、BlindReview 根除虚假通过、Scope 拦截越界 **0% → 100%**、Bounded Handoff Token **-44.3%**）。详细逐批次数值表已同步归档至 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)。
+> 更多技术细节（同分母 Core 演进对比、全系统配置矩阵、四大机制数值明细、上下文与六维工程回归）：[完整评测记录](docs/benchmarks/tiered-coding-evaluation.md)。
 <!-- BENCH_END -->
 
 ## 测试与评测

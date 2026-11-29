@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="490" viewBox="0 0 960 490" role="img" aria-label="人机协同体验、异构生态与评测可信度边界">
+<rect width="960" height="490" rx="12" fill="#0d1117"/>
+<rect x="1" y="1" width="958" height="488" rx="11" fill="none" stroke="#30363d" stroke-width="1.5"/>
+<text x="28" y="42" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="21" font-weight="700">人机协同体验、异构生态与评测可信度边界</text>
+<text x="28" y="66" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">既有本地 CLI/API 混编与可视化工作台控制权，也透明列出「真实实测」「离线验证」与「待大样本补全」边界</text>
+<rect x="24" y="86" width="450" height="380" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="42" y="114" fill="#58a6ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="700">异构协作生态 · 人机可控闭环</text>
+<rect x="40" y="132" width="418" height="94" rx="6" fill="#1c2128" stroke="#30363d"/>
+<text x="54" y="157" fill="#58a6ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700">1. CLI + API 异构自由混编</text>
+<text x="54" y="182" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">原生接入 Claude / Codex / Gemini 本机 CLI，复用已有订阅</text>
+<text x="54" y="204" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">支持 DeepSeek Pro 总控+盲审 + Flash 高并发编码及角色故障回退</text>
+<rect x="40" y="238" width="418" height="94" rx="6" fill="#1c2128" stroke="#30363d"/>
+<text x="54" y="263" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700">2. 终端 + 本地 Web 可观测工作台</text>
+<text x="54" y="288" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">Web 提供 任务 DAG (#/dag)、并行泳道 (#/topology)、GitLens 分支图谱</text>
+<text x="54" y="310" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">内置 UX 第六维卡 (#/usage)：追踪零干预直通率、解阻耗时、二次修改率</text>
+<rect x="40" y="344" width="418" height="94" rx="6" fill="#1c2128" stroke="#30363d"/>
+<text x="54" y="369" fill="#e3b341" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700">3. 四重安全防线与人类拍板权</text>
+<text x="54" y="394" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">beforeTool 阻断越界写/Bash/软链接；Web 锁死 127.0.0.1 + Origin 防跨站</text>
+<text x="54" y="416" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">密钥加密存 ~/.lemma/credentials.json；/apply 与 git push 由人类确认</text>
+<rect x="486" y="86" width="450" height="380" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="504" y="114" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="700">评测透明清单（严分实测 · 离线 · 待扩展）</text>
+<rect x="502" y="132" width="418" height="94" rx="6" fill="#122119" stroke="#3fb950" stroke-width="1"/>
+<text x="516" y="157" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700">REAL API · 已完成真实模型实测</text>
+<text x="516" y="182" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">• 全集 13 题：Pro 11/13 (85%) 隐测 88%</text>
+<text x="516" y="204" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">• Flash 全集 9/13 ($0.3841) · 上下文裁剪 -44.3%</text>
+<rect x="502" y="238" width="418" height="94" rx="6" fill="#111d2e" stroke="#58a6ff" stroke-width="1"/>
+<text x="516" y="263" fill="#58a6ff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700">CHAOS &amp; GUARD · 离线确定性 100% 通过</text>
+<text x="516" y="288" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">• 全链路 13/13 vs Single 8/13 · 多人协作 3/3</text>
+<text x="516" y="310" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">• 防逃逸 (security) / SIGKILL 恢复 / CLI 脏流 / UX 遥测 / OOD 引擎 (test:ood)</text>
+<rect x="502" y="344" width="418" height="94" rx="6" fill="#211a0e" stroke="#e3b341" stroke-width="1"/>
+<text x="516" y="369" fill="#e3b341" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700">NEXT ROADMAP · 待补充真模大样本</text>
+<text x="516" y="394" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">• 真实模型多轮重复稳定性基线（repeats ≥ 3, Pass^k）</text>
+<text x="516" y="416" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">• 外部真实开源仓库 30–50 题 SWE-bench 抽样实测（引擎已就绪）</text>
+<text x="28" y="478" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">提示：完整 6 维评测指标体系与自动化验收标准见 docs/benchmarks/evaluation-spec.md。</text>
+</svg>

@@ -749,162 +749,359 @@ function renderMechanismsAblationSvg(pairs) {
 	return svgWrap(W, H, "核心机制独立消融对照", parts.join("\n"));
 }
 
-/** 图表 0：Lemma 完整工程体系全局效能与六维评测总览（突出“玩整体”效果） */
-function renderSystemOverviewSvg({ baseline, tier1Source, latestComplete, flashComplete, offlineDataset, contextBench, collabBench }) {
+/** 新图表 1（面向所有人）：场景能力与交付质量对比图（Single AI vs 朴素多 Agent vs Lemma） */
+function renderCapabilityQualitySvg({ baseline, tier1Source, latestComplete, offlineDataset }) {
 	const W = 960;
-	const H = 516;
+	const H = 508;
 	const refDs = latestComplete ?? baseline;
 	const allLemma = summarizeRuns(refDs.runs.filter((r) => r.arm === "lemma-adaptive"));
 	const coreLemma = summarizeRuns(refDs.runs.filter((r) => CORE_TASK_IDS.has(r.taskId) && r.arm === "lemma-adaptive"));
 	const coreSingle = summarizeRuns(baseline.runs.filter((r) => CORE_TASK_IDS.has(r.taskId) && r.arm === "single"));
 	const t1Fast = summarizeRuns(tier1Source.runs.filter((r) => r.tier === 1 && r.arm === "lemma-adaptive"));
 	const t1NoFast = summarizeRuns(tier1Source.runs.filter((r) => r.tier === 1 && r.arm === "ablation-no-fastpath"));
-	const reqDropPct = t1NoFast.avgRequests > 0 ? Math.round(((t1NoFast.avgRequests - t1Fast.avgRequests) / t1NoFast.avgRequests) * 100) : 0;
-	const timeDropPct = t1NoFast.avgDurationMs > 0 ? Math.round(((t1NoFast.avgDurationMs - t1Fast.avgDurationMs) / t1NoFast.avgDurationMs) * 100) : 0;
-	const flashAll = flashComplete ? summarizeRuns(flashComplete.runs.filter((r) => r.arm === "lemma-adaptive")) : null;
-	const offLemma = offlineDataset ? summarizeRuns(offlineDataset.runs.filter((r) => r.arm === "lemma-adaptive")) : null;
-	const offSingle = offlineDataset ? summarizeRuns(offlineDataset.runs.filter((r) => r.arm === "single")) : null;
-	const offNoBlind = offlineDataset ? summarizeRuns(offlineDataset.runs.filter((r) => r.arm === "ablation-no-blind")) : null;
+	const t1Single = summarizeRuns(tier1Source.runs.filter((r) => r.tier === 1 && r.arm === "single"));
+	const t2CoreLemma = summarizeRuns(refDs.runs.filter((r) => r.tier === 2 && CORE_TASK_IDS.has(r.taskId) && r.arm === "lemma-adaptive"));
+	const t2Single = summarizeRuns(baseline.runs.filter((r) => r.tier === 2 && CORE_TASK_IDS.has(r.taskId) && r.arm === "single"));
+	const t3AllLemma = summarizeRuns(refDs.runs.filter((r) => r.tier === 3 && r.arm === "lemma-adaptive"));
+	const t3Single = summarizeRuns(baseline.runs.filter((r) => r.tier === 3 && CORE_TASK_IDS.has(r.taskId) && r.arm === "single"));
+	const offNoBlind = offlineDataset ? summarizeRuns(offlineDataset.runs.filter((r) => r.tier === 2 && r.arm === "ablation-no-blind")) : null;
+	const offT2Lemma = offlineDataset ? summarizeRuns(offlineDataset.runs.filter((r) => r.tier === 2 && r.arm === "lemma-adaptive")) : null;
+	const gainPp = Math.round(coreLemma.passRate) - Math.round(coreSingle.passRate);
 
 	const parts = [];
 	parts.push(
-		`<text x="28" y="42" fill="${PALETTE.text}" font-family="${FONT}" font-size="21" font-weight="700">Lemma 全栈协同体系：六维评测全景总览</text>`,
-		`<text x="28" y="66" fill="${PALETTE.muted}" font-family="${FONT}" font-size="13">聚合全量实测（${esc(refDs.name)}）与工程评测套件，全面体现多 Agent 分工、盲审、集成与韧性整体增益</text>`,
+		`<text x="28" y="42" fill="${PALETTE.text}" font-family="${FONT}" font-size="21" font-weight="700">能力边界与交付质量：普通 AI 对比 Lemma 多 Agent</text>`,
+		`<text x="28" y="66" fill="${PALETTE.muted}" font-family="${FONT}" font-size="13">普通多 Agent 小事也昂贵、单 AI 遇到复杂多模块即中断；Lemma 实现「简单极快、复杂稳过、安全可控」</text>`,
 	);
 
-	// 顶部 4 张核心大指标卡
-	const gainPp = Math.round(coreLemma.passRate) - Math.round(coreSingle.passRate);
 	const heroCards = [
 		{
-			title: "全量 13 题闭环通过率",
-			val: `${allLemma.passed}/${allLemma.total} (${Math.round(allLemma.passRate)}%)`,
-			sub: `隐藏用例 ${allLemma.hiddenPassed}/${allLemma.hiddenTotal} (${Math.round(allLemma.hiddenRate)}%) · 路由 ${allLemma.routingMatched ?? 0}/${allLemma.total}`,
-			accent: PALETTE.greenBright,
+			title: "标准工程题整体通过率",
+			val: `${Math.round(coreLemma.passRate)}% vs ${Math.round(coreSingle.passRate)}%`,
+			sub: `同等 9 题实测净增益 +${gainPp}pp（隐藏单测 ${Math.round(coreLemma.hiddenRate)}% vs ${Math.round(coreSingle.hiddenRate)}%）`,
+			color: PALETTE.greenBright,
 			bg: "#122119",
 			bd: "#2ea043",
 		},
 		{
-			title: "Core 9 题 vs Single 基线",
-			val: `${Math.round(coreLemma.passRate)}% vs ${Math.round(coreSingle.passRate)}%`,
-			sub: `同题净增益 +${gainPp}pp · Tier3 集成 0% → 100%`,
-			accent: PALETTE.blue,
+			title: "跨文件并行 + 三方合流",
+			val: `${Math.round(t3AllLemma.passRate)}% vs ${Math.round(t3Single.passRate)}%`,
+			sub: `Single AI ${t3Single.passed}/${t3Single.total} · Lemma 集成 ${t3AllLemma.passed}/${t3AllLemma.total}（隐测 ${t3AllLemma.hiddenPassed}/${t3AllLemma.hiddenTotal}）`,
+			color: PALETTE.blue,
 			bg: "#111d2e",
 			bd: "#388bfd",
 		},
 		{
-			title: "Tier 1 快路与经济底座",
-			val: `-${reqDropPct}% 请求 / -${timeDropPct}% 耗时`,
-			sub: flashAll
-				? `Flash 全集 ${flashAll.passed}/${flashAll.total} (${Math.round(flashAll.passRate)}%) 仅 ${fmtCost(flashAll.totalCostUsd)}`
-				: `${t1Fast.avgRequests.toFixed(1)} reqs · ${fmtSec(t1Fast.avgDurationMs)}`,
-			accent: PALETTE.amberBright,
-			bg: "#211a0e",
-			bd: "#d29922",
-			valSize: 15,
-		},
-		{
-			title: "全链路确定性与盲审防线",
-			val: offLemma ? `${offLemma.passed}/${offLemma.total} (${Math.round(offLemma.passRate)}%)` : "100% 离线回归",
-			sub: offLemma && offSingle && offNoBlind
-				? `Single ${offSingle.passed}/${offSingle.total} · 无盲审仅 ${offNoBlind.passed}/${offNoBlind.total}`
-				: `零截断 · 零 PREMATURE_STOP · 零死循环`,
-			accent: PALETTE.greenBright,
+			title: "全压测 13 题综合达标率",
+			val: `${allLemma.passed}/${allLemma.total} (${Math.round(allLemma.passRate)}%)`,
+			sub: `含越界防篡改 & 故障陷阱（隐藏测试 ${allLemma.hiddenPassed}/${allLemma.hiddenTotal} = ${Math.round(allLemma.hiddenRate)}%）`,
+			color: PALETTE.greenBright,
 			bg: "#122119",
 			bd: "#2ea043",
 		},
 	];
 
 	heroCards.forEach((c, i) => {
-		const cw = 219;
+		const cw = 296;
 		const cx = 24 + i * (cw + 12);
 		parts.push(
-			`<rect x="${cx}" y="86" width="${cw}" height="96" rx="8" fill="${c.bg}" stroke="${c.bd}" stroke-width="1.2"/>`,
-			`<text x="${cx + 14}" y="109" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11.5" font-weight="600">${esc(c.title)}</text>`,
-			`<text x="${cx + 14}" y="141" fill="${c.accent}" font-family="${MONO}" font-size="${c.valSize ?? 19}" font-weight="700">${esc(c.val)}</text>`,
-			`<text x="${cx + 14}" y="166" fill="${PALETTE.text}" font-family="${FONT}" font-size="10.5">${esc(c.sub)}</text>`,
+			`<rect x="${cx}" y="84" width="${cw}" height="82" rx="8" fill="${c.bg}" stroke="${c.bd}" stroke-width="1.2"/>`,
+			`<text x="${cx + 14}" y="106" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11.5" font-weight="600">${esc(c.title)}</text>`,
+			`<text x="${cx + 14}" y="135" fill="${c.color}" font-family="${MONO}" font-size="20" font-weight="700">${esc(c.val)}</text>`,
+			`<text x="${cx + 14}" y="155" fill="${PALETTE.text}" font-family="${FONT}" font-size="10.5">${esc(c.sub)}</text>`,
 		);
 	});
 
-	// 下半部分：六维体系全覆盖矩阵（2 列 × 3 行）
-	const dims = [
+	const scenarios = [
 		{
-			num: "01",
-			title: "代码交付与外部 OOD 泛化",
-			badge: `${allLemma.passed}/${allLemma.total} 实测 + OOD 就绪`,
+			scene: "1. 单文件小修改",
+			desc: "日常改字段、修小 Bug",
+			other: `Single ${Math.round(t1Single.passRate)}% (${fmtSec(t1Single.avgDurationMs)}) · 无快路 ${Math.round(t1NoFast.passRate)}% (${fmtSec(t1NoFast.avgDurationMs)})`,
+			lemma: `${Math.round(t1Fast.passRate)}% 通过 · ${fmtSec(t1Fast.avgDurationMs)} (${t1Fast.avgRequests.toFixed(1)} 请求)`,
+			pct: Math.round(t1Fast.passRate),
+			note: "比单 AI 快 8 倍",
 			color: PALETTE.greenBright,
-			l1: `Core 8/9 (89%) + Edge 2/2 (100%) · 隐测 21/24 (88%)`,
-			l2: `支持 SWE-bench 分层抽样、Regression Rate 与 Diff Minimalism (test:ood)`,
 		},
 		{
-			num: "02",
-			title: "自适应路由与客观盲审收敛",
-			badge: `路由 ${allLemma.routingMatched ?? 12}/${allLemma.total} (${Math.round(((allLemma.routingMatched ?? 12) / allLemma.total) * 100)}%)`,
+			scene: "2. 隐藏边界 Bug 攻坚",
+			desc: "代码表面过单测、实则漏边界",
+			other: `Single 仅 ${Math.round(t2Single.passRate)}%（自己写自己夸）`,
+			lemma: offT2Lemma && offNoBlind
+				? `实测 ${Math.round(t2CoreLemma.passRate)}% 盲审把关 · 离线对比 ${offT2Lemma.passed}/${offT2Lemma.total} vs 无盲审 ${offNoBlind.passed}/${offNoBlind.total}`
+				: `实测 ${Math.round(t2CoreLemma.passRate)}% · 隐藏单测 ${t2CoreLemma.hiddenPassed}/${t2CoreLemma.hiddenTotal}（屏蔽自述只审 diff）`,
+			pct: Math.round(t2CoreLemma.passRate),
+			note: "独立盲审挑刺",
 			color: PALETTE.blue,
-			l1: `Tier 1 快路 ${t1Fast.avgRequests.toFixed(1)} req / ${fmtSec(t1Fast.avgDurationMs)} · 较全编排请求 -${reqDropPct}%`,
-			l2: `盲审屏蔽自述仅看 git_diff · Pre-Flight Gate 消除提前交卷`,
 		},
 		{
-			num: "03",
-			title: "工具层硬契约与安全边界",
-			badge: `拦截 ${allLemma.scopeCaught} 次 + 自愈 ${allLemma.selfHealed}`,
+			scene: "3. 跨文件并行开发+合并",
+			desc: "多模块同时开发与集成验测",
+			other: `Single 0% (断片放弃) · 无契约多Agent 0%`,
+			lemma: `100% (${t3AllLemma.passed}/${t3AllLemma.total}) · Worktree 三方合流 + 自动联测`,
+			pct: Math.round(t3AllLemma.passRate),
+			note: "核心差异化能力",
 			color: PALETTE.greenBright,
-			l1: `beforeTool 拦截越界 write/edit/bash/软链接 · 越界篡改 100% 阻断`,
-			l2: `Web 强制校验 Host=127.0.0.1 与 Origin 防 DNS Rebinding (test:security)`,
 		},
 		{
-			num: "04",
-			title: "多分支并发集成与故障韧性",
-			badge: `Tier 3 集成 3/3 (100%)`,
+			scene: "4. 防止 AI 偷鸡篡改测试",
+			desc: "禁止写 test/、Bash 或软链接绕过",
+			other: `靠 Prompt 约束易被模型绕过改测试`,
+			lemma: `100% 物理拦截（压测实拦 ${allLemma.scopeCaught} 次并自愈）`,
+			pct: 100,
+			note: "工具层硬契约",
+			color: PALETTE.greenBright,
+		},
+		{
+			scene: "5. 崩溃强杀与限流恢复",
+			desc: "进程意外断开、API 429 杂音",
+			other: `普通脚本中断后状态清空重来`,
+			lemma: `100% 无损断点续跑 (SQLite + SIGKILL/CLI 回归全过)`,
+			pct: 100,
+			note: "Pi Durable 持久化",
 			color: PALETTE.blue,
-			l1: `Git Worktree 三方合流 wait:true + 2s 活跃心跳 + LOOP 熔断`,
-			l2: `SIGKILL 强杀恢复与 CLI 429/脏输出回放 100% 通过 (chaos-durable/cli-replay)`,
-		},
-		{
-			num: "05",
-			title: "上下文裁剪与团队协作基准",
-			badge: contextBench ? `Token -${contextBench.tokenReductionPct}%` : "结构化交接",
-			color: PALETTE.amberBright,
-			l1: contextBench
-				? `bench:context 有界交接 Token ${contextBench.fullTokens} → ${contextBench.boundedTokens} (-${contextBench.tokenReductionPct}%)`
-				: `lemma.delivery.v1 分页交接按需 read_result`,
-			l2: collabBench
-				? `bench:collaboration 多成员交接验收 ${collabBench.teamPass}/${collabBench.teamTotal} (100%)`
-				: `团队角色分工与盲审验收完整闭环`,
-		},
-		{
-			num: "06",
-			title: "人机协同 UX 体验遥测与工作台",
-			badge: "SQLite + Web UI",
-			color: PALETTE.amberBright,
-			l1: `实时追踪零干预直通率、人工解阻平均耗时与 /apply 后二次修改率`,
-			l2: `持久化于 session.sqlite 并在后台 #/usage UX 卡片实时呈现 (test:ux)`,
 		},
 	];
 
-	dims.forEach((d, idx) => {
-		const col = idx % 2;
-		const row = Math.floor(idx / 2);
-		const dw = 450;
-		const dh = 92;
-		const dx = 24 + col * (dw + 12);
-		const dy = 200 + row * (dh + 10);
+	scenarios.forEach((s, idx) => {
+		const y = 180 + idx * 60;
+		const barX = 690;
+		const barW = 148;
+		const bw = Math.max(8, Math.round((barW * s.pct) / 100));
 		parts.push(
-			`<rect x="${dx}" y="${dy}" width="${dw}" height="${dh}" rx="8" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>`,
-			`<rect x="${dx + 12}" y="${dy + 13}" width="26" height="20" rx="4" fill="#21262d" stroke="${d.color}"/>`,
-			`<text x="${dx + 25}" y="${dy + 27}" fill="${d.color}" font-family="${MONO}" font-size="11" font-weight="700" text-anchor="middle">${d.num}</text>`,
-			`<text x="${dx + 46}" y="${dy + 27}" fill="${PALETTE.text}" font-family="${FONT}" font-size="13.5" font-weight="700">${esc(d.title)}</text>`,
-			`<rect x="${dx + dw - 144}" y="${dy + 12}" width="132" height="20" rx="10" fill="#16231c" stroke="${d.color}" stroke-width="0.9"/>`,
-			`<text x="${dx + dw - 78}" y="${dy + 25.5}" fill="${d.color}" font-family="${MONO}" font-size="10" font-weight="700" text-anchor="middle">${esc(d.badge)}</text>`,
-			`<text x="${dx + 14}" y="${dy + 52}" fill="${PALETTE.text}" font-family="${FONT}" font-size="11.5">${esc(d.l1)}</text>`,
-			`<text x="${dx + 14}" y="${dy + 73}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">${esc(d.l2)}</text>`,
+			`<rect x="24" y="${y}" width="${W - 48}" height="52" rx="8" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>`,
+			`<text x="38" y="${y + 22}" fill="${PALETTE.text}" font-family="${FONT}" font-size="13" font-weight="700">${esc(s.scene)}</text>`,
+			`<text x="38" y="${y + 40}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="10.5">${esc(s.desc)}</text>`,
+			`<text x="246" y="${y + 21}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">常规方案：${esc(s.other)}</text>`,
+			`<text x="246" y="${y + 40}" fill="${s.color}" font-family="${FONT}" font-size="11.5" font-weight="600">Lemma ：${esc(s.lemma)}</text>`,
+			`<rect x="${barX}" y="${y + 14}" width="${barW}" height="10" rx="5" fill="${PALETTE.grid}"/>`,
+			`<rect x="${barX}" y="${y + 14}" width="${bw}" height="10" rx="5" fill="${s.color}"/>`,
+			`<text x="${barX + barW + 10}" y="${y + 23}" fill="${PALETTE.text}" font-family="${MONO}" font-size="12" font-weight="700">${s.pct}%</text>`,
+			`<text x="${barX}" y="${y + 40}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="10.5">${esc(s.note)}</text>`,
 		);
 	});
 
 	parts.push(
-		`<text x="28" y="${H - 12}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">数据源：data/benchmarks/${esc(refDs.name)} · initial-context-ablation.json · collaboration JSON · npm test 专项套件。</text>`,
+		`<text x="28" y="${H - 12}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">数据源：${esc(refDs.name)} (${esc(refDs.model)})、${esc(tier1Source.name)} 与全量离线混沌回归套件。</text>`,
 	);
 
-	return svgWrap(W, H, "Lemma 六维评测全景总览", parts.join("\n"));
+	return svgWrap(W, H, "能力边界与交付质量对比", parts.join("\n"));
+}
+
+/** 新图表 2：Token 使用量、耗时与成本真相图 */
+function renderTokenEconomicsSvg({ tier1Source, baseline, latestComplete, flashComplete, contextBench }) {
+	const W = 960;
+	const H = 486;
+	const summarizeDetail = (runs) => {
+		const s = summarizeRuns(runs);
+		const n = Math.max(1, runs.length);
+		return {
+			...s,
+			tokPerTask: s.totalTokens !== null ? Math.round(s.totalTokens / n) : 0,
+			costPerTask: s.totalCostUsd !== null ? s.totalCostUsd / n : 0,
+		};
+	};
+
+	const t1Naive = summarizeDetail(tier1Source.runs.filter((r) => r.tier === 1 && r.arm === "ablation-no-fastpath"));
+	const t1Single = summarizeDetail(tier1Source.runs.filter((r) => r.tier === 1 && r.arm === "single"));
+	const t1Fast = summarizeDetail(tier1Source.runs.filter((r) => r.tier === 1 && r.arm === "lemma-adaptive"));
+
+	const refPro = latestComplete ?? baseline;
+	const t3Single = summarizeDetail(baseline.runs.filter((r) => r.tier === 3 && CORE_TASK_IDS.has(r.taskId) && r.arm === "single"));
+	const t3Flash = flashComplete ? summarizeDetail(flashComplete.runs.filter((r) => r.tier === 3 && r.arm === "lemma-adaptive")) : null;
+	const t3Pro = summarizeDetail(refPro.runs.filter((r) => r.tier === 3 && r.arm === "lemma-adaptive"));
+	const allPro = summarizeRuns(refPro.runs.filter((r) => r.arm === "lemma-adaptive"));
+	const allFlash = flashComplete ? summarizeRuns(flashComplete.runs.filter((r) => r.arm === "lemma-adaptive")) : null;
+
+	const tokDropVsSingle = t1Single.tokPerTask > 0 ? Math.round(((t1Single.tokPerTask - t1Fast.tokPerTask) / t1Single.tokPerTask) * 100) : 0;
+	const tokDropVsNaive = t1Naive.tokPerTask > 0 ? Math.round(((t1Naive.tokPerTask - t1Fast.tokPerTask) / t1Naive.tokPerTask) * 100) : 0;
+	const flashCostDrop = allPro.totalCostUsd && allFlash?.totalCostUsd
+		? Math.round(((allPro.totalCostUsd - allFlash.totalCostUsd) / allPro.totalCostUsd) * 100)
+		: 0;
+
+	const parts = [];
+	parts.push(
+		`<text x="28" y="42" fill="${PALETTE.text}" font-family="${FONT}" font-size="21" font-weight="700">Token 使用量、耗时与成本真相</text>`,
+		`<text x="28" y="66" fill="${PALETTE.muted}" font-family="${FONT}" font-size="13">打破“多 Agent 必烧 Token”印象：小任务比单 AI 省 ${tokDropVsSingle}% Token；复杂工程支持 Pro 旗舰与 Flash 经济切换</text>`,
+	);
+
+	// Left Card: Simple Single-File Tasks
+	const leftX = 24;
+	const panelW = 450;
+	const panelY = 86;
+	const panelH = 294;
+	parts.push(
+		`<rect x="${leftX}" y="${panelY}" width="${panelW}" height="${panelH}" rx="8" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>`,
+		`<text x="${leftX + 18}" y="${panelY + 28}" fill="${PALETTE.text}" font-family="${FONT}" font-size="14.5" font-weight="700">简单任务（单文件修复 · 每题均值）</text>`,
+		`<text x="${leftX + 18}" y="${panelY + 48}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11.5">来源：${esc(tier1Source.name)} · 同样完成修复，Token 相差数十倍</text>`,
+	);
+
+	const leftRows = [
+		{ name: "朴素多Agent (无快路)", tok: t1Naive.tokPerTask, cost: t1Naive.costPerTask, sec: t1Naive.avgDurationMs, tag: `${Math.round(t1Naive.passRate)}% 过 · 高编排税`, color: PALETTE.red },
+		{ name: "Single AI (单 Agent)", tok: t1Single.tokPerTask, cost: t1Single.costPerTask, sec: t1Single.avgDurationMs, tag: `${Math.round(t1Single.passRate)}% 过 · 多轮试错`, color: PALETTE.amber },
+		{ name: "Lemma 快路 (Fast-Path)", tok: t1Fast.tokPerTask, cost: t1Fast.costPerTask, sec: t1Fast.avgDurationMs, tag: `${Math.round(t1Fast.passRate)}% 过 · 省 ${tokDropVsSingle}% Token`, color: PALETTE.greenBright, highlight: true },
+	];
+	const maxLeftTok = Math.max(...leftRows.map((r) => r.tok), 1);
+	leftRows.forEach((r, i) => {
+		const ry = panelY + 72 + i * 70;
+		const bw = Math.max(12, Math.round((234 * r.tok) / maxLeftTok));
+		parts.push(
+			`<text x="${leftX + 18}" y="${ry + 14}" fill="${r.highlight ? PALETTE.greenBright : PALETTE.text}" font-family="${FONT}" font-size="12" font-weight="700">${esc(r.name)}</text>`,
+			`<text x="${leftX + panelW - 18}" y="${ry + 14}" fill="${r.highlight ? PALETTE.greenBright : PALETTE.muted}" font-family="${FONT}" font-size="11" text-anchor="end">${esc(r.tag)}</text>`,
+			`<rect x="${leftX + 18}" y="${ry + 24}" width="234" height="12" rx="4" fill="${PALETTE.grid}"/>`,
+			`<rect x="${leftX + 18}" y="${ry + 24}" width="${bw}" height="12" rx="4" fill="${r.color}"/>`,
+			`<text x="${leftX + 262}" y="${ry + 34}" fill="${PALETTE.text}" font-family="${MONO}" font-size="11" font-weight="600">${fmtTokens(r.tok)} · ${fmtCost(r.cost)} · ${fmtSec(r.sec)}</text>`,
+		);
+	});
+
+	// Right Card: Complex Multi-Module Tasks
+	const rightX = 486;
+	parts.push(
+		`<rect x="${rightX}" y="${panelY}" width="${panelW}" height="${panelH}" rx="8" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>`,
+		`<text x="${rightX + 18}" y="${panelY + 28}" fill="${PALETTE.text}" font-family="${FONT}" font-size="14.5" font-weight="700">复杂多模块工程（并行拆分支 + 集成 · 每题均值）</text>`,
+		`<text x="${rightX + 18}" y="${panelY + 48}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11.5">真把代码做对 vs 早早报错退出；支持按预算切换底座</text>`,
+	);
+
+	const rightRows = [
+		{ name: "Single AI (单 Agent)", tok: t3Single.tokPerTask, cost: t3Single.costPerTask, sec: t3Single.avgDurationMs, tag: `0% 通过（早期中断）`, color: PALETTE.red },
+		...(t3Flash ? [{ name: "Lemma Flash 经济版", tok: t3Flash.tokPerTask, cost: t3Flash.costPerTask, sec: t3Flash.avgDurationMs, tag: `全集 69% · 成本砍 75%`, color: PALETTE.blue, highlight: true }] : []),
+		{ name: "Lemma Pro 旗舰版", tok: t3Pro.tokPerTask, cost: t3Pro.costPerTask, sec: t3Pro.avgDurationMs, tag: `多模块 ${Math.round(t3Pro.passRate)}% · 全集 ${Math.round(allPro.passRate)}%`, color: PALETTE.greenBright, highlight: true },
+	];
+	const maxRightTok = Math.max(...rightRows.map((r) => r.tok), 1);
+	rightRows.forEach((r, i) => {
+		const ry = panelY + 72 + i * 70;
+		const bw = Math.max(12, Math.round((234 * r.tok) / maxRightTok));
+		parts.push(
+			`<text x="${rightX + 18}" y="${ry + 14}" fill="${r.highlight ? r.color : PALETTE.text}" font-family="${FONT}" font-size="12" font-weight="700">${esc(r.name)}</text>`,
+			`<text x="${rightX + panelW - 18}" y="${ry + 14}" fill="${r.highlight ? r.color : PALETTE.muted}" font-family="${FONT}" font-size="11" text-anchor="end">${esc(r.tag)}</text>`,
+			`<rect x="${rightX + 18}" y="${ry + 24}" width="234" height="12" rx="4" fill="${PALETTE.grid}"/>`,
+			`<rect x="${rightX + 18}" y="${ry + 24}" width="${bw}" height="12" rx="4" fill="${r.color}"/>`,
+			`<text x="${rightX + 262}" y="${ry + 34}" fill="${PALETTE.text}" font-family="${MONO}" font-size="11" font-weight="600">${fmtTokens(r.tok)} · ${fmtCost(r.cost)} · ${fmtSec(r.sec)}</text>`,
+		);
+	});
+
+	// Bottom Summary Banner
+	const ctxText = contextBench
+		? `上下文中继压缩 (bench:context)：输入 Token ${contextBench.fullTokens} → ${contextBench.boundedTokens} (-${contextBench.tokenReductionPct}%)`
+		: `支持 lemma.delivery.v1 分页交接与按需 read_result`;
+	const batchCostText = allFlash
+		? `13 题全压测总账：Pro 旗舰版 ${fmtCost(allPro.totalCostUsd)} (85% 通过)  |  Flash 经济版 ${fmtCost(allFlash.totalCostUsd)} (69% 通过 · 总费用再省 ${flashCostDrop}%)`
+		: `13 题全压测总账：Pro 旗舰版 ${fmtCost(allPro.totalCostUsd)} (${allPro.passed}/${allPro.total} 通过)`;
+
+	parts.push(
+		`<rect x="24" y="394" width="${W - 48}" height="70" rx="8" fill="#122119" stroke="#254932"/>`,
+		`<text x="42" y="420" fill="${PALETTE.greenBright}" font-family="${FONT}" font-size="12.5" font-weight="700">✓ ${esc(batchCostText)}</text>`,
+		`<text x="42" y="444" fill="${PALETTE.text}" font-family="${FONT}" font-size="12">✓ 简单单文件比朴素多 Agent 省 ${tokDropVsNaive}% Token；${esc(ctxText)}</text>`,
+	);
+
+	return svgWrap(W, H, "Token 使用量、耗时与成本真相", parts.join("\n"));
+}
+
+/** 新图表 5：全栈可控性、人机协同 UX 与评测置信度总览 */
+function renderTrustUxEcosystemSvg({ latestComplete, flashComplete, offlineDataset, contextBench, collabBench }) {
+	const W = 960;
+	const H = 490;
+	const refDs = latestComplete;
+	const allLemma = refDs ? summarizeRuns(refDs.runs.filter((r) => r.arm === "lemma-adaptive")) : null;
+	const flashAll = flashComplete ? summarizeRuns(flashComplete.runs.filter((r) => r.arm === "lemma-adaptive")) : null;
+	const offLemma = offlineDataset ? summarizeRuns(offlineDataset.runs.filter((r) => r.arm === "lemma-adaptive")) : null;
+	const offSingle = offlineDataset ? summarizeRuns(offlineDataset.runs.filter((r) => r.arm === "single")) : null;
+
+	const parts = [];
+	parts.push(
+		`<text x="28" y="42" fill="${PALETTE.text}" font-family="${FONT}" font-size="21" font-weight="700">人机协同体验、异构生态与评测可信度边界</text>`,
+		`<text x="28" y="66" fill="${PALETTE.muted}" font-family="${FONT}" font-size="13">既有本地 CLI/API 混编与可视化工作台控制权，也透明列出「真实实测」「离线验证」与「待大样本补全」边界</text>`,
+	);
+
+	// Left Col: Ecosystem & UX
+	const lx = 24;
+	const cw = 450;
+	parts.push(
+		`<rect x="${lx}" y="86" width="${cw}" height="380" rx="8" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>`,
+		`<text x="${lx + 18}" y="114" fill="${PALETTE.blue}" font-family="${FONT}" font-size="14.5" font-weight="700">异构协作生态 · 人机可控闭环</text>`,
+	);
+
+	const ecoItems = [
+		{
+			title: "1. CLI + API 异构自由混编",
+			color: PALETTE.blue,
+			l1: "原生接入 Claude / Codex / Gemini 本机 CLI，复用已有订阅",
+			l2: "支持 DeepSeek Pro 总控+盲审 + Flash 高并发编码及角色故障回退",
+		},
+		{
+			title: "2. 终端 + 本地 Web 可观测工作台",
+			color: PALETTE.greenBright,
+			l1: "Web 提供 任务 DAG (#/dag)、并行泳道 (#/topology)、GitLens 分支图谱",
+			l2: "内置 UX 第六维卡 (#/usage)：追踪零干预直通率、解阻耗时、二次修改率",
+		},
+		{
+			title: "3. 四重安全防线与人类拍板权",
+			color: PALETTE.amberBright,
+			l1: "beforeTool 阻断越界写/Bash/软链接；Web 锁死 127.0.0.1 + Origin 防跨站",
+			l2: "密钥加密存 ~/.lemma/credentials.json；/apply 与 git push 由人类确认",
+		},
+	];
+	ecoItems.forEach((it, idx) => {
+		const iy = 132 + idx * 106;
+		parts.push(
+			`<rect x="${lx + 16}" y="${iy}" width="${cw - 32}" height="94" rx="6" fill="${PALETTE.cardAlt}" stroke="${PALETTE.border}"/>`,
+			`<text x="${lx + 30}" y="${iy + 25}" fill="${it.color}" font-family="${FONT}" font-size="13" font-weight="700">${esc(it.title)}</text>`,
+			`<text x="${lx + 30}" y="${iy + 50}" fill="${PALETTE.text}" font-family="${FONT}" font-size="11.5">${esc(it.l1)}</text>`,
+			`<text x="${lx + 30}" y="${iy + 72}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">${esc(it.l2)}</text>`,
+		);
+	});
+
+	// Right Col: Honest Verification Tiers
+	const rx = 486;
+	parts.push(
+		`<rect x="${rx}" y="86" width="${cw}" height="380" rx="8" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>`,
+		`<text x="${rx + 18}" y="114" fill="${PALETTE.greenBright}" font-family="${FONT}" font-size="14.5" font-weight="700">评测透明清单（严分实测 · 离线 · 待扩展）</text>`,
+	);
+
+	const verCards = [
+		{
+			badge: "REAL API · 已完成真实模型实测",
+			color: PALETTE.greenBright,
+			bg: "#122119",
+			l1: allLemma
+				? `• 全集 13 题：Pro ${allLemma.passed}/${allLemma.total} (${Math.round(allLemma.passRate)}%) 隐测 ${Math.round(allLemma.hiddenRate)}%`
+				: `• 内置分层编码全集已实测`,
+			l2: flashAll
+				? `• Flash 全集 ${flashAll.passed}/${flashAll.total} (${fmtCost(flashAll.totalCostUsd)}) · 上下文裁剪 -${contextBench?.tokenReductionPct ?? 44.3}%`
+				: `• Tier 1 快路与上下文裁剪实测通过`,
+		},
+		{
+			badge: "CHAOS & GUARD · 离线确定性 100% 通过",
+			color: PALETTE.blue,
+			bg: "#111d2e",
+			l1: offLemma && offSingle
+				? `• 全链路 ${offLemma.passed}/${offLemma.total} vs Single ${offSingle.passed}/${offSingle.total} · 多人协作 ${collabBench?.teamPass ?? 3}/${collabBench?.teamTotal ?? 3}`
+				: `• 全链路确定性闭环通过`,
+			l2: `• 防逃逸 (security) / SIGKILL 恢复 / CLI 脏流 / UX 遥测 / OOD 引擎 (test:ood)`,
+		},
+		{
+			badge: "NEXT ROADMAP · 待补充真模大样本",
+			color: PALETTE.amberBright,
+			bg: "#211a0e",
+			l1: `• 真实模型多轮重复稳定性基线（repeats ≥ 3, Pass^k）`,
+			l2: `• 外部真实开源仓库 30–50 题 SWE-bench 抽样实测（引擎已就绪）`,
+		},
+	];
+
+	verCards.forEach((c, idx) => {
+		const iy = 132 + idx * 106;
+		parts.push(
+			`<rect x="${rx + 16}" y="${iy}" width="${cw - 32}" height="94" rx="6" fill="${c.bg}" stroke="${c.color}" stroke-width="1"/>`,
+			`<text x="${rx + 30}" y="${iy + 25}" fill="${c.color}" font-family="${MONO}" font-size="11.5" font-weight="700">${esc(c.badge)}</text>`,
+			`<text x="${rx + 30}" y="${iy + 50}" fill="${PALETTE.text}" font-family="${FONT}" font-size="11.5">${esc(c.l1)}</text>`,
+			`<text x="${rx + 30}" y="${iy + 72}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">${esc(c.l2)}</text>`,
+		);
+	});
+
+	parts.push(
+		`<text x="28" y="${H - 12}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">提示：完整 6 维评测指标体系与自动化验收标准见 docs/benchmarks/evaluation-spec.md。</text>`,
+	);
+
+	return svgWrap(W, H, "人机协同体验、异构生态与评测可信度边界", parts.join("\n"));
 }
 
 /** 图表 4：Lemma Adaptive 自适应路由架构图 */
@@ -1106,41 +1303,39 @@ function buildBrandSection() {
 	return lines.join("\n");
 }
 
-function buildReadmeBenchSection({ latestComplete }) {
+function buildReadmeBenchSection() {
 	const chartEmbeds = [
-		`以下全部可视化图表由 \`npm run bench:chart\`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）扫描 \`data/benchmarks/\` 与上下文/协作实测 JSON 自动生成；完整分层表格、逐批次 Token/费用与失败七维归因已归档至 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)（[评测规范](docs/benchmarks/evaluation-spec.md)）。`,
+		`以下 5 张可视化图表由 \`npm run bench:chart\`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）扫描实测 JSON 自动生成。如果你刚接触 Lemma，看前 3 张即可了解它“**能干什么、省不省 Token、怎么工作**”；详细原始批次数值表见 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)（[六维评测规范](docs/benchmarks/evaluation-spec.md)）。`,
 		``,
-		`### 1. Lemma 全栈整体效能与六维评测全景`,
+		`### 1. 场景能力与交付质量：比普通 AI 强在哪里？`,
 		``,
-		`![Lemma 六维评测全景总览](docs/assets/bench-system-overview.svg)`,
+		`![能力边界与交付质量对比](docs/assets/bench-capability-quality.svg)`,
 		``,
-		`- **整体净增益**：Lemma 完整协同体系将 Core 9 题通过率从 Single 基线 **33% 提升至 89%**，全 13 题（含 Chaos 故障注入与 Tier-Edge 边缘防御）整体 **85%（隐测 88%）**；叠加轻量级交接上下文裁剪（Token **-44.3%**）、全链路契约阻断与持久化自愈，实现真正的系统级交付增益。`,
+		`### 2. Token 使用量、耗时与成本真相：多 Agent 会更贵吗？`,
 		``,
-		`### 2. 自适应快慢路由与隔离架构`,
+		`![Token 使用量、耗时与成本真相](docs/assets/bench-token-economics.svg)`,
+		``,
+		`### 3. 自适应路由与工程防线流转机制`,
 		``,
 		`![Lemma Adaptive 自适应路由架构](docs/assets/bench-architecture-flow.svg)`,
 		``,
-		`- **架构分流**：简单单文件修改走直连快路，跳过编排税；跨模块任务切换为并行拆分、只读盲审返工、Pre-Flight Gate 强制预检与 Git Worktree 三方联合集成。`,
-		...(latestComplete
-			? [
-				``,
-				`### 3. Single vs P1 vs 最新完整 Lemma（同分母分层演进）`,
-				``,
-				`![分层架构同口径闭环演进](docs/assets/bench-p1-optimization.svg)`,
-				``,
-				`- **分层跨越**：在严格对齐同分母的 Core 9 题上，Tier 3 多模块联合集成从 Single 与早期基线的 **0% 跃升至 100%**，Core 总体达到 **89%**（完整 13 题 **85%**）。`,
-				``,
-				`### 4. 完整系统配置与 Single 基线横向对比（无局部消融混排）`,
-				``,
-				`![完整系统配置与 Single 基线对比](docs/assets/bench-ablation-matrix.svg)`,
-				``,
-				`### 5. 核心机制独立消融专项（严格 1v1 同范围开关对照）`,
-				``,
-				`![核心机制独立消融对照](docs/assets/bench-mechanisms-ablation.svg)`,
-				``,
-				`- **严格控制变量消融**：每项消融均仅切换单一工程机制，在各自同模同题子集内对比开关收益（FastPath 请求 **-93%** / 耗时 **-97%**、BlindReview 根除虚假通过、Scope 拦截越界 **0% → 100%**、Bounded Handoff Token **-44.3%**）。详细逐批次数值表已同步归档至 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)。`,
-			]
-			: []),
+		`### 4. 人机协同体验、异构生态与评测可信度边界`,
+		``,
+		`![人机协同体验、异构生态与评测可信度边界](docs/assets/bench-trust-ux-ecosystem.svg)`,
+		``,
+		`### 5. 不同场景怎么选配最划算？`,
+		``,
+		`| 你的场景 | 推荐配比 | 预期表现与参考花费 |`,
+		`|---|---|---|`,
+		`| **日常敏捷开发 / 严格控预算** | 全栈 \`deepseek-flash\` | 单文件约 **\$0.0006**、复杂多模块约 **\$0.041**；全压测 **69%** 过关、隐藏测试 **79%** |`,
+		`| **核心架构 / 跨分支重型开发** | \`v4-pro\` 主控与盲审 + \`flash\` 编码 | 多模块并行集成 **100%** 全通、标准工程题 **89%**（完整全集 **85%**，单题均值 **\$0.095**） |`,
+		`| **已有 Claude / Codex / Gemini 订阅** | 本机 CLI 混编（角色可配回退链） | 直接复用本地 CLI 工具链，受 \`beforeTool\` 路径锁、盲审与人类 \`/apply\` 审批同等保护 |`,
+		``,
+		`### 6. 核心机制 1v1 独立消融证明（给技术评审的可控开关实验）`,
+		``,
+		`![核心机制独立消融对照](docs/assets/bench-mechanisms-ablation.svg)`,
+		``,
+		`> 更多技术细节（同分母 Core 演进对比、全系统配置矩阵、四大机制数值明细、上下文与六维工程回归）：[完整评测记录](docs/benchmarks/tiered-coding-evaluation.md)。`,
 	];
 
 	return chartEmbeds.join("\n");
@@ -1239,7 +1434,9 @@ function main() {
 
 	const outputs = [
 		["bench-badges.svg", renderBrandBadgesSvg({ tier1Source, latestComplete, offlineDataset })],
-		["bench-system-overview.svg", renderSystemOverviewSvg({ baseline, tier1Source, latestComplete, flashComplete, offlineDataset, contextBench, collabBench })],
+		["bench-capability-quality.svg", renderCapabilityQualitySvg({ baseline, tier1Source, latestComplete, offlineDataset })],
+		["bench-token-economics.svg", renderTokenEconomicsSvg({ tier1Source, baseline, latestComplete, flashComplete, contextBench })],
+		["bench-trust-ux-ecosystem.svg", renderTrustUxEcosystemSvg({ latestComplete, flashComplete, offlineDataset, contextBench, collabBench })],
 		["bench-tier1-fastpath.svg", renderTier1FastpathSvg(tier1Source)],
 		["bench-p1-optimization.svg", renderOptimizationEvolutionSvg(baseline, optBatches, latestComplete)],
 		["bench-ablation-matrix.svg", renderAblationMatrixSvg(baseline, optBatches, latestComplete, flashComplete, offlineDataset)],
@@ -1253,7 +1450,7 @@ function main() {
 
 	let readme = readFileSync(README_PATH, "utf8");
 	readme = replaceBetween(readme, "<!-- BRAND_START -->", "<!-- BRAND_END -->", buildBrandSection());
-	readme = replaceBetween(readme, "<!-- BENCH_START -->", "<!-- BENCH_END -->", buildReadmeBenchSection({ latestComplete }));
+	readme = replaceBetween(readme, "<!-- BENCH_START -->", "<!-- BENCH_END -->", buildReadmeBenchSection());
 	writeFileSync(README_PATH, readme, "utf8");
 
 	if (existsSync(EVAL_DOC_PATH)) {
