@@ -1,7 +1,7 @@
 // 后台各页面。每个页面：mount(root, params) 渲染，update(kind, payload) 响应数据变化，unmount() 清理。
 import { openDispatch } from "./drawer.js";
 import { bindDagPanelEvents, classifyTopology, renderReviewLoopPanel, renderScopeMatrix, renderTaskDag } from "./dag.js";
-import { openAutonomyEditor, openCreateIntegrationDialog, openLimitsEditor, openMemberEditor, openOrchestratorEditor, openRecoverDialog, openRepairIntegrationDialog, openResolveOperationDialog, runControlAction } from "./editors.js";
+import { openAutonomyEditor, openCreateIntegrationDialog, openLimitsEditor, openMemberEditor, openOnboardingWizard, openOrchestratorEditor, openRecoverDialog, openRepairIntegrationDialog, openResolveOperationDialog, runControlAction } from "./editors.js";
 import { createChangesView } from "./gitlens.js";
 import { METRICS, MODES, RANGES, Sankey } from "./sankey.js";
 import { buildRuns, callInfo, dispatchRows, isDispatch, loadEarlier, pendingChanges, runningJobs, store } from "./store.js";
@@ -193,7 +193,13 @@ function overview() {
 			const strip = el("div", "ov-strip");
 			strip.dataset.n = "strip";
 			strip.hidden = true;
+			const onboardBanner = el("section", "card");
+			onboardBanner.dataset.n = "onboard";
+			onboardBanner.hidden = true;
+			onboardBanner.innerHTML = `<header class="card-head"><div class="card-heading"><h2 class="card-title">首次配置引导 · 接入模型与本地代理网关</h2><div class="card-sub">尚未配置总控模型密钥，可一键导入 DeepSeek/Anthropic/OpenAI 多 Key 轮转池、Cloud Relay 或本机已有方案。</div></div><button type="button" class="primary-btn" data-open-onboard="1">立即向导配置</button></header>`;
+			onboardBanner.querySelector("[data-open-onboard]").addEventListener("click", () => openOnboardingWizard(store.state));
 			root.prepend(strip);
+			root.prepend(onboardBanner);
 			root.append(routes);
 			const act = el("section", "card act-card");
 			act.innerHTML = `<header class="card-head"><div class="card-heading"><h2 class="card-title">派工活动</h2><div class="card-sub" data-n="actSum"></div></div><div class="act-legend" data-n="actLegend"></div></header><div class="card-body" data-n="act"></div>`;
@@ -219,6 +225,8 @@ function overview() {
 		},
 		update(kind) {
 			const q = (n) => root.querySelector(`[data-n="${n}"]`);
+			const onboard = q("onboard");
+			if (onboard) onboard.hidden = !(store.state?.needsOnboarding && store.state?.canEditSettings);
 			const strip = q("strip");
 			const wasHidden = strip?.hidden;
 			this.strip(strip);
@@ -1458,6 +1466,7 @@ function config() {
 				const target = e.target instanceof Element ? e.target : null;
 				if (!target || !store.state) return;
 				if (target.closest("[data-edit-orch]")) openOrchestratorEditor(store.state.orchestrator);
+				else if (target.closest("[data-open-onboard]")) openOnboardingWizard(store.state);
 				else if (target.closest("[data-edit-limits]")) openLimitsEditor(store.state);
 				else if (target.closest("[data-edit-autonomy]")) openAutonomyEditor(store.state.autonomy);
 			});
@@ -1484,7 +1493,7 @@ function config() {
 						["历史条目", num(s.entries)],
 						["进程", `pid ${s.pid} · 已运行 ${duration(Date.now() - s.startedAt)}`],
 					])}</div></section>
-				<section class="card"><header class="card-head"><h2 class="card-title">总调度</h2>${canEdit ? `<button type="button" class="ghost-btn tiny" data-edit-orch="1">编辑总控</button>` : ""}</header>
+				<section class="card"><header class="card-head"><h2 class="card-title">总调度</h2>${canEdit ? `<div style="display:flex;gap:8px"><button type="button" class="ghost-btn tiny" data-open-onboard="1">向导 / 网关一键配置</button><button type="button" class="ghost-btn tiny" data-edit-orch="1">编辑总控</button></div>` : ""}</header>
 					<div class="card-body">${dl([
 						["协议", code(o.type)],
 						["模型", code(o.modelId)],

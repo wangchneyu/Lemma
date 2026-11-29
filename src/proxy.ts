@@ -215,7 +215,16 @@ function keyHashOf(key: string): string {
 	return createHash("sha256").update(key).digest("hex").slice(0, 16);
 }
 
-/** 粘性 Key 池管理器：常规平滑轮转 + Prompt Cache 粘性优先 + 429 冷却退避 + 可选哈希持久化 */
+export interface UpstreamCandidate {
+	cooldownId: string;
+	key: string;
+	baseUrl: string;
+	protocol: ProxyProtocol;
+	model?: string;
+	label: string;
+}
+
+/** 粘性 Key / 多上游路由组管理器：支持 order 主备与 rotate 轮转 + Prompt Cache 粘性 + 429 冷却 + 哈希持久化 */
 export class StickyKeyPool {
 	private readonly sticky = new Map<string, { keyHash: string; expiresAt: number }>();
 	private readonly cooldown = new Map<string, number>();
@@ -265,73 +274,95 @@ export class StickyKeyPool {
 		}
 	}
 
-	private cooldownKey(poolId: string, key: string): string {
-		return `${poolId}\0${key}`;
+	private cooldownKey(poolId: string, cooldownId: string): string {
+		return `${poolId}\0${cooldownId}`;
 	}
 
-	pickCandidates(poolId: string, keys: string[], sessionKey: string | undefined, stickyEnabled: boolean): string[] {
-		if (!keys.length) return [];
+	pickFromCandidates<T extends { cooldownId: string }>(
+		poolId: string,
+		candidates: T[],
+		sessionKey: string | undefined,
+		stickyEnabled: boolean,
+		strategy: "order" | "rotate" = "rotate",
+	): T[] {
+		if (!candidates.length) return [];
 		const t = this.now();
-		const healthy: string[] = [];
-		const resting: { key: string; until: number }[] = [];
-		for (const key of keys) {
-			const until = this.cooldown.get(this.cooldownKey(poolId, key)) ?? 0;
+		const healthy: T[] = [];
+		const resting: { item: T; until: number }[] = [];
+		for (const item of candidates) {
+			const until = this.cooldown.get(this.cooldownKey(poolId, item.cooldownId)) ?? 0;
 			if (until <= t) {
-				if (until > 0) this.cooldown.delete(this.cooldownKey(poolId, key));
-				healthy.push(key);
+				if (until > 0) this.cooldown.delete(this.cooldownKey(poolId, item.cooldownId));
+				healthy.push(item);
 			} else {
-				resting.push({ key, until });
+				resting.push({ item, until });
 			}
 		}
 
-		// 若池内全部 Key 都在冷却，按最早解禁时间兜底放行，避免假死
+		// 若池内全部候选都在冷却，按最早解禁时间兜底放行，避免假死
 		const baseList = healthy.length
 			? healthy
-			: resting.sort((a, b) => a.until - b.until).map((r) => r.key);
+			: resting.sort((a, b) => a.until - b.until).map((r) => r.item);
 
-		const ordered: string[] = [];
+		const ordered: T[] = [];
 		if (stickyEnabled && sessionKey) {
 			const stickKey = `${poolId}\0${sessionKey}`;
 			const hit = this.sticky.get(stickKey);
 			if (hit && hit.expiresAt > t) {
-				const matched = baseList.find((k) => keyHashOf(k) === hit.keyHash);
+				const matched = baseList.find((c) => c.cooldownId === hit.keyHash);
 				if (matched) ordered.push(matched);
 			} else if (hit && hit.expiresAt <= t) {
 				this.sticky.delete(stickKey);
 			}
 		}
 
-		const cursor = this.rrCursor.get(poolId) ?? 0;
-		const rotated = baseList.map((_, idx) => baseList[(cursor + idx) % baseList.length]!);
-		this.rrCursor.set(poolId, (cursor + 1) % Math.max(1, baseList.length));
-		for (const key of rotated) {
-			if (!ordered.includes(key)) ordered.push(key);
+		let remainder = baseList;
+		if (strategy === "rotate") {
+			const cursor = this.rrCursor.get(poolId) ?? 0;
+			remainder = baseList.map((_, idx) => baseList[(cursor + idx) % baseList.length]!);
+			this.rrCursor.set(poolId, (cursor + 1) % Math.max(1, baseList.length));
+		}
+		for (const item of remainder) {
+			if (!ordered.includes(item)) ordered.push(item);
 		}
 		return ordered;
 	}
 
-	markSuccess(poolId: string, sessionKey: string | undefined, key: string, ttlSeconds: number, stickyEnabled: boolean): void {
-		this.cooldown.delete(this.cooldownKey(poolId, key));
+	pickCandidates(poolId: string, keys: string[], sessionKey: string | undefined, stickyEnabled: boolean): string[] {
+		const wrapped = keys.map((k) => ({ cooldownId: keyHashOf(k), raw: k }));
+		return this.pickFromCandidates(poolId, wrapped, sessionKey, stickyEnabled, "rotate").map((w) => w.raw);
+	}
+
+	markSuccessById(poolId: string, sessionKey: string | undefined, cooldownId: string, ttlSeconds: number, stickyEnabled: boolean): void {
+		this.cooldown.delete(this.cooldownKey(poolId, cooldownId));
 		if (stickyEnabled && sessionKey && ttlSeconds > 0) {
 			const stickKey = `${poolId}\0${sessionKey}`;
 			if (this.sticky.size >= MAX_STICKY_ENTRIES && !this.sticky.has(stickKey)) {
 				const oldest = this.sticky.keys().next().value;
 				if (oldest !== undefined) this.sticky.delete(oldest);
 			}
-			this.sticky.set(stickKey, { keyHash: keyHashOf(key), expiresAt: this.now() + ttlSeconds * 1000 });
+			this.sticky.set(stickKey, { keyHash: cooldownId, expiresAt: this.now() + ttlSeconds * 1000 });
 			this.persist();
 		}
 	}
 
-	markFailed(poolId: string, sessionKey: string | undefined, key: string, cooldownMs: number): void {
-		this.cooldown.set(this.cooldownKey(poolId, key), this.now() + cooldownMs);
+	markFailedById(poolId: string, sessionKey: string | undefined, cooldownId: string, cooldownMs: number): void {
+		this.cooldown.set(this.cooldownKey(poolId, cooldownId), this.now() + cooldownMs);
 		if (sessionKey) {
 			const stickKey = `${poolId}\0${sessionKey}`;
-			if (this.sticky.get(stickKey)?.keyHash === keyHashOf(key)) {
+			if (this.sticky.get(stickKey)?.keyHash === cooldownId) {
 				this.sticky.delete(stickKey);
 				this.persist();
 			}
 		}
+	}
+
+	markSuccess(poolId: string, sessionKey: string | undefined, key: string, ttlSeconds: number, stickyEnabled: boolean): void {
+		this.markSuccessById(poolId, sessionKey, keyHashOf(key), ttlSeconds, stickyEnabled);
+	}
+
+	markFailed(poolId: string, sessionKey: string | undefined, key: string, cooldownMs: number): void {
+		this.markFailedById(poolId, sessionKey, keyHashOf(key), cooldownMs);
 	}
 
 	status(): { activeStickyCount: number; cooledKeys: { poolId: string; keyHash: string; remainingSec: number }[] } {
@@ -343,8 +374,8 @@ export class StickyKeyPool {
 			if (until <= t) continue;
 			const sep = ck.indexOf("\0");
 			const poolId = sep >= 0 ? ck.slice(0, sep) : ck;
-			const rawKey = sep >= 0 ? ck.slice(sep + 1) : "";
-			cooledKeys.push({ poolId, keyHash: keyHashOf(rawKey), remainingSec: Math.ceil((until - t) / 1000) });
+			const cooldownId = sep >= 0 ? ck.slice(sep + 1) : "";
+			cooledKeys.push({ poolId, keyHash: cooldownId, remainingSec: Math.ceil((until - t) / 1000) });
 		}
 		return { activeStickyCount, cooledKeys };
 	}
@@ -979,8 +1010,10 @@ export class LocalProxy {
 		const cleanSearch = searchParams.toString() ? `?${searchParams.toString()}` : "";
 
 		const useRelay = proxyCfg?.mode === "relay" && Boolean(proxyCfg.relay.url) && (!route.memberApi || proxyCfg.relay.routeMembers !== false);
+		const groupCfg = !useRelay && !route.memberApi ? proxyCfg?.groups?.[route.protocol] : undefined;
 		const useAnthropicBridge =
 			!useRelay &&
+			!groupCfg?.targets.length &&
 			route.protocol === "anthropic" &&
 			route.subpath === "/v1/messages" &&
 			Boolean(proxyCfg?.anthropicBridge?.enabled) &&
@@ -995,13 +1028,6 @@ export class LocalProxy {
 			const bridgeMap = useAnthropicBridge ? proxyCfg?.anthropicBridge?.modelMap : undefined;
 			const mapped = (routedModel ? bridgeMap?.[routedModel] : undefined) ?? (routedModel ? proxyCfg?.modelMap?.[routedModel] : undefined);
 			if (mapped) routedModel = mapped;
-			if (useAnthropicBridge) {
-				const translated = anthropicToOpenAiRequest(parsedBody, routedModel ?? "gpt-4.1");
-				outboundBody = Buffer.from(JSON.stringify(translated), "utf8");
-			} else if (routedModel && routedModel !== parsedBody.model) {
-				parsedBody = { ...parsedBody, model: routedModel };
-				outboundBody = Buffer.from(JSON.stringify(parsedBody), "utf8");
-			}
 		}
 
 		const stickyCfg = proxyCfg?.sticky ?? { enabled: true, ttlSeconds: 300, cooldownSeconds: 60 };
@@ -1013,27 +1039,61 @@ export class LocalProxy {
 			meta.callId ||
 			meta.agent;
 
-		const poolId = useAnthropicBridge ? "bridge:anthropic-openai" : route.poolId;
-		let targetUrl: string;
-		let candidates: string[];
+		const poolId = groupCfg?.targets.length ? `group:${route.protocol}` : useAnthropicBridge ? "bridge:anthropic-openai" : route.poolId;
+		let candidates: UpstreamCandidate[];
 		if (useRelay) {
 			const relayUrl = proxyCfg!.relay.url!;
 			const relayPath = route.memberKind ? `/member/${route.memberKind}${route.subpath}` : `/${route.protocol}${route.subpath}`;
-			targetUrl = joinUpstreamUrl(relayUrl, relayPath, cleanSearch);
 			const relayToken = this.resolveRelayToken(config);
 			if (!relayToken) {
 				res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
 				res.end(protocolErrorBody(route.protocol, "托管中转模式缺少 relay token，请检查环境变量或本机凭据。", "missing_relay_token"));
 				return true;
 			}
-			candidates = [relayToken];
+			candidates = [
+				{
+					cooldownId: "relay",
+					key: relayToken,
+					baseUrl: joinUpstreamUrl(relayUrl, relayPath, cleanSearch),
+					protocol: route.protocol,
+					label: "relay",
+				},
+			];
+		} else if (groupCfg?.targets.length) {
+			const expanded: UpstreamCandidate[] = [];
+			for (const t of groupCfg.targets) {
+				const proto = t.protocol ?? route.protocol;
+				const keys = resolveKeyPool(t);
+				for (const k of keys) {
+					expanded.push({
+						cooldownId: keyHashOf(`${proto}\0${t.baseUrl}\0${k}\0${t.model ?? ""}`),
+						key: k,
+						baseUrl: t.baseUrl,
+						protocol: proto,
+						model: t.model,
+						label: t.name ?? t.baseUrl,
+					});
+				}
+			}
+			candidates = this.keyPool.pickFromCandidates(poolId, expanded, sessionKey, stickyCfg.enabled, groupCfg.strategy);
+			if (!candidates.length) {
+				res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
+				res.end(protocolErrorBody(route.protocol, `路由组 ${poolId} 未配置可用 API Key。`, "missing_api_key"));
+				return true;
+			}
 		} else if (useAnthropicBridge) {
 			const bridge = proxyCfg!.anthropicBridge!;
 			const bridgeBase = bridge.baseUrl ?? proxyCfg?.upstreams.openai.baseUrl ?? "https://api.openai.com";
 			const bridgeKeys = resolveKeyPool(bridge);
 			const keys = bridgeKeys.length ? bridgeKeys : resolveKeyPool(proxyCfg?.upstreams.openai ?? {});
-			targetUrl = joinUpstreamUrl(bridgeBase, "/v1/chat/completions", cleanSearch);
-			candidates = this.keyPool.pickCandidates(poolId, keys, sessionKey, stickyCfg.enabled);
+			const expanded: UpstreamCandidate[] = keys.map((k) => ({
+				cooldownId: keyHashOf(`openai\0${bridgeBase}\0${k}`),
+				key: k,
+				baseUrl: bridgeBase,
+				protocol: "openai",
+				label: "anthropic-bridge",
+			}));
+			candidates = this.keyPool.pickFromCandidates(poolId, expanded, sessionKey, stickyCfg.enabled, "rotate");
 			if (!candidates.length) {
 				res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
 				res.end(protocolErrorBody(route.protocol, "Anthropic 协议桥接未配置可用 OpenAI 兼容密钥。", "missing_api_key"));
@@ -1041,8 +1101,14 @@ export class LocalProxy {
 			}
 		} else {
 			const upstream = this.resolveUpstream(route, config);
-			targetUrl = joinUpstreamUrl(upstream.baseUrl, route.subpath, cleanSearch);
-			candidates = this.keyPool.pickCandidates(poolId, upstream.keys, sessionKey, stickyCfg.enabled);
+			const expanded: UpstreamCandidate[] = upstream.keys.map((k) => ({
+				cooldownId: keyHashOf(k),
+				key: k,
+				baseUrl: upstream.baseUrl,
+				protocol: route.protocol,
+				label: route.poolId,
+			}));
+			candidates = this.keyPool.pickFromCandidates(poolId, expanded, sessionKey, stickyCfg.enabled, "rotate");
 			if (!candidates.length) {
 				res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
 				res.end(protocolErrorBody(route.protocol, `上游 ${poolId} 未配置可用 API Key。`, "missing_api_key"));
@@ -1056,63 +1122,91 @@ export class LocalProxy {
 		req.once("aborted", onClientAbort);
 		res.once("close", onClientAbort);
 
-		const maxAttempts = useRelay ? 1 : Math.min(candidates.length, 3);
+		const maxAttempts = useRelay ? 1 : Math.min(candidates.length, 6);
 		let finalResponse: Response | undefined;
+		let winningCandidate: UpstreamCandidate | undefined;
+		let usedBridge = false;
 		let retries = 0;
 		let strippedSignatures = false;
-		const upstreamAuthProtocol: ProxyProtocol = useAnthropicBridge ? "openai" : route.protocol;
 		const reqStartedAt = Date.now();
 
-		const buildUpstreamHeaders = (apiKey: string): Headers => {
+		const buildUpstreamHeaders = (cand: UpstreamCandidate, isBridged: boolean): Headers => {
 			const headers = new Headers();
 			for (const [k, v] of Object.entries(req.headers)) {
 				const lower = k.toLowerCase();
 				if (HOP_BY_HOP_HEADERS.has(lower)) continue;
 				if (lower === "authorization" || lower === "x-api-key" || lower === "x-goog-api-key") continue;
-				if (useAnthropicBridge && (lower === "anthropic-version" || lower === "anthropic-beta")) continue;
+				if (isBridged && (lower === "anthropic-version" || lower === "anthropic-beta")) continue;
 				if (Array.isArray(v)) headers.set(k, v.join(", "));
 				else if (typeof v === "string") headers.set(k, v);
 			}
 			if (useRelay) {
-				headers.set("authorization", `Bearer ${apiKey}`);
+				headers.set("authorization", `Bearer ${cand.key}`);
 				if (meta.taskId) headers.set("x-lemma-task-id", meta.taskId);
 				if (meta.sessionId) headers.set("x-lemma-session-id", meta.sessionId);
 				headers.set("x-lemma-member", meta.agent);
-			} else if (upstreamAuthProtocol === "anthropic") {
-				headers.set("x-api-key", apiKey);
-			} else if (upstreamAuthProtocol === "gemini") {
-				headers.set("x-goog-api-key", apiKey);
+			} else if (cand.protocol === "anthropic") {
+				headers.set("x-api-key", cand.key);
+			} else if (cand.protocol === "gemini") {
+				headers.set("x-goog-api-key", cand.key);
 			} else {
-				headers.set("authorization", `Bearer ${apiKey}`);
+				headers.set("authorization", `Bearer ${cand.key}`);
 			}
 			return headers;
 		};
 
+		const prepareCandidateRequest = (cand: UpstreamCandidate): { url: string; body: Buffer; isBridged: boolean } => {
+			if (useRelay) return { url: cand.baseUrl, body: outboundBody, isBridged: false };
+			const isBridged = route.protocol === "anthropic" && route.subpath === "/v1/messages" && cand.protocol === "openai" && parsedBody !== undefined;
+			const effectiveModel = cand.model ?? routedModel;
+			if (isBridged) {
+				const translated = anthropicToOpenAiRequest(parsedBody!, effectiveModel ?? "gpt-4.1");
+				return {
+					url: joinUpstreamUrl(cand.baseUrl, "/v1/chat/completions", cleanSearch),
+					body: Buffer.from(JSON.stringify(translated), "utf8"),
+					isBridged: true,
+				};
+			}
+			let bodyBuf = outboundBody;
+			if (parsedBody && effectiveModel && effectiveModel !== parsedBody.model) {
+				bodyBuf = Buffer.from(JSON.stringify({ ...parsedBody, model: effectiveModel }), "utf8");
+			}
+			return {
+				url: joinUpstreamUrl(cand.baseUrl, route.subpath, cleanSearch),
+				body: bodyBuf,
+				isBridged: false,
+			};
+		};
+
 		try {
 			for (let attempt = 0; attempt < maxAttempts; attempt++) {
-				const apiKey = candidates[attempt]!;
+				const cand = candidates[attempt]!;
 				for (;;) {
-					const upstreamRes = await fetchFn(targetUrl, {
+					const prep = prepareCandidateRequest(cand);
+					const upstreamRes = await fetchFn(prep.url, {
 						method: req.method ?? "POST",
-						headers: buildUpstreamHeaders(apiKey),
-						body: req.method === "GET" || req.method === "HEAD" ? undefined : new Uint8Array(outboundBody),
+						headers: buildUpstreamHeaders(cand, prep.isBridged),
+						body: req.method === "GET" || req.method === "HEAD" ? undefined : new Uint8Array(prep.body),
 						signal: controller.signal,
 					});
 
 					if (upstreamRes.ok) {
 						if (!useRelay) {
-							this.keyPool.markSuccess(poolId, sessionKey, apiKey, stickyCfg.ttlSeconds, stickyCfg.enabled);
+							this.keyPool.markSuccessById(poolId, sessionKey, cand.cooldownId, stickyCfg.ttlSeconds, stickyCfg.enabled);
 						}
 						finalResponse = upstreamRes;
+						winningCandidate = cand;
+						usedBridge = prep.isBridged;
 						break;
 					}
 
 					const errText = await upstreamRes.text();
 					// 若因跨账号/跨中转思考块签名失效返回 400：剥离兼容签名后用同一个健康 Key 重发一次，不误拉黑 Key
-					if (!useAnthropicBridge && !strippedSignatures && isSignatureRefused(upstreamRes.status, errText)) {
-						const stripped = stripIncompatibleSignatures(route.protocol, outboundBody);
+					if (!prep.isBridged && !strippedSignatures && isSignatureRefused(upstreamRes.status, errText)) {
+						const stripped = stripIncompatibleSignatures(route.protocol, prep.body);
 						if (stripped.stripped) {
 							outboundBody = stripped.body;
+							try { parsedBody = JSON.parse(stripped.body.toString("utf8")); } catch {}
 							strippedSignatures = true;
 							retries++;
 							continue;
@@ -1121,16 +1215,18 @@ export class LocalProxy {
 
 					if (!useRelay && attempt + 1 < maxAttempts && shouldFailoverStatus(upstreamRes.status, errText)) {
 						const cooldownMs = parseRetryAfterMs(upstreamRes.headers, errText, stickyCfg.cooldownSeconds, now());
-						this.keyPool.markFailed(poolId, sessionKey, apiKey, cooldownMs);
+						this.keyPool.markFailedById(poolId, sessionKey, cand.cooldownId, cooldownMs);
 						retries++;
 						break;
 					}
 
 					if (!useRelay && shouldFailoverStatus(upstreamRes.status, errText)) {
 						const cooldownMs = parseRetryAfterMs(upstreamRes.headers, errText, stickyCfg.cooldownSeconds, now());
-						this.keyPool.markFailed(poolId, sessionKey, apiKey, cooldownMs);
+						this.keyPool.markFailedById(poolId, sessionKey, cand.cooldownId, cooldownMs);
 					}
 					finalResponse = new Response(errText, { status: upstreamRes.status, headers: upstreamRes.headers });
+					winningCandidate = cand;
+					usedBridge = prep.isBridged;
 					break;
 				}
 				if (finalResponse) break;
@@ -1163,7 +1259,7 @@ export class LocalProxy {
 
 		const resContentType = finalResponse.headers.get("content-type");
 		const isSse = (resContentType ?? "").toLowerCase().includes("text/event-stream");
-		const translateBridgeOk = useAnthropicBridge && finalResponse.ok;
+		const translateBridgeOk = usedBridge && finalResponse.ok;
 		if (translateBridgeOk) {
 			outHeaders["content-type"] = isSse ? "text/event-stream; charset=utf-8" : "application/json; charset=utf-8";
 		}
@@ -1173,6 +1269,7 @@ export class LocalProxy {
 		const restore = Boolean(proxyCfg?.redact.restoreInResponse && redactedCount > 0 && proxyCfg?.redact.action === "mask");
 		const redactor = this.ensureRedactor(config);
 		const unredactor = restore ? new StreamUnredactor((t) => redactor.restoreText(t, requestVault)) : undefined;
+		const effectiveTargetModel = winningCandidate?.model ?? routedModel;
 		let firstChunkAt: number | undefined;
 
 		if (translateBridgeOk && !isSse) {
@@ -1180,7 +1277,7 @@ export class LocalProxy {
 				const rawText = await finalResponse.text();
 				firstChunkAt = Date.now();
 				const parsedOai = JSON.parse(rawText);
-				const anthropicJson = openAiToAnthropicJsonResponse(parsedOai, requestedModel ?? routedModel ?? "unknown");
+				const anthropicJson = openAiToAnthropicJsonResponse(parsedOai, requestedModel ?? effectiveTargetModel ?? "unknown");
 				const encoded = JSON.stringify(anthropicJson);
 				sniffer.push(encoded);
 				const emitted = restore ? redactor.restoreText(encoded, requestVault) : encoded;
@@ -1189,7 +1286,7 @@ export class LocalProxy {
 				/* 上游返回非法 JSON 时跳过桥接写空响应 */
 			}
 		} else {
-			const sseTranslator = translateBridgeOk && isSse ? new OpenAiToAnthropicSseTranslator(requestedModel ?? routedModel ?? "unknown") : undefined;
+			const sseTranslator = translateBridgeOk && isSse ? new OpenAiToAnthropicSseTranslator(requestedModel ?? effectiveTargetModel ?? "unknown") : undefined;
 			if (finalResponse.body) {
 				const decoder = new TextDecoder();
 				const reader = finalResponse.body.getReader();
@@ -1239,7 +1336,7 @@ export class LocalProxy {
 		const ttftMs = firstChunkAt !== undefined ? Math.max(0, firstChunkAt - reqStartedAt) : null;
 		const usage = sniffer.toTokenUsage();
 		const tps = usage.output >= 20 ? Number((usage.output / (Math.max(1, endedAt - (firstChunkAt ?? reqStartedAt)) / 1000)).toFixed(1)) : null;
-		const usedModel = useAnthropicBridge ? (routedModel ?? requestedModel) : (sniffer.model ?? routedModel ?? requestedModel);
+		const usedModel = usedBridge ? effectiveTargetModel : (sniffer.model ?? effectiveTargetModel ?? requestedModel);
 		const hasTokens = usage.input > 0 || usage.output > 0 || (usage.cacheRead ?? 0) > 0;
 		const costUsd = hasTokens ? calculateUsageCost(this.priceFor(meta, usedModel, config), usage) : undefined;
 		this.recordModelMetric({

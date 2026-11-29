@@ -393,7 +393,26 @@ try {
 	const cancelled = assert.rejects(cancelQuestion, /取消/);
 	terminal.input("\x1b"); await cancelled;
 	assert.equal(ui.editor.getExpandedText(), settingsDraft);
-	check(true, "配置向导复用原生输入，隐藏密钥、不提交聊天，确认与取消均保留原草稿");
+
+	const pickPromise = ui.select({
+		title: "选择方案",
+		lines: ["扫描完成"],
+		items: [
+			{ value: "a", label: "方案A", description: "说明A" },
+			{ value: "b", label: "方案B", description: "说明B" },
+		],
+	});
+	const pickFrame = frame();
+	assert(pickFrame.includes("选择方案") && pickFrame.includes("扫描完成") && pickFrame.includes("方案A") && pickFrame.includes("方案B"));
+	terminal.input("\x1b[B");
+	terminal.input("\r");
+	assert.equal(await pickPromise, "b");
+	assert.equal(ui.editor.getExpandedText(), settingsDraft);
+	const cancelSelect = ui.select({ title: "取消选择", items: [{ value: "x", label: "选项X" }] });
+	terminal.input("\x1b");
+	assert.equal(await cancelSelect, undefined);
+	assert.equal(ui.editor.getExpandedText(), settingsDraft);
+	check(true, "配置向导底部停靠、原生列表选择及秘密输入不覆盖对话，确认与取消均保留原草稿");
 
 	ui.bind(binding, "翻阅时保留的草稿");
 	const longItems: ViewItem[] = Array.from({ length: 35 }, (_, index) => ({ id: 1000 + index, type: "user", text: `历史消息 ${index} · 阅读位置固定` }));

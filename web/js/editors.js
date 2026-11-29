@@ -297,6 +297,102 @@ export function openAutonomyEditor(autonomy) {
 	});
 }
 
+export function openOnboardingWizard(state) {
+	const presets = state?.onboardingPresets ?? [];
+	const discovered = state?.proxyStatus?.discoveredAccounts ?? [];
+	const curOrch = state?.orchestrator ?? {};
+	const curProxy = state?.proxyStatus ?? {};
+	const budgetUsd = state?.budget?.perRunUsd ?? 3;
+	const accountsLine = discovered.length
+		? discovered.map((a) => `${a.detected ? "●" : "○"} ${esc(a.provider)}:${a.detected ? esc(a.authMode) : "无"}`).join(" · ")
+		: "未扫描本机账号";
+
+	openModal({
+		title: "首次配置引导 · 接入模型与本地网关",
+		submitText: "保存并启用",
+		bodyHtml: `
+			<p class="edit-note">本机已检测：${accountsLine}</p>
+			<div class="field-grid">
+				<label class="field"><span>接入模式</span><select name="mode">
+					<option value="byok"${curProxy.mode !== "relay" ? " selected" : ""}>自带 API Key / 多 Key 池 (BYOK)</option>
+					<option value="relay"${curProxy.mode === "relay" ? " selected" : ""}>云端托管中转 (Hosted Relay)</option>
+					<option value="native">保留本机已有登录态 / 环境变量</option>
+				</select></label>
+				<label class="field" data-sec="byok"><span>服务商预设</span><select name="preset">
+					${presets.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join("")}
+				</select></label>
+			</div>
+			<div class="field-grid" data-sec="endpoint">
+				<label class="field"><span>协议类型</span><select name="type">
+					<option value="openai-compatible"${curOrch.type === "openai-compatible" ? " selected" : ""}>openai-compatible</option>
+					<option value="anthropic-compatible"${curOrch.type !== "openai-compatible" ? " selected" : ""}>anthropic-compatible</option>
+				</select></label>
+				<label class="field"><span>默认模型 ID</span><input name="modelId" value="${esc(curOrch.modelId ?? "")}" placeholder="如 deepseek-chat / claude-sonnet-5-5" /></label>
+			</div>
+			<label class="field" data-sec="byok-url"><span>API Base URL</span><input name="baseUrl" type="url" value="${esc(curOrch.baseUrl ?? presets[0]?.baseUrl ?? "")}" placeholder="https://api.deepseek.com" /></label>
+			<label class="field" data-sec="relay-url" hidden><span>云端 Relay 地址</span><input name="relayUrl" type="url" placeholder="https://relay.example.com" /></label>
+			<label class="field" data-sec="secret"><span>API Key / 平台 Token（支持逗号或换行填多把 Key，隐藏保存至 credentials.json）</span><textarea name="secret" rows="2" placeholder="sk-...（多把 Key 自动组成防 429 粘性池；留空保留现存凭据）" autocomplete="new-password"></textarea></label>
+			<div class="field-grid" data-sec="gateway">
+				<label class="field"><span>多渠道/多 Key 路由策略</span><select name="strategy">
+					<option value="rotate" selected>rotate（缓存粘性轮转）</option>
+					<option value="order">order（主备顺序容灾）</option>
+				</select></label>
+				<label class="field"><span>出站脱敏策略</span><select name="redactAction">
+					<option value="mask" selected>mask（确定性占位符脱敏）</option>
+					<option value="warn">warn（仅记录审计告警）</option>
+					<option value="block">block（命中敏感密钥拦截）</option>
+				</select></label>
+				<label class="field"><span>单轮预算上限（美元，留空不限）</span><input name="perRunUsd" type="number" min="0" step="0.1" value="${budgetUsd == null ? "" : esc(budgetUsd)}" /></label>
+			</div>
+			<label class="check-chip" data-sec="bridge"><input type="checkbox" name="enableBridge" /> 启用 Anthropic↔OpenAI 轻量桥接（用该 API 同步驱动 Claude CLI）</label>
+		`,
+		onMount(body) {
+			const modeEl = body.querySelector('[name="mode"]');
+			const presetEl = body.querySelector('[name="preset"]');
+			const typeEl = body.querySelector('[name="type"]');
+			const modelEl = body.querySelector('[name="modelId"]');
+			const baseEl = body.querySelector('[name="baseUrl"]');
+			const syncPreset = () => {
+				const p = presets.find((x) => x.id === presetEl?.value);
+				if (!p || p.id === "custom") return;
+				if (typeEl) typeEl.value = p.type;
+				if (baseEl) baseEl.value = p.baseUrl;
+				if (modelEl) modelEl.value = p.defaultModel;
+			};
+			const syncMode = () => {
+				const m = modeEl?.value;
+				body.querySelectorAll('[data-sec="byok"],[data-sec="byok-url"]').forEach((n) => (n.hidden = m !== "byok"));
+				body.querySelectorAll('[data-sec="relay-url"]').forEach((n) => (n.hidden = m !== "relay"));
+				body.querySelectorAll('[data-sec="endpoint"],[data-sec="secret"]').forEach((n) => (n.hidden = m === "native"));
+				body.querySelectorAll('[data-sec="bridge"]').forEach((n) => (n.hidden = m !== "byok"));
+			};
+			presetEl?.addEventListener("change", syncPreset);
+			modeEl?.addEventListener("change", syncMode);
+			if (presets[0] && !curOrch.baseUrl) syncPreset();
+			syncMode();
+		},
+		async onSubmit(body) {
+			const val = (n) => body.querySelector(`[name="${n}"]`)?.value ?? "";
+			const mode = val("mode");
+			const res = await post("/api/onboarding", {
+				mode,
+				preset: val("preset"),
+				type: val("type"),
+				baseUrl: val("baseUrl").trim(),
+				modelId: val("modelId").trim(),
+				relayUrl: val("relayUrl").trim(),
+				secret: val("secret"),
+				strategy: val("strategy"),
+				redactAction: val("redactAction"),
+				enableBridge: Boolean(body.querySelector('[name="enableBridge"]')?.checked),
+				enableProxy: true,
+				perRunUsd: val("perRunUsd").trim() === "" ? null : Number(val("perRunUsd")),
+			});
+			return res?.summary || "初始化配置已保存";
+		},
+	});
+}
+
 export function openOrchestratorEditor(orch) {
 	openModal({
 		title: "配置总控模型与接口",

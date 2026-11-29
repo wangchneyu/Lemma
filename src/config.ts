@@ -165,6 +165,21 @@ export interface AnthropicBridgeConfig {
 	modelMap?: Record<string, string>;
 }
 
+export interface ProxyGroupTargetConfig {
+	name?: string;
+	protocol?: "anthropic" | "openai" | "gemini";
+	baseUrl: string;
+	model?: string;
+	apiKeyEnv?: string[];
+	apiKeys?: string[];
+	credentials?: string[];
+}
+
+export interface ProxyGroupConfig {
+	strategy: "order" | "rotate";
+	targets: ProxyGroupTargetConfig[];
+}
+
 export interface ProxyConfig {
 	enabled: boolean;
 	mode: "byok" | "relay";
@@ -194,6 +209,7 @@ export interface ProxyConfig {
 	modelMap?: Record<string, string>;
 	compactModel?: string;
 	anthropicBridge?: AnthropicBridgeConfig;
+	groups?: Partial<Record<"anthropic" | "openai" | "gemini", ProxyGroupConfig>>;
 	upstreams: {
 		anthropic: ProxyUpstreamConfig;
 		openai: ProxyUpstreamConfig;
@@ -528,6 +544,39 @@ export function normalizeProxy(raw: unknown): ProxyConfig {
 		const bridgeMap = normalizeModelMap(input.anthropicBridge.modelMap, "proxy.anthropicBridge.modelMap");
 		anthropicBridge = { enabled: input.anthropicBridge.enabled, ...up, ...(bridgeMap ? { modelMap: bridgeMap } : {}) };
 	}
+	let groups: ProxyConfig["groups"];
+	if (input.groups !== undefined) {
+		if (!input.groups || typeof input.groups !== "object" || Array.isArray(input.groups)) throw new Error("proxy.groups 需要为对象。");
+		const outGroups: Partial<Record<"anthropic" | "openai" | "gemini", ProxyGroupConfig>> = {};
+		for (const proto of ["anthropic", "openai", "gemini"] as const) {
+			const g = input.groups[proto];
+			if (g === undefined) continue;
+			if (!g || typeof g !== "object" || Array.isArray(g)) throw new Error(`proxy.groups.${proto} 需要为对象。`);
+			if (g.strategy !== "order" && g.strategy !== "rotate") throw new Error(`proxy.groups.${proto}.strategy 需要为 order 或 rotate。`);
+			if (!Array.isArray(g.targets) || !g.targets.length) throw new Error(`proxy.groups.${proto}.targets 需要非空数组。`);
+			outGroups[proto] = {
+				strategy: g.strategy,
+				targets: g.targets.map((t, idx) => {
+					const label = `proxy.groups.${proto}.targets[${idx}]`;
+					if (!t || typeof t !== "object" || typeof t.baseUrl !== "string") throw new Error(`${label} 需要对象及 baseUrl。`);
+					if (t.protocol !== undefined && !["anthropic", "openai", "gemini"].includes(t.protocol)) throw new Error(`${label}.protocol 需要为 anthropic、openai 或 gemini。`);
+					if (t.name !== undefined && (typeof t.name !== "string" || !t.name.trim())) throw new Error(`${label}.name 需要非空字符串。`);
+					if (t.model !== undefined && (typeof t.model !== "string" || !t.model.trim())) throw new Error(`${label}.model 需要非空字符串。`);
+					const up = normalizeProxyUpstream(t, {}, label);
+					return {
+						...(t.name ? { name: t.name.trim() } : {}),
+						...(t.protocol ? { protocol: t.protocol } : {}),
+						baseUrl: validateHttpUrl(t.baseUrl, `${label}.baseUrl`),
+						...(t.model ? { model: t.model.trim() } : {}),
+						...(up.apiKeyEnv ? { apiKeyEnv: up.apiKeyEnv } : {}),
+						...(up.apiKeys ? { apiKeys: up.apiKeys } : {}),
+						...(up.credentials ? { credentials: up.credentials } : {}),
+					};
+				}),
+			};
+		}
+		if (Object.keys(outGroups).length) groups = outGroups;
+	}
 	const upIn = (input.upstreams ?? {}) as Partial<ProxyConfig["upstreams"]>;
 	return {
 		enabled: input.enabled ?? d.enabled,
@@ -550,6 +599,7 @@ export function normalizeProxy(raw: unknown): ProxyConfig {
 		...(modelMap ? { modelMap } : {}),
 		...(input.compactModel ? { compactModel: input.compactModel.trim() } : {}),
 		...(anthropicBridge ? { anthropicBridge } : {}),
+		...(groups ? { groups } : {}),
 		upstreams: {
 			anthropic: normalizeProxyUpstream(upIn.anthropic, d.upstreams.anthropic, "proxy.upstreams.anthropic"),
 			openai: normalizeProxyUpstream(upIn.openai, d.upstreams.openai, "proxy.upstreams.openai"),

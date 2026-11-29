@@ -18,7 +18,8 @@ import { initRules, scanConventions, syncRules } from "./conventions.ts";
 import { openApp } from "./app.ts";
 import { loadConfig, sameConfigRepoRoot, type AppConfig } from "./config.ts";
 import { memberSettingsCommand, MEMBER_HELP, type SettingQuestion } from "./member-settings.ts";
-import type { SettingsDraft } from "./settings.ts";
+import { createBootPrompter, needsFirstRunOnboarding, runTerminalOnboarding } from "./onboarding.ts";
+import { editSettings, type SettingsDraft } from "./settings.ts";
 import { clip, Jobs, type JobRecord, type JobsState } from "./jobs.ts";
 import { createOrchestratorModel, orchestratorKeyWarning, type OrchestratorModel } from "./models.ts";
 import { controllerModels, nativeModelCatalog, selectControllerModel, restoreControllerModel } from "./model-selection.ts";
@@ -164,6 +165,7 @@ async function commitSettings(draft: SettingsDraft, next: AppConfig, controller:
 			collaboration: next.collaboration,
 			execution: next.execution,
 			budget: next.budget,
+			proxy: next.proxy,
 			autonomy: sameConfigRepoRoot(runtime.config.workdir, next) ? next.autonomy : { ...next.autonomy, checks: [] },
 			...(controller ? { orchestrator: next.orchestrator } : {}),
 		};
@@ -339,13 +341,13 @@ async function printBanner() {
 	log(c.dim(`工作目录：${config.workdir}`));
 	log(c.dim(`配置文件：${configPath}`));
 	log(c.dim(`会话存储：${config.storage}`));
-	log(c.dim("/setup 配置总控 · /agent add 添加成员 · /agents 查看成员 · /help 操作帮助"));
+	log(c.dim("/onboarding 引导初始化 · /setup 配置总控 · /agent add 添加成员 · /agents 查看成员 · /help 操作帮助"));
 	if (admin) log(`${c.dim("后台网页：")}${c.cyan(admin.url)}`);
 	for (const a of agents) {
 		log(`  ${a.available ? c.green("●") : c.red("○")} ${a.label ?? a.kind}${a.label && a.label !== a.kind ? ` (${a.kind})` : ""} · ${a.transport ?? (config.agents[a.kind].api ? "api" : "cli")}${a.available ? "" : c.dim(` — ${a.reason}`)}`);
 	}
 	const authWarn = orchestratorKeyWarning(config.orchestrator);
-	if (authWarn) log(c.yellow(`⚠ ${authWarn}`));
+	if (authWarn) log(c.yellow(`⚠ ${authWarn}（可执行 /onboarding 快速初始化）`));
 }
 
 async function shutdown(code = 0): Promise<void> {
@@ -591,6 +593,23 @@ async function changeCommand(line: string): Promise<boolean> {
 }
 
 async function command(line: string): Promise<boolean> {
+	if (line === "/onboarding") {
+		if (configuring || switchingSession || closing) throw new Error("当前正在配置、切换或退出。");
+		configuring = true;
+		try {
+			await runTerminalOnboarding({
+				config,
+				draftFactory: () => editSettings(configPath),
+				ask: (prompt) => settingQuestion(prompt),
+				select: terminalUI ? (opts) => terminalUI!.select(opts) : undefined,
+				commit: commitSettings,
+				log,
+			});
+		} finally {
+			configuring = false;
+		}
+		return true;
+	}
 	if (/^\/fast(?:\s|$)/.test(line)) {
 		const rest = line.slice(5).trim();
 		if (!rest) {
@@ -1205,6 +1224,24 @@ if (oneShot) {
 	await shutdown(settled.status === "done" ? 0 : 1);
 } else {
 	await startWeb();
+	if (needsFirstRunOnboarding(config, flags)) {
+		const prompter = createBootPrompter();
+		configuring = true;
+		try {
+			await runTerminalOnboarding({
+				config,
+				draftFactory: () => editSettings(configPath),
+				ask: ({ title, secret }) => prompter.question(title, secret),
+				commit: commitSettings,
+				log,
+			});
+		} catch (error) {
+			log(c.yellow(`引导未完成：${error instanceof Error ? error.message : String(error)}（稍后可执行 /onboarding 继续）`));
+		} finally {
+			configuring = false;
+			prompter.close();
+		}
+	}
 	const useTui = flags.has("--tui") && !flags.has("--plain") && process.stdin.isTTY && process.stdout.isTTY && process.env.TERM !== "dumb";
 	if (useTui) {
 		await startTui().catch(async (error) => {

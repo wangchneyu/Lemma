@@ -34,6 +34,7 @@ import { conversationWelcome, terminalLabel, terminalRow } from "./terminal-layo
 export const TERMINAL_COMMANDS = [
 	["agents", "成员和模型"],
 	["agent", "add / edit / show / enable / disable / model / key 成员配置"],
+	["onboarding", "引导初始化模型凭据与本地网关"],
 	["setup", "引导配置总控模型、接口与凭据"],
 	["tool", "list / add / edit / key / remove / test 成员业务工具"],
 	["limits", "查看并发和预算；edit 引导修改限制"],
@@ -284,6 +285,9 @@ export class AgentTerminal {
 	private thinkingHidden = false;
 	private picker?: OverlayHandle;
 	private disposePicker?: () => void;
+	private readonly promptDock = new Container();
+	private dockActive = false;
+	private disposeDock?: () => void;
 	private size = 0;
 	private stopped = false;
 	private started = false;
@@ -357,7 +361,8 @@ export class AgentTerminal {
 					visible: ({ height }) => this.tasksVisible && height >= 14,
 				},
 				{ component: new Line((width) => this.statusLine(width)), shrink: 0 },
-				{ component: this.editor, maxSize: 9, minSize: 3 },
+				{ component: this.editor, maxSize: 9, minSize: 3, visible: () => !this.dockActive },
+				{ component: this.promptDock, maxSize: 18, shrink: 1, visible: () => this.dockActive },
 				{
 					component: new Line((width) => this.helpLine(width)),
 					shrink: 0,
@@ -368,7 +373,7 @@ export class AgentTerminal {
 		this.bind(options);
 		this.tui.setFocus(this.editor);
 		this.tui.addInputListener((data) => {
-			if (this.picker) {
+			if (this.picker || this.dockActive) {
 				if (matchesKey(data, "ctrl+c") || matchesKey(data, "ctrl+k")) {
 					this.closePicker();
 					return { consume: true };
@@ -714,35 +719,32 @@ export class AgentTerminal {
 		this.disposePicker = () => picker.dispose();
 		this.tui.requestRender();
 	}
-	question(options: { title: string; value?: string; secret?: boolean }): Promise<string> {
+	question(options: { title: string; value?: string; secret?: boolean; lines?: string[] }): Promise<string> {
 		if (this.stopped) return Promise.reject(new Error("终端已关闭。"));
-		this.closePicker();
 		return new Promise((resolve, reject) => {
 			const input = new SettingsInput({ placeholder: options.value ? `留空保留：${plain(options.value, 180)}` : "请输入" });
 			input.secret = options.secret === true;
 			const panel = new Container();
-			panel.addChild(new Text(c.cyan(plain(options.title, 300)), 1, 1));
+			panel.addChild(new Text(c.cyan(plain(options.title, 300)), 1, 0));
+			for (const line of options.lines ?? []) panel.addChild(new Text(plain(line, 260), 1, 0));
 			panel.addChild(input);
-			panel.addChild(new Text(c.dim("Enter 确认 · Esc / Ctrl+C 取消（不会发送给模型）"), 1, 1));
+			panel.addChild(new Text(c.dim("Enter 确认 · Esc / Ctrl+C 取消（不会发送给模型）"), 1, 0));
 			let settled = false;
-			input.onSubmit = (value) => { settled = true; input.setValue(""); this.closePicker(); resolve(value); };
-			input.onEscape = () => this.closePicker();
-			this.picker = this.tui.showOverlay(panel, { width: "88%", maxHeight: "85%", anchor: "center", margin: 1 });
-			this.disposePicker = () => { input.setValue(""); if (!settled) reject(new Error("配置已取消，未保存。")); };
-			this.tui.setFocus(input); this.tui.requestRender();
+			input.onSubmit = (value) => { settled = true; input.setValue(""); this.closeDock(); resolve(value); };
+			input.onEscape = () => this.closeDock();
+			this.showDock(panel, input, () => { input.setValue(""); if (!settled) reject(new Error("配置已取消，未保存。")); });
 		});
 	}
-	private pickSelectOverlay(options: {
+	select(options: {
 		title: string;
 		lines?: string[];
 		items: SelectItem[];
 		hint?: string;
 	}): Promise<string | undefined> {
 		if (this.stopped || !options.items.length) return Promise.resolve(undefined);
-		this.closePicker();
 		return new Promise((resolve) => {
 			const panel = new Container();
-			panel.addChild(new Text(c.cyan(plain(options.title, 200)), 1, 1));
+			panel.addChild(new Text(c.cyan(plain(options.title, 200)), 1, 0));
 			for (const line of options.lines ?? []) panel.addChild(new Text(plain(line, 260), 1, 0));
 			const list = new SelectList(options.items, Math.min(8, options.items.length), selectTheme, { minPrimaryColumnWidth: 24, maxPrimaryColumnWidth: 38 });
 			let settled = false;
@@ -753,17 +755,14 @@ export class AgentTerminal {
 			};
 			list.onSelect = (item) => {
 				settled = true;
-				this.closePicker();
+				this.closeDock();
 				resolve(item.value);
 			};
-			list.onCancel = () => this.closePicker();
+			list.onCancel = () => this.closeDock();
 			list.onSelectionChange = () => this.tui.requestRender();
 			panel.addChild(list);
-			panel.addChild(new Text(c.dim(options.hint ?? "↑↓ 选择 · Enter 确认 · Esc / Ctrl+C 取消"), 1, 1));
-			this.picker = this.tui.showOverlay(panel, { width: "90%", maxHeight: "88%", anchor: "center", margin: 1 });
-			this.disposePicker = () => finish(undefined);
-			this.tui.setFocus(list);
-			this.tui.requestRender();
+			panel.addChild(new Text(c.dim(options.hint ?? "↑↓ 选择 · Enter 确认 · Esc / Ctrl+C 取消"), 1, 0));
+			this.showDock(panel, list, () => finish(undefined));
 		});
 	}
 	async confirmApply(req: ApplyPromptRequest): Promise<ApplyPromptDecision> {
@@ -783,7 +782,7 @@ export class AgentTerminal {
 				: []),
 			{ value: "reject", label: "暂不合并", description: "保留在待合并队列，稍后用 /apply 或网页处理" },
 		];
-		const picked = await this.pickSelectOverlay({
+		const picked = await this.select({
 			title: "⚑ 请求确认合并改动到工作区",
 			lines,
 			items: choices,
@@ -805,19 +804,41 @@ export class AgentTerminal {
 				description: `${item.filesCount} 文件 +${item.add} −${item.del} · ${plain(item.task, 55)}`,
 			})),
 		];
-		return this.pickSelectOverlay({
+		return this.select({
 			title: mode === "/apply" ? "选择要合并的改动 (/apply)" : "选择要丢弃的改动 (/drop)",
 			items: choices,
 		});
 	}
-	private closePicker(): void {
-		if (!this.picker) return;
-		const picker = this.picker, dispose = this.disposePicker;
-		this.picker = undefined;
-		this.disposePicker = undefined;
-		picker.hide();
+	private showDock(panel: Component, focus: Component, dispose?: () => void): void {
+		this.closePicker();
+		this.dockActive = true;
+		this.promptDock.clear();
+		this.promptDock.addChild(new Line((width) => c.cyan("─".repeat(Math.max(1, width)))));
+		this.promptDock.addChild(panel);
+		this.disposeDock = dispose;
+		this.tui.setFocus(focus);
+		this.tui.requestRender();
+	}
+	private closeDock(): void {
+		if (!this.dockActive) return;
+		const dispose = this.disposeDock;
+		this.dockActive = false;
+		this.disposeDock = undefined;
+		this.promptDock.clear();
 		dispose?.();
 		this.tui.setFocus(this.editor);
+		this.tui.requestRender();
+	}
+	private closePicker(): void {
+		if (this.picker) {
+			const picker = this.picker, dispose = this.disposePicker;
+			this.picker = undefined;
+			this.disposePicker = undefined;
+			picker.hide();
+			dispose?.();
+			this.tui.setFocus(this.editor);
+		}
+		this.closeDock();
 	}
 	stop(): void {
 		if (this.stopped) return;

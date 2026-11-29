@@ -44,6 +44,8 @@ import { Integrations, integrationSummary } from "./integrations.ts";
 import { readyTasks } from "./task-readiness.ts";
 import { Workflow } from "./task-workflow.ts";
 import { discoverLocalAccounts } from "./account-discovery.ts";
+import { applyOnboardingPlan, ONBOARDING_PRESETS } from "./onboarding.ts";
+import { orchestratorKeyWarning } from "./models.ts";
 import { parseToolResult, toViewItem, toViewLive, type Dispatch, type ViewItem, type ViewLive } from "./view.ts";
 
 const WEB_DIR = fileURLToPath(new URL("../web/", import.meta.url));
@@ -783,6 +785,8 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				...app.proxy.snapshot(),
 				discoveredAccounts: discoverLocalAccounts(config),
 			},
+			needsOnboarding: Boolean(orchestratorKeyWarning(config.orchestrator)),
+			onboardingPresets: ONBOARDING_PRESETS,
 			uxTelemetry: computeUxMetrics(((await harness.snapshot(UxTelemetry, context))?.events ?? []) as any),
 			modelStats: modelStats(),
 			project: {
@@ -1250,6 +1254,29 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 					}),
 					notify: `后台网页：已更新总控模型为 ${String(body.modelId ?? "").trim()}`,
 				}));
+				return sendJson(res, 200, out);
+			}
+			if (url.pathname === "/api/onboarding" && req.method === "POST") {
+				const out = await mutateSettings(req, true, (body, draft, current) => {
+					const mode = body.mode;
+					if (mode !== "native" && mode !== "byok" && mode !== "relay") throw new Error("mode 需要为 native、byok 或 relay");
+					const { next, summary } = applyOnboardingPlan(draft, current, {
+						mode,
+						preset: typeof body.preset === "string" ? body.preset : undefined,
+						type: body.type === "anthropic-compatible" || body.type === "openai-compatible" ? body.type : undefined,
+						baseUrl: typeof body.baseUrl === "string" ? body.baseUrl : undefined,
+						modelId: typeof body.modelId === "string" ? body.modelId : undefined,
+						secret: typeof body.secret === "string" ? body.secret : undefined,
+						relayUrl: typeof body.relayUrl === "string" ? body.relayUrl : undefined,
+						strategy: body.strategy === "order" || body.strategy === "rotate" ? body.strategy : undefined,
+						enableBridge: typeof body.enableBridge === "boolean" ? body.enableBridge : undefined,
+						enableProxy: typeof body.enableProxy === "boolean" ? body.enableProxy : undefined,
+						redactAction: body.redactAction === "mask" || body.redactAction === "warn" || body.redactAction === "block" ? body.redactAction : undefined,
+						compactModel: typeof body.compactModel === "string" ? body.compactModel : undefined,
+						perRunUsd: body.perRunUsd === null || body.perRunUsd === "" ? null : body.perRunUsd === undefined ? undefined : Number(body.perRunUsd),
+					});
+					return { next, notify: `后台网页：${summary}`, result: { summary } };
+				});
 				return sendJson(res, 200, out);
 			}
 			if (url.pathname === "/api/autonomy" && req.method === "POST") {

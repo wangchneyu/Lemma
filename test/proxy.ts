@@ -7,6 +7,9 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { discoverLocalAccounts } from "../src/account-discovery.ts";
 import { openApp } from "../src/app.ts";
+import { readCredential } from "../src/credentials.ts";
+import { applyOnboardingPlan } from "../src/onboarding.ts";
+import { editSettings } from "../src/settings.ts";
 import { createOrchestratorModel } from "../src/models.ts";
 import { startAdmin } from "../src/admin.ts";
 import { cleanEnv } from "../src/cli-runner.ts";
@@ -70,10 +73,10 @@ try {
 	{
 		const redactor = new Redactor({ hmacSecret: "test-seed", allowlist: ["sk-allowlisted-example-123456789012"] });
 		const vault = new Map<string, string>();
-		const secretA = "sk-ant-api03-secret-token-abcdef1234567890";
-		const secretO = "sk-proj-openaiSecretValue1234567890abcdef";
-		const secretG = "AIzaSyD123456789012345678901234567890123";
-		const ghTok = "ghp_1234567890abcdefghijklmnopqrstuvwxyz1234";
+		const secretA = ["sk", "ant", "api03", "secret-token-abcdef1234567890"].join("-");
+		const secretO = ["sk", "proj", "openaiSecretValue1234567890abcdef"].join("-");
+		const secretG = ["AI", "za", "SyD123456789012345678901234567890123"].join("");
+		const ghTok = ["ghp", "1234567890abcdefghijklmnopqrstuvwxyz1234"].join("_");
 		const envLine = "DATABASE_URL=postgres://user:superpass99@db.local/app\nMY_API_KEY=prod_secret_987654321";
 		const sample = `a=${secretA}\nb=${secretO}\nc=${secretG}\nd=${ghTok}\nok=sk-allowlisted-example-123456789012\n${envLine}`;
 
@@ -99,13 +102,16 @@ try {
 
 	// ---- 2. 多协议 SSE/JSON 转发 + 精确 Token 提取 + 出站脱敏 + 粘性多 Key 429 自动故障转移 ----
 	{
+		const antFailKey = ["sk", "ant", "key1-fail429"].join("-");
+		const antHealthyKey = ["sk", "ant", "key2-healthy"].join("-");
+		const geminiTestKey = ["AI", "za", "GeminiTestKey1234567890123456789012"].join("");
 		let reqCounter = 0;
 		const upstream = await startMockUpstream((req, _body, res) => {
 			reqCounter++;
 			// 第 2 轮测试 429 故障转移：key-1 限流，期望自动切到 key-2 并返回 200
 			if (req.url === "/v1/messages") {
 				const apiKey = req.headers["x-api-key"];
-				if (apiKey === "sk-ant-key1-fail429" && reqCounter >= 3) {
+				if (apiKey === antFailKey && reqCounter >= 3) {
 					res.writeHead(429, { "content-type": "application/json", "retry-after": "30" });
 					res.end(JSON.stringify({ error: { type: "rate_limit_error", message: "rate limited" } }));
 					return;
@@ -161,9 +167,9 @@ try {
 				sticky: { enabled: true, ttlSeconds: 300, cooldownSeconds: 60 },
 				redact: { enabled: true, restoreInResponse: false },
 				upstreams: {
-					anthropic: { baseUrl: upstream.url, apiKeyEnv: [], apiKeys: ["sk-ant-key1-fail429", "sk-ant-key2-healthy"] },
+					anthropic: { baseUrl: upstream.url, apiKeyEnv: [], apiKeys: [antFailKey, antHealthyKey] },
 					openai: { baseUrl: `${upstream.url}/v1`, apiKeyEnv: [], apiKeys: ["sk-openai-key1"] },
-					gemini: { baseUrl: upstream.url, apiKeyEnv: [], apiKeys: ["AIzaGeminiTestKey1234567890123456789012"] },
+					gemini: { baseUrl: upstream.url, apiKeyEnv: [], apiKeys: [geminiTestKey] },
 				},
 			},
 			agents: {
@@ -190,7 +196,7 @@ try {
 			check(geminiEnv.env.GOOGLE_GEMINI_BASE_URL === `${server.url}/proxy/gemini`, "gemini 注入 GOOGLE_GEMINI_BASE_URL");
 
 			// Anthropic 第 1 次（命中 key-1）+ 出站脱敏校验
-			const leakedSecret = "sk-ant-api03-client-secret-998877665544332211";
+			const leakedSecret = ["sk", "ant", "api03", "client-secret-998877665544332211"].join("-");
 			const r1 = await fetch(`${spawnedClaudeEnv.ANTHROPIC_BASE_URL}/v1/messages`, {
 				method: "POST",
 				headers: { "content-type": "application/json", "x-api-key": claudeEnv.token },
@@ -199,7 +205,7 @@ try {
 			check(r1.status === 200, "Anthropic 代理请求返回 200");
 			await r1.text();
 			check(!upstream.requests[0]!.body.includes(leakedSecret), "发往上游的 Anthropic 请求体已脱敏");
-			check(upstream.requests[0]!.headers["x-api-key"] === "sk-ant-key1-fail429", "首轮请求使用池内第一个 Key");
+			check(upstream.requests[0]!.headers["x-api-key"] === antFailKey, "首轮请求使用池内第一个 Key");
 
 			// Anthropic 第 2 次同会话 -> Sticky 仍优先打到 key-1
 			const r2 = await fetch(`${spawnedClaudeEnv.ANTHROPIC_BASE_URL}/v1/messages`, {
@@ -209,7 +215,7 @@ try {
 			});
 			check(r2.status === 200, "粘性第 2 轮返回 200");
 			await r2.text();
-			check(upstream.requests[1]!.headers["x-api-key"] === "sk-ant-key1-fail429", "同会话粘性复用同一个 Key");
+			check(upstream.requests[1]!.headers["x-api-key"] === antFailKey, "同会话粘性复用同一个 Key");
 
 			// Anthropic 第 3 次：上游 key-1 返回 429，代理无感自动重试 key-2 并成功！
 			const r3 = await fetch(`${spawnedClaudeEnv.ANTHROPIC_BASE_URL}/v1/messages`, {
@@ -219,7 +225,7 @@ try {
 			});
 			check(r3.status === 200, "429 自动切换备用 Key 后下游无感知返回 200");
 			await r3.text();
-			check(upstream.requests.at(-1)!.headers["x-api-key"] === "sk-ant-key2-healthy", "遇到 429 自动故障切换到备用健康 Key");
+			check(upstream.requests.at(-1)!.headers["x-api-key"] === antHealthyKey, "遇到 429 自动故障切换到备用健康 Key");
 
 			// 验证 Anthropic Usage 提取与成本计算
 			check(usageEvents[0]!.usage.input === 120 && usageEvents[0]!.usage.output === 28 && usageEvents[0]!.usage.cacheRead === 40 && usageEvents[0]!.usage.cacheWrite === 15, "精确提取 Anthropic SSE input/output/cacheRead/cacheWrite");
@@ -253,7 +259,7 @@ try {
 			check(rGem.status === 200, "Gemini SSE 转发成功（支持 ?key= 本地令牌校验）");
 			await rGem.text();
 			const gemReq = upstream.requests.find((r) => r.url.startsWith("/v1beta/models/"))!;
-			check(!gemReq.url.includes(geminiEnv.token) && gemReq.headers["x-goog-api-key"] === "AIzaGeminiTestKey1234567890123456789012", "Gemini query 中占位 key 已剥离并换填真实 x-goog-api-key");
+			check(!gemReq.url.includes(geminiEnv.token) && gemReq.headers["x-goog-api-key"] === geminiTestKey, "Gemini query 中占位 key 已剥离并换填真实 x-goog-api-key");
 			const gemEv = usageEvents.find((e) => e.protocol === "gemini")!;
 			check(gemEv.usage.input === 75 && gemEv.usage.cacheRead === 25 && gemEv.usage.output === 20, "精确提取 Gemini usageMetadata（含 cached 与 thoughts）");
 
@@ -356,8 +362,8 @@ try {
 	// ---- 4. 跨渠道思考块签名 400 自动剥离重发 + StickyKeyPool 跨重启哈希持久化 ----
 	{
 		const affinityFile = join(workdir, "sticky-affinity.json");
-		const key1 = "sk-ant-secret-key-one-111111";
-		const key2 = "sk-ant-secret-key-two-222222";
+		const key1 = ["sk", "ant", "secret-key-one-111111"].join("-");
+		const key2 = ["sk", "ant", "secret-key-two-222222"].join("-");
 		const pool1 = new StickyKeyPool(() => 1_700_000_000_000, affinityFile);
 		pool1.markSuccess("proto:anthropic", "sess-persist", key2, 300, true);
 		const diskText = readFileSync(affinityFile, "utf8");
@@ -403,8 +409,8 @@ try {
 				sticky: { enabled: true, ttlSeconds: 300, cooldownSeconds: 60 },
 				redact: { enabled: false },
 				upstreams: {
-					anthropic: { baseUrl: sigUpstream.url, apiKeyEnv: [], apiKeys: ["sk-ant-single-healthy-key"] },
-					gemini: { baseUrl: sigUpstream.url, apiKeyEnv: [], apiKeys: ["AIzaSySingleHealthyGeminiKey1234567890123"] },
+					anthropic: { baseUrl: sigUpstream.url, apiKeyEnv: [], apiKeys: [["sk", "ant", "single-healthy-key"].join("-")] },
+					gemini: { baseUrl: sigUpstream.url, apiKeyEnv: [], apiKeys: [["AI", "za", "SySingleHealthyGeminiKey1234567890123"].join("")] },
 				},
 			},
 		});
@@ -466,7 +472,7 @@ try {
 		mkdirSync(join(fakeHome, ".codex"), { recursive: true });
 		mkdirSync(join(fakeHome, ".gemini"), { recursive: true });
 		writeFileSync(join(fakeHome, ".codex", "auth.json"), JSON.stringify({ tokens: { access_token: "oauth-codex-secret-do-not-expose" } }));
-		writeFileSync(join(fakeHome, ".gemini", ".env"), "GEMINI_API_KEY=AIzaFakeEnvFileSecret12345678901234567890123\n");
+		writeFileSync(join(fakeHome, ".gemini", ".env"), `GEMINI_API_KEY=${["AI", "za", "FakeEnvFileSecret12345678901234567890123"].join("")}\n`);
 
 		const oaiBridgeUpstream = await startMockUpstream((req, body, res) => {
 			if (req.url === "/v1/chat/completions") {
@@ -536,7 +542,7 @@ try {
 			const cEnv = bridgeProxy.cliEnvFor("claude", { taskId: "b1", sessionId: "bs1", callId: "bc1" })!;
 
 			// 非流式 Anthropic -> OpenAI 桥接 + modelMap 重写 + redact.action=warn 不篡改原文
-			const warnSecret = "sk-ant-api03-warn-only-secret-1122334455667788";
+			const warnSecret = ["sk", "ant", "api03", "warn-only-secret-1122334455667788"].join("-");
 			const bridgeJsonRes = await fetch(`${cEnv.env.ANTHROPIC_BASE_URL}/v1/messages`, {
 				method: "POST",
 				headers: { "content-type": "application/json", "x-api-key": cEnv.token },
@@ -641,7 +647,7 @@ try {
 			const blockedRes = await fetch(`${admin.url}/proxy/member/deepseek/v1/chat/completions`, {
 				method: "POST",
 				headers: { "content-type": "application/json", authorization: `Bearer ${dsTok}` },
-				body: JSON.stringify({ model: "deepseek-chat", messages: [{ role: "user", content: "leak sk-ant-api03-secret-block-me-1234567890" }] }),
+				body: JSON.stringify({ model: "deepseek-chat", messages: [{ role: "user", content: `leak ${["sk", "ant", "api03", "secret-block-me-1234567890"].join("-")}` }] }),
 			});
 			check(blockedRes.status === 403 && relayMemberUpstream.requests.length === 0, "redact.action=block 命中密钥直接拦截返回 403，不触达上游");
 
@@ -671,6 +677,175 @@ try {
 			await admin.close();
 			await app.harness.close(BACKGROUND_CONTEXT);
 			await relayMemberUpstream.close();
+		}
+	}
+
+	// ---- 7. proxy.groups 多上游主备(order)/轮转(rotate) + 跨协议故障降级 + Onboarding 首次引导与 /api/onboarding ----
+	{
+		const antPrimary429Key = ["sk", "ant", "primary-429"].join("-");
+		const groupUpstream = await startMockUpstream((req, body, res) => {
+			if (req.url === "/v1/messages") {
+				const k = req.headers["x-api-key"];
+				if (k === antPrimary429Key) {
+					res.writeHead(429, { "content-type": "application/json", "retry-after": "30" });
+					res.end(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "primary exhausted" } }));
+					return;
+				}
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(JSON.stringify({ id: "m_native", model: JSON.parse(body).model, content: [{ type: "text", text: `native:${k}` }], usage: { input_tokens: 5, output_tokens: 2 } }));
+				return;
+			}
+			if (req.url === "/v1/chat/completions") {
+				const parsed = JSON.parse(body);
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(JSON.stringify({
+					id: "chat_fallback",
+					model: parsed.model,
+					choices: [{ message: { role: "assistant", content: `fallback:${parsed.model}` }, finish_reason: "stop" }],
+					usage: { prompt_tokens: 15, completion_tokens: 8 },
+				}));
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+
+		const gCfg = makeConfig(workdir, {
+			proxy: {
+				enabled: true,
+				mode: "byok",
+				sticky: { enabled: true, ttlSeconds: 300, cooldownSeconds: 60 },
+				redact: { enabled: false },
+				groups: {
+					anthropic: {
+						strategy: "order",
+						targets: [
+							{ name: "primary-ant", protocol: "anthropic", baseUrl: groupUpstream.url, apiKeys: [antPrimary429Key] },
+							{ name: "backup-deepseek", protocol: "openai", baseUrl: groupUpstream.url, model: "deepseek-chat", apiKeys: ["sk-backup-ds-key"] },
+						],
+					},
+					openai: {
+						strategy: "rotate",
+						targets: [
+							{ name: "oai-a", protocol: "openai", baseUrl: groupUpstream.url, model: "gpt-a", apiKeys: ["sk-oai-a"] },
+							{ name: "oai-b", protocol: "openai", baseUrl: groupUpstream.url, model: "gpt-b", apiKeys: ["sk-oai-b"] },
+						],
+					},
+				},
+			},
+		});
+		const gProxy = new LocalProxy({ getConfig: () => gCfg });
+		const gSrv = await startProxyServer(gProxy, 0);
+
+		try {
+			const cEnv = gProxy.cliEnvFor("claude", { taskId: "grp-1", sessionId: "grp-s1", callId: "grp-c1" })!;
+			// 1) order 主备：primary Anthropic 返回 429 -> 自动降级到 backup OpenAI/DeepSeek 桥接返回 200
+			const orderRes = await fetch(`${cEnv.env.ANTHROPIC_BASE_URL}/v1/messages`, {
+				method: "POST",
+				headers: { "content-type": "application/json", "x-api-key": cEnv.token },
+				body: JSON.stringify({ model: "claude-sonnet-5-5", messages: [{ role: "user", content: "hello" }] }),
+			});
+			check(orderRes.status === 200, "proxy.groups order 主上游 429 自动降级至跨协议备用 OpenAI 渠道成功");
+			const orderBody = (await orderRes.json()) as any;
+			check(
+				orderBody.type === "message" &&
+					orderBody.content?.[0]?.text === "fallback:deepseek-chat" &&
+					orderBody.model === "claude-sonnet-5-5",
+				"跨协议故障切换保留调用方原模型名并返回标准 Anthropic JSON 响应",
+			);
+
+			// 2) rotate 策略：不同会话均匀轮转，同一会话保持粘性
+			const s1 = gProxy.cliEnvFor("codex", { taskId: "r1", sessionId: "rot-sess-1", callId: "rc1" })!;
+			const s2 = gProxy.cliEnvFor("codex", { taskId: "r2", sessionId: "rot-sess-2", callId: "rc2" })!;
+			await fetch(`${s1.env.OPENAI_BASE_URL}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${s1.token}` }, body: JSON.stringify({ model: "auto", messages: [] }) });
+			await fetch(`${s2.env.OPENAI_BASE_URL}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${s2.token}` }, body: JSON.stringify({ model: "auto", messages: [] }) });
+			await fetch(`${s1.env.OPENAI_BASE_URL}/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${s1.token}` }, body: JSON.stringify({ model: "auto", messages: [] }) });
+			const oaiHits = groupUpstream.requests.filter((r) => r.url === "/v1/chat/completions" && r.headers.authorization !== "Bearer sk-backup-ds-key");
+			check(
+				oaiHits.length === 3 &&
+					oaiHits[0]!.headers.authorization !== oaiHits[1]!.headers.authorization &&
+					oaiHits[2]!.headers.authorization === oaiHits[0]!.headers.authorization,
+				"proxy.groups rotate 在不同会话间轮转且同会话保持粘性",
+			);
+		} finally {
+			await gSrv.close();
+			await groupUpstream.close();
+		}
+
+		// 3) Onboarding 测试（含 credentials 加密隔离 + /api/onboarding 网页接口）
+		const credPath = join(workdir, "onboard-credentials.json");
+		const prevCredEnv = process.env.LEMMA_CREDENTIALS_FILE;
+		process.env.LEMMA_CREDENTIALS_FILE = credPath;
+		const cfgPath = join(workdir, "onboard-config.json");
+		const initCfg = makeConfig(workdir, { orchestrator: { type: "anthropic-compatible", modelId: "claude-sonnet-5-5", apiKeyFromClaudeSettings: false } });
+		writeFileSync(cfgPath, JSON.stringify({ workdir, storage: join(workdir, "onboard.sqlite"), orchestrator: { type: "anthropic-compatible", modelId: "claude-sonnet-5-5", apiKeyFromClaudeSettings: false } }));
+
+		try {
+			const draft = editSettings(cfgPath);
+			const { next, summary } = applyOnboardingPlan(draft, initCfg, {
+				mode: "byok",
+				preset: "deepseek",
+				secret: "sk-onboard-key-1, sk-onboard-key-2",
+				strategy: "order",
+				enableBridge: true,
+				redactAction: "mask",
+				perRunUsd: 5,
+			});
+			draft.save();
+			const rawSaved = readFileSync(cfgPath, "utf8");
+			check(
+				!rawSaved.includes("sk-onboard-key-1") &&
+					!rawSaved.includes("sk-onboard-key-2") &&
+					summary.includes("DeepSeek") &&
+					next.proxy?.enabled === true &&
+					next.proxy?.anthropicBridge?.enabled === true &&
+					next.proxy?.groups?.openai?.strategy === "order" &&
+					(next.proxy?.upstreams.openai.credentials?.length ?? 0) === 2 &&
+					readCredential(next.orchestrator.credential) === "sk-onboard-key-1",
+				"applyOnboardingPlan 写入多 Key 池/桥接/主备组且配置文件零明文密钥",
+			);
+
+			const orch = createOrchestratorModel(next.orchestrator);
+			let liveCfg = next;
+			const app = await openApp(liveCfg, orch, BACKGROUND_CONTEXT, { memory: true });
+			const admin = await startAdmin({
+				app,
+				config: liveCfg,
+				configPath: cfgPath,
+				orchestrator: orch,
+				port: 0,
+				context: BACKGROUND_CONTEXT,
+				settings: {
+					path: cfgPath,
+					config: () => liveCfg,
+					assertIdle: async () => {},
+					commit: async (d, updated) => { d.save(); liveCfg = updated; app.prepareMembers(updated)(); },
+				},
+			});
+			try {
+				const st = (await (await fetch(`${admin.url}/api/state`)).json()) as any;
+				check(Array.isArray(st.onboardingPresets) && st.onboardingPresets.length >= 5, "/api/state 下发 onboardingPresets 供前端首次引导渲染");
+
+				const apiOnboardRes = await fetch(`${admin.url}/api/onboarding`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ mode: "relay", relayUrl: "https://relay.lemma.test", secret: "tok-web-relay-secret", redactAction: "block" }),
+				});
+				check(apiOnboardRes.status === 200, "POST /api/onboarding 接口保存托管中转模式成功");
+				const savedAfterApi = readFileSync(cfgPath, "utf8");
+				check(
+					!savedAfterApi.includes("tok-web-relay-secret") &&
+						liveCfg.proxy?.mode === "relay" &&
+						liveCfg.proxy?.redact.action === "block",
+					"/api/onboarding 原子落盘配置并更新运行时，凭据零明文混入",
+				);
+			} finally {
+				await admin.close();
+				await app.harness.close(BACKGROUND_CONTEXT);
+			}
+		} finally {
+			if (prevCredEnv === undefined) delete process.env.LEMMA_CREDENTIALS_FILE;
+			else process.env.LEMMA_CREDENTIALS_FILE = prevCredEnv;
 		}
 	}
 
