@@ -9,7 +9,7 @@ import { arr, bool, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema"
 import { agentAdapter } from "./agents.ts";
 import { createMemberTools, memberAvailability, pathRefusal } from "./api-member.ts";
 import { createCodeReadTools } from "./code-tools.ts";
-import { Board, boardSummary, STATUS_LABEL, type BoardState, type BoardTask, type ProjectFiles, type TaskStatus } from "./board.ts";
+import { appendBoardMessage, Board, boardMessagesForTask, boardSummary, buildMilestoneHandoff, STATUS_LABEL, type BoardMessageKind, type BoardState, type BoardTask, type IntegrityMode, type ProjectFiles, type TaskStatus } from "./board.ts";
 import type { ChangeStore } from "./changes.ts";
 import { resolveCommand, autonomyChecksForRoot, type AgentKind, type AppConfig } from "./config.ts";
 import { applyChange } from "./change-ops.ts";
@@ -41,7 +41,7 @@ import { RunBudget } from "./dispatch.ts";
 import { createTaskRecoveryTool, pendingRecovery, prepareRecovery, type RecoveryRequest } from "./task-recovery.ts";
 import { createRepoGitTool } from "./git-workbench.ts";
 import { readyTasks } from "./task-readiness.ts";
-import { createTaskWorkflow } from "./task-workflow.ts";
+import { createTaskWorkflow, detectWorkflowStalls } from "./task-workflow.ts";
 import { createIntegrations, type IntegrationHooks } from "./integrations.ts";
 import { appendUxEvent } from "./ux-telemetry.ts";
 
@@ -435,47 +435,104 @@ const TASK_STATUSES = ["todo", "doing", "review", "done", "blocked", "dropped"] 
 /** 总调度维护分工表的工具：拆任务、改状态、起草目标 */
 function createBoardTools(config: AppConfig, project: ProjectFiles, changes: ChangeStore) {
 	const roleNames = config.roles.map((r) => r.name);
+	const memberPolicySchema = obj({ member: str(), model: opt(str()), maxReworks: opt(num({ minimum: 0, maximum: 3 })), escalateTo: opt(obj({ member: str(), model: opt(str()) }, { description: "连续返工死循环或达返工上限时，由 Monitor 自动保留分支升档接管的更强成员" })) }, { description: "明确授权依赖就绪后自动派发；maxReworks 限制独立复核/对抗返工次数，默认 0" });
+	const reviewerSchema = obj({ member: str(), model: opt(str()), blind: opt(bool({ description: "代码盲审模式：为 true 时不向复核员传递执行者的自述文本，仅基于需求与 git_diff 客观代码变更做盲审，消除迎合偏见" })) }, { description: "交付后自动派给另一独立成员复核；首次派工后锁定" });
+	const challengerSchema = obj({ member: str(), model: opt(str()) }, { description: "对抗测试员（Challenger）：在最终通过前攻击边界输入与不变式，输出可复现反例" });
+	const modeSchema = oneOf(["fast", "standard", "strict"], { description: "验收严格度档位：fast / standard / strict（strict 强制盲审与严格依据检查）" });
+	type TaskInputSpec = { title: string; acceptance?: string; checks?: AcceptanceCheck[]; mode?: IntegrityMode; role?: string; owner?: string; automation?: { member: string; model?: string; maxReworks?: number; escalateTo?: { member: string; model?: string } }; reviewer?: { member: string; model?: string; blind?: boolean }; challenger?: { member: string; model?: string }; scope?: TaskScope; deps?: string[]; detail?: string; parent?: string };
+	type ShardGroupSpec = { title_prefix: string; acceptance?: string; role?: string; owner?: string; mode?: IntegrityMode; deps?: string[]; automation?: { member: string; model?: string; maxReworks?: number; escalateTo?: { member: string; model?: string } }; reviewer?: { member: string; model?: string; blind?: boolean }; challenger?: { member: string; model?: string }; slices: { label: string; detail?: string; allow?: string[]; forbid?: string[] }[] };
 	const planTasks = defineTool({
 		name: "plan_tasks",
 		description:
-			"把项目拆成任务，写进分工表（.pi-agent/ASSIGN.md 会自动更新）。每项写清楚标题、验收标准、角色和依赖。" +
+			"把项目拆成任务，写进分工表（.pi-agent/ASSIGN.md 会自动更新）。每项写清楚标题、验收标准、角色和依赖；可用 shards 一键批量拆分互不重叠的并行分片任务。" +
 			"deps 写已有任务编号（如 T2），或写 +序号 指本次新增的第几项（+1 是第一项）。" +
 			(roleNames.length ? `角色可选：${roleNames.join("、")}。` : ""),
 		parameters: obj({
-			tasks: arr(
+			tasks: opt(
+				arr(
+					obj({
+						title: str({ description: "任务标题，一句话" }),
+						acceptance: opt(str({ description: "验收标准：做到什么程度算完成，尽量可检验（比如测试通过、接口可调用）" })),
+						checks: opt(arr(obj({ name: str(), kind: oneOf(["contains", "json_exists", "json_equals"]), path: opt(str()), value: opt(str({ description: "contains 用文本；json_equals 用 JSON 文本" })) }), { maxItems: 20 })),
+						mode: opt(modeSchema),
+						role: opt(str({ description: "角色" })),
+						owner: opt(str({ description: "指定成员：claude / codex / gemini；不填按角色" })),
+						automation: opt(memberPolicySchema),
+						reviewer: opt(reviewerSchema),
+						challenger: opt(challengerSchema),
+						scope: opt(obj({ allow: opt(arr(str(), { minItems: 1, maxItems: 16, description: "仅允许修改的相对路径前缀或文件" })), forbid: opt(arr(str(), { minItems: 1, maxItems: 16, description: "禁止修改的相对路径前缀或文件（如契约文件或测试目录）" })) }, { description: "任务级代码路径契约（硬性边界，首次派工后锁定）" })),
+						deps: opt(arr(str(), { description: "依赖的任务" })),
+						detail: opt(str({ description: "补充说明" })),
+						parent: opt(str({ description: "属于哪项上级任务（子调度拆子任务时传它负责的任务编号）" })),
+					}),
+				),
+			),
+			shards: opt(
 				obj({
-					title: str({ description: "任务标题，一句话" }),
-					acceptance: opt(str({ description: "验收标准：做到什么程度算完成，尽量可检验（比如测试通过、接口可调用）" })),
-					checks: opt(arr(obj({ name: str(), kind: oneOf(["contains", "json_exists", "json_equals"]), path: opt(str()), value: opt(str({ description: "contains 用文本；json_equals 用 JSON 文本" })) }), { maxItems: 20 })),
-					role: opt(str({ description: "角色" })),
-					owner: opt(str({ description: "指定成员：claude / codex / gemini；不填按角色" })),
-					automation: opt(obj({ member: str(), model: opt(str()), maxReworks: opt(num({ minimum: 0, maximum: 3 })) }, { description: "明确授权依赖就绪后自动派发；maxReworks 限制独立复核后的自动返工，默认 0" })),
-					reviewer: opt(obj({ member: str(), model: opt(str()), blind: opt(bool({ description: "代码盲审模式：为 true 时不向复核员传递执行者的自述文本，仅基于需求与 git_diff 客观代码变更做盲审，消除迎合偏见" })) }, { description: "交付后自动派给另一独立成员复核；首次派工后锁定" })),
-					scope: opt(obj({ allow: opt(arr(str(), { minItems: 1, maxItems: 16, description: "仅允许修改的相对路径前缀或文件" })), forbid: opt(arr(str(), { minItems: 1, maxItems: 16, description: "禁止修改的相对路径前缀或文件（如契约文件或测试目录）" })) }, { description: "任务级代码路径契约（硬性边界，首次派工后锁定）" })),
-					deps: opt(arr(str(), { description: "依赖的任务" })),
-					detail: opt(str({ description: "补充说明" })),
-					parent: opt(str({ description: "属于哪项上级任务（子调度拆子任务时传它负责的任务编号）" })),
-				}),
+					title_prefix: str({ description: "同构分片统一标题前缀" }),
+					acceptance: opt(str({ description: "所有分片共用的验收标准" })),
+					mode: opt(modeSchema),
+					role: opt(str()),
+					owner: opt(str()),
+					deps: opt(arr(str())),
+					automation: opt(memberPolicySchema),
+					reviewer: opt(reviewerSchema),
+					challenger: opt(challengerSchema),
+					slices: arr(
+						obj({
+							label: str({ description: "分片名称或模块标签" }),
+							detail: opt(str({ description: "该分片的专属约束或接口说明" })),
+							allow: opt(arr(str(), { minItems: 1, maxItems: 16, description: "该分片允许修改的路径边界" })),
+							forbid: opt(arr(str(), { minItems: 1, maxItems: 16, description: "该分片禁止修改的路径边界" })),
+						}),
+						{ minItems: 1, maxItems: 12 },
+					),
+				}, { description: "一键创建多个同构但文件边界互不重叠的并行子任务" }),
 			),
 		}),
 		replay: "safe",
-		execute: async (args: { tasks: { title: string; acceptance?: string; checks?: AcceptanceCheck[]; role?: string; owner?: string; automation?: { member: string; model?: string; maxReworks?: number }; reviewer?: { member: string; model?: string; blind?: boolean }; scope?: TaskScope; deps?: string[]; detail?: string; parent?: string }[] }, api, context) => {
-			for (const task of args.tasks) {
+		execute: async (args: { tasks?: TaskInputSpec[]; shards?: ShardGroupSpec }, api, context) => {
+			const shardTasks: TaskInputSpec[] = (args.shards?.slices ?? []).map((slice) => ({
+				title: `${args.shards!.title_prefix}：${slice.label}`,
+				...(args.shards!.acceptance ? { acceptance: args.shards!.acceptance } : {}),
+				...(args.shards!.mode ? { mode: args.shards!.mode } : {}),
+				...(args.shards!.role ? { role: args.shards!.role } : {}),
+				...(args.shards!.owner ? { owner: args.shards!.owner } : {}),
+				...(args.shards!.automation ? { automation: args.shards!.automation } : {}),
+				...(args.shards!.reviewer ? { reviewer: args.shards!.reviewer } : {}),
+				...(args.shards!.challenger ? { challenger: args.shards!.challenger } : {}),
+				...(args.shards!.deps ? { deps: args.shards!.deps } : {}),
+				...(slice.detail ? { detail: slice.detail } : {}),
+				...(slice.allow?.length || slice.forbid?.length ? { scope: defined({ allow: slice.allow, forbid: slice.forbid }) as TaskScope } : {}),
+			}));
+			const allTasks = [...(args.tasks ?? []), ...shardTasks];
+			if (!allTasks.length) throw new Error("plan_tasks 需要提供 tasks 或 shards.slices。");
+			for (const task of allTasks) {
 				validateAcceptanceChecks(task.checks ?? []);
 				validateTaskScope(task.scope);
-				for (const policy of [task.automation, task.reviewer]) if (policy) {
+				if (task.mode === "strict" && task.reviewer) {
+					task.reviewer = { ...task.reviewer, blind: true };
+				}
+				if (task.mode === "strict" && (!task.acceptance || task.acceptance.trim().length < 8)) {
+					throw new Error(`严格模式（strict）任务「${task.title}」必须填写明确具体的 acceptance 验收标准（至少 8 个字符）。`);
+				}
+				for (const policy of [task.automation, task.automation?.escalateTo, task.reviewer, task.challenger]) if (policy) {
 					const member = config.agents[policy.member];
-					if (!member?.enabled || policy.model && !member.models.some((model) => model.id === policy.model) && policy.model !== member.defaultModel) throw new Error("自动执行或复核成员未启用，或指定模型不在清单中。");
+					if (!member?.enabled || policy.model && !member.models.some((model) => model.id === policy.model) && policy.model !== member.defaultModel) throw new Error("自动执行、升档、复核或对抗测试成员未启用，或指定模型不在清单中。");
 				}
 				if (task.automation && (!Number.isInteger(task.automation.maxReworks ?? 0) || (task.automation.maxReworks ?? 0) < 0 || (task.automation.maxReworks ?? 0) > 3)) throw new Error("maxReworks 必须为 0–3 的整数。");
-				if (task.reviewer && task.reviewer.member === (task.automation?.member ?? task.owner)) throw new Error("执行成员与独立复核成员不能相同。");
+				const executor = task.automation?.member ?? task.owner;
+				if (task.automation?.escalateTo && task.automation.escalateTo.member === task.automation.member) throw new Error("升档接管成员（escalateTo）不能与原执行成员相同。");
+				if (task.automation?.escalateTo && (task.automation.escalateTo.member === task.reviewer?.member || task.automation.escalateTo.member === task.challenger?.member)) throw new Error("升档接管成员（escalateTo）不能与复核或对抗测试成员相同。");
+				if (task.reviewer && executor && task.reviewer.member === executor) throw new Error("执行成员与独立复核成员不能相同。");
+				if (task.challenger && executor && task.challenger.member === executor) throw new Error("执行成员与对抗测试成员不能相同。");
 			}
 			const { result } = await commitBoard(project, toolIO(api, context), (b) => {
 				// 同一次调用重放时不重复建任务
 				const done = (b as any).calls?.[api.callId] as string[] | undefined;
 				if (done) return done;
-				const ids = args.tasks.map((_, index) => `T${b.nextId + index}`);
-				const dependencies = args.tasks.map((task) => [...new Set((task.deps ?? []).map((id) => /^\+\d+$/.test(id) ? ids[Number(id.slice(1)) - 1] ?? "" : id))]);
+				const ids = allTasks.map((_, index) => `T${b.nextId + index}`);
+				const dependencies = allTasks.map((task) => [...new Set((task.deps ?? []).map((id) => /^\+\d+$/.test(id) ? ids[Number(id.slice(1)) - 1] ?? "" : id))]);
 				const graph = new Map(Object.values(b.tasks).map((task) => [task.id, task.deps]));
 				for (const [index, deps] of dependencies.entries()) {
 					if (deps.some((id) => !id || id === ids[index] || (!ids.includes(id) && !b.tasks[id]))) throw new Error("任务依赖不存在、引用自己或新增序号无效，未创建任务。");
@@ -485,13 +542,15 @@ function createBoardTools(config: AppConfig, project: ProjectFiles, changes: Cha
 				const visit = (id: string): void => { if (visiting.has(id)) throw new Error("任务依赖存在循环，未创建任务。"); if (visited.has(id)) return; visiting.add(id); for (const dependency of graph.get(id) ?? []) visit(dependency); visiting.delete(id); visited.add(id); };
 				for (const id of ids) visit(id);
 				b.nextId += ids.length;
-				for (const [index, t] of args.tasks.entries()) {
+				for (const [index, t] of allTasks.entries()) {
 					const id = ids[index]!, deps = dependencies[index]!;
 					b.tasks[id] = defined({
 						id,
 						controllerId: String(api.conversationId),
+						mode: t.mode,
 						automation: t.automation ? defined({ ...t.automation, maxReworks: t.automation.maxReworks ?? 0 }) : undefined,
 						reviewer: t.reviewer ? defined(t.reviewer) : undefined,
+						challenger: t.challenger ? defined(t.challenger) : undefined,
 						scope: t.scope && (t.scope.allow?.length || t.scope.forbid?.length) ? defined(t.scope) : undefined,
 						title: t.title,
 						detail: t.detail,
@@ -514,7 +573,7 @@ function createBoardTools(config: AppConfig, project: ProjectFiles, changes: Cha
 				return ids;
 			});
 			const board = await api.commit(async (tx) => JSON.parse(JSON.stringify(await tx.doc(Board))) as BoardState, context);
-			const unknownRoles = args.tasks.map((t) => t.role).filter((r) => r && roleNames.length && !roleNames.includes(r));
+			const unknownRoles = allTasks.map((t) => t.role).filter((r) => r && roleNames.length && !roleNames.includes(r));
 			return {
 				output: [
 					{
@@ -586,9 +645,65 @@ function createBoardTools(config: AppConfig, project: ProjectFiles, changes: Cha
 	});
 	const ready = defineTool({ name: "ready_tasks", description: "读取当前总控的就绪队列、依赖等待原因与已验收结果引用，不调用成员。自动执行只对 plan_tasks 中显式声明 automation 的任务启用。", parameters: obj({}), replay: "safe", execute: async (_args, api, context) => {
 		const board = await api.snapshot(Board, context);
-		return { output: [{ type: "text" as const, text: JSON.stringify(board ? readyTasks(board, String(api.conversationId)) : []) }] };
+		const jobs = (await api.snapshot(Jobs, context)) as JobsState | undefined;
+		const list = board ? readyTasks(board, String(api.conversationId)) : [];
+		const stalls = board ? detectWorkflowStalls(board, jobs, String(api.conversationId), api.now()) : [];
+		return { output: [{ type: "text" as const, text: JSON.stringify(stalls.length ? { tasks: list, stalls } : list) }] };
 	} });
-	return [planTasks, updateTask, setGoal, ready];
+	const postBoardMsg = defineTool({
+		name: "post_board_message",
+		description: "在团队协作公告板广播契约变更、跨分支对齐通知、交接重点或阻塞警告；相关任务在下次派工时自动看到该公告。",
+		parameters: obj({
+			kind: oneOf(["contract", "handoff", "review", "blocker"]),
+			text: str({ description: "简洁明确的团队公告正文（例如接口字段变更、契约约定）" }),
+			task_id: opt(str({ description: "关联任务编号，如 T1" })),
+			to: opt(str({ description: "目标任务编号（如 T2）或 all（全员广播）" })),
+		}),
+		replay: "safe",
+		execute: async (args: { kind: BoardMessageKind; text: string; task_id?: string; to?: string }, api, context) => {
+			if (!args.text.trim()) return { output: [{ type: "text" as const, text: "公告内容不能为空。" }], isError: true };
+			const { result } = await commitBoard(project, toolIO(api, context), (b) => {
+				const msg = appendBoardMessage(b, {
+					controllerId: String(api.conversationId),
+					...(args.task_id ? { taskId: args.task_id } : {}),
+					from: "orchestrator",
+					...(args.to ? { to: args.to } : { to: "all" }),
+					kind: args.kind,
+					text: args.text,
+					at: api.now(),
+				});
+				b.updatedAt = api.now();
+				return msg;
+			});
+			return { output: [{ type: "text" as const, text: `已发布团队公告 ${result.id}（${result.kind}${result.to ? ` -> ${result.to}` : ""}）。` }] };
+		},
+	});
+	const saveHandoff = defineTool({
+		name: "save_handoff",
+		description: "将当前阶段已完成成果、受阻项与就绪队列固化写入 .pi-agent/HANDOFF.md（Sentinel 里程碑接力），便于随后 /handoff 清空冗余上下文轻装续跑。",
+		parameters: obj({
+			reason: opt(str({ description: "阶段总结或切换原因，如“完成后端模块，准备前端集成”" })),
+		}),
+		replay: "safe",
+		execute: async (args: { reason?: string }, api, context) => {
+			const board = await api.snapshot(Board, context);
+			const md = buildMilestoneHandoff(project.goal(), board ?? undefined, String(api.conversationId), args.reason);
+			const { path } = project.writeHandoff(md);
+			await commitBoard(project, toolIO(api, context), (b) => {
+				appendBoardMessage(b, {
+					controllerId: String(api.conversationId),
+					from: "sentinel",
+					to: "all",
+					kind: "handoff",
+					text: args.reason?.trim() || "已生成里程碑阶段接力简报（.pi-agent/HANDOFF.md）",
+					at: api.now(),
+				});
+				b.updatedAt = api.now();
+			});
+			return { output: [{ type: "text" as const, text: `已固化阶段接力简报到 ${path}。用户或后台可执行 /handoff（或「里程碑接力」）清零冗余上下文并自动续跑。` }] };
+		},
+	});
+	return [planTasks, updateTask, setGoal, ready, postBoardMsg, saveHandoff];
 }
 
 export type ConfirmApplyFn = (req: ApplyPromptRequest) => Promise<ApplyPromptDecision>;
@@ -713,7 +828,7 @@ export function createLocalAgentsExtension(
 	const memberTools = new Map<AgentKind, Extension>();
 	for (const a of agents) {
 		const api = config.agents[a.kind].api;
-		if (a.available && api) memberTools.set(a.kind, createMemberTools(a.kind, api, { workspace: config.agents[a.kind].workspace ?? "code", changes }));
+		if (a.available && api) memberTools.set(a.kind, createMemberTools(a.kind, api, { workspace: config.agents[a.kind].workspace ?? "code", changes, project }));
 	}
 	const deps: DispatchDeps = { config, changes, project, hub, memberTools, ...(proxy ? { proxy } : {}) };
 	const integrationHooks: IntegrationHooks = {};
@@ -820,8 +935,8 @@ export function createLocalAgentsExtension(
 						"5a. 跨成员交接使用 ask_* 的 inputs，按 result_id、offset、limit（默认且单段上限 8000）交付原文片段；若交付超过 8000 字且有后续偏移，必须在 inputs 中追加多段切片（如 offset:8000）或先用 read_result 读完需求契约全文，严禁只交接前一段让下游靠猜测实现。有依赖的任务必须等前置任务验收完成才能派工。业务工具 POST 失败时可能已在远端生效，先核对状态，不自动重试。",
 						"5b. 优先复用同一任务已验收结果及可信证据；结构化交接优先 inputs.field，只送必要字段。资料过期、来源冲突或任务要求独立核查时才重查，并说明原因；不要用未经核验的缓存替代独立审查。",
 						"5c. 受阻或被取消后，用 recover_task inspect 查清失败依据；resume 续接原成员、supply 补资料、reassign 换人。按返回的 dispatch 参数调用对应 ask_*，只修失败部分；不重跑已验收前置任务，不降低验收标准。恢复同一任务不要重复 plan_tasks。",
-						"5d. ready_tasks 返回系统计算的就绪队列与等待原因。明确授权自动执行时，plan_tasks 为对应任务声明 automation:{member,model?,maxReworks?}；依赖验收通过后 Durable 自动交接结果并派工。未声明不自动执行，不要再对自动执行中的任务重复 ask_*。",
-						"5e. 要求独立复核时，plan_tasks 声明 reviewer:{member,model?,blind?}，成员必须不同于执行者，且 acceptance 须完整写明所有功能、参数校验抛错与边界条件（勿过度概括）。代码任务可设 blind:true 开启盲审（不向复核员传递执行者的主观自述解释，仅审需求契约、git_diff 与只读测试快照，消除迎合偏见）。交付后系统在独立会话复核并绑定 result_id；通过才完成，返工仅在已授权次数内续接原成员，不可绕过复核标 done。",
+						"5d. ready_tasks 返回系统计算的就绪队列与等待原因（出现停滞或重复返工死循环时会附带 stalls 监控告警）。明确授权自动执行时，plan_tasks 为对应任务声明 automation:{member,model?,maxReworks?}；依赖验收通过后 Durable 自动交接结果并派工。未声明不自动执行，不要再对自动执行中的任务重复 ask_*；batch 互不重叠的同类改造可用 plan_tasks.shards 一键分片。跨分支契约变更或对齐通知可用 post_board_message 广播给相关任务；超长项目在里程碑节点可用 save_handoff 固化接力简报。",
+						"5e. 要求独立复核或高严格度验收时，plan_tasks 支持 mode:\"fast\"|\"standard\"|\"strict\"、reviewer:{member,model?,blind?} 与 challenger:{member,model?}。成员必须不同于执行者，acceptance 须完整写明功能、参数校验与边界条件（strict 强制盲审与严格依据）。challenger 会在最终验收前以只读反例测试攻击边界漏洞；代码盲审不传执行者自述，通过才完成，返工仅在已授权次数内续接原成员，不可绕过标 done。",
 						"5f. 多个成员代码分支直接调 integrate_changes(changes:[完整改动编号], wait:true) 原生挂起等待合流与联合检查（一次往返拿最终结果，不必再单独调 read_integration）；若主目录或来源更新导致过期，传 rerun_id + wait:true 重验；若出现合并冲突（conflict）或跨模块检查失败（failed），用 repair_integration(..., wait:true) 在独立修复副本解决并重跑全部检查。自动依赖任务包含多分支时由 Durable 先集成，通过才派下游。集成只改独立副本，最终应用必须用户终端 /apply 或 request_apply 弹窗确认，模型无权代替确认。",
 						"5g. 自适应快慢路径与路径契约（scope）：只读问答由总控 1 跳直查或传 readonly:true 免隔离派工；单文件低风险小改动走单跳快路（ask_* 传 fast_path:true，不建分工表、不走盲审集成，完成后直接 request_apply 弹窗确认，若实际修改超过 2 个文件系统自动升级保留分支）；核心逻辑启用独立复核/代码盲审（automation + reviewer:{member,blind:true}）；多模块并行或高风险开发走完整契约并行集成（先在 plan_tasks 冻结并对齐精确导出名、签名、返回值字段与抛错契约，分别下发给实现与测试子任务并锁定各自 scope:{allow,forbid} → 同轮并行派工 → 下游一次 integrate_changes(..., wait:true) 联合集成；注意并行阶段测试分支仅见初始桩代码，应提示测试成员按接口契约写测试并用 node --check 收尾，勿在孤立分支调试未实现桩或越界修改实现文件）。",
 						"6. 需要在之前的上下文里继续时，传入上次返回的 session_id。同一个成员可以同时开多个会话（多个新派工），各自独立；但同一个会话同一时间只能有一个派工。",
@@ -877,6 +992,17 @@ export function createLocalAgentsExtension(
 					"当前分工表（.pi-agent/ASSIGN.md 由你通过 plan_tasks / update_task 维护）：",
 					boardSummary(board),
 					board ? `就绪队列与等待原因（系统计算）：${JSON.stringify(readyTasks(board, String(input.conversationId)))}` : "",
+					...(() => {
+						const msgs = boardMessagesForTask(board, String(input.conversationId), undefined, 5);
+						return msgs.length ? ["", "团队协作公告板：", ...msgs.map((m) => `- [${m.kind}] ${m.from}${m.to ? ` -> ${m.to}` : ""}：${m.text.slice(0, 180)}`)] : [];
+					})(),
+					...(() => {
+						if (!board) return [];
+						const handoff = project.handoff();
+						return handoff && boardSummary(board) !== "（当前没有项目任务；普通对话无需创建分工表。）"
+							? ["", "最近阶段接力简报（.pi-agent/HANDOFF.md）：", handoff.slice(0, 1800)]
+							: [];
+					})(),
 					...(running.length || unread.length
 						? [
 								"",

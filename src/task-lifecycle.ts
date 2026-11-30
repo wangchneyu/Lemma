@@ -8,7 +8,10 @@ import { checkFilesScope } from "./scope.ts";
 /** Shared by both review_task and the backwards-compatible update_task entry. */
 export function completionRefusal(board: BoardState, task: BoardTask, report: MemberResult | null | undefined, evidence: string, config: AppConfig, changes: ChangeStore): string | undefined {
 	if (!evidence.trim()) return "完成任务必须记录验收依据。";
+	if (task.mode === "strict" && evidence.trim().length < 8) return "严格模式（strict）要求具体验收依据（至少 8 个字符），不能仅填简略结论。";
 	if (!report || task.latestResult !== report.id || report.status !== "done") return "没有成功的最新交付结果，不能完成任务。";
+	if (task.challenger && !(task.challenge?.sourceResultId === report.id && task.challenge.member === task.challenger.member && task.challenge.member !== report.member && task.challenge.status === "passed" && !!task.challenge.resultId && !!task.challenge.evidence?.trim())) return "该任务要求对抗测试（Challenger），当前交付尚未通过对抗验证，不能绕过标完成。";
+	if (task.challenge?.sourceResultId === report.id && task.challenge.status === "passed" && task.challenge.sourceChangeId && changes.get(task.challenge.sourceChangeId)?.head !== task.challenge.sourceHead) return "代码版本已变化，旧对抗测试（Challenger）结论不能验收新的代码版本。";
 	if (task.reviewer && !task.checksByMember?.some((check) => check.sourceResultId === report.id && check.member === task.reviewer!.member && check.member !== report.member && check.status === "accepted" && !!check.resultId && !!check.evidence?.trim())) return "该任务要求独立复核，当前交付尚无有效通过结论，不能绕过复核标完成。";
 	const independent = task.checksByMember?.findLast((check) => check.sourceResultId === report.id && check.status === "accepted");
 	if (independent?.sourceChangeId && changes.get(independent.sourceChangeId)?.head !== independent.sourceHead) return "代码版本已变化，旧独立复核结论不能验收新的代码版本。";

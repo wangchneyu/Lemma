@@ -8,9 +8,11 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createProvider, type Model, type MutableModels } from "@earendil-works/pi-ai";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
-import { AgentDoc, AssistantEntry, configure, defineDoc, defineExtension, hook, ToolTask, type EntryRecord, type Extension, type Harness } from "@earendil-works/pi-durable";
+import { AgentDoc, AssistantEntry, configure, defineDoc, defineExtension, defineTool, hook, section, ToolTask, type EntryRecord, type Extension, type Harness } from "@earendil-works/pi-durable";
+import { obj, opt, str } from "@earendil-works/pi-schema";
 import { createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import type { ParsedResult, TokenUsage } from "./agents.ts";
+import { appendBoardMessage, Board, boardMessagesForTask, type BoardState, type ProjectFiles } from "./board.ts";
 import type { AgentConfig, AgentKind, ApiMemberConfig, AppConfig } from "./config.ts";
 import type { DispatchIO } from "./dispatch.ts";
 import type { JobHub } from "./jobs.ts";
@@ -25,7 +27,7 @@ import { matchesScopeRule, normalizeScopePath, scopeViolation, type TaskScope } 
 
 /** API 成员在模型目录里的 provider 名 */
 export const memberProvider = (kind: AgentKind) => `member-${kind}`;
-export const MemberIdentity = defineDoc<{ id: string; name: string; scope?: TaskScope; readonly?: boolean }>({
+export const MemberIdentity = defineDoc<{ id: string; name: string; scope?: TaskScope; readonly?: boolean; taskId?: string; controllerId?: string }>({
 	kind: "lemma.member-identity", version: 1, scope: "conversation", history: "latest", fork: "current",
 	initial: () => ({ id: "", name: "" }), checkpointWhen: () => false,
 });
@@ -235,7 +237,7 @@ function withPostEditDiagnostics(tool: any): any {
 }
 
 /** Tool grants are explicit for custom members; legacy coding members retain their existing default set. */
-export function createMemberTools(kind: AgentKind, api: ApiMemberConfig, options?: { workspace?: "code" | "none"; changes?: ChangeStore }): Extension {
+export function createMemberTools(kind: AgentKind, api: ApiMemberConfig, options?: { workspace?: "code" | "none"; changes?: ChangeStore; project?: ProjectFiles }): Extension {
 	const granted = new Set(memberToolNames(api));
 	const coding = options?.workspace === "code";
 	const tools: any[] = [...createBusinessTools(kind, api.httpTools), ...createMcpTools(api.mcpServers)];
@@ -251,6 +253,40 @@ export function createMemberTools(kind: AgentKind, api: ApiMemberConfig, options
 		const e = createEditTool();
 		tools.push(coding ? withPostEditDiagnostics(e) : e);
 	}
+	if (coding && (granted.has("write") || granted.has("edit"))) {
+		tools.push(
+			defineTool({
+				name: "post_contract_notice",
+				description: "向团队协作公告板广播接口契约变更或跨模块对齐通知（例如导出函数名、字段格式变化），让并行中的其他成员在下一轮工具调用前立刻看到。",
+				parameters: obj({
+					text: str({ description: "简洁明确的契约变更说明（200 字以内）" }),
+					to: opt(str({ description: "目标任务编号（如 T2）或 all（默认 all）" })),
+				}),
+				replay: "safe",
+				execute: async (args: { text: string; to?: string }, toolApi, context) => {
+					const content = args.text.trim();
+					if (!content) return { output: [{ type: "text" as const, text: "公告内容不能为空。" }], isError: true };
+					const identity = await toolApi.snapshot(MemberIdentity, toolApi.conversationId, context);
+					const { msg, board } = await toolApi.commit(async (tx) => {
+						const doc = await tx.doc(Board);
+						const created = appendBoardMessage(doc, {
+							...(identity?.controllerId ? { controllerId: identity.controllerId } : {}),
+							...(identity?.taskId ? { taskId: identity.taskId } : {}),
+							from: identity?.id || kind,
+							to: args.to?.trim() || "all",
+							kind: "contract",
+							text: content,
+							at: toolApi.now(),
+						});
+						doc.updatedAt = toolApi.now();
+						return { msg: created, board: JSON.parse(JSON.stringify(doc)) as BoardState };
+					}, context);
+					if (options?.project) try { options.project.writeAssign(board); } catch {}
+					return { output: [{ type: "text" as const, text: `已广播契约公告 ${msg.id}（-> ${msg.to ?? "all"}）。` }] };
+				},
+			}),
+		);
+	}
 	if (granted.has("bash") && api.bash !== "off") {
 		tools.push(
 			createBashTool({
@@ -264,13 +300,26 @@ export function createMemberTools(kind: AgentKind, api: ApiMemberConfig, options
 	return defineExtension({
 		name: `pi-agent-member-${kind}`,
 		tools,
+		sections: [
+			section("board-live", async (input, context) => {
+				const identity = await input.read.snapshot(MemberIdentity, input.conversationId, context);
+				if (!identity?.taskId) return "";
+				const board = (await input.read.snapshot(Board, context)) as BoardState | undefined;
+				const msgs = boardMessagesForTask(board, identity.controllerId, identity.taskId, 6).filter((m) => m.from !== identity.id);
+				if (!msgs.length) return "";
+				return [
+					"【实时协作公告板（运行中热同步，优先遵守最新契约与阻塞提示）】",
+					...msgs.map((m) => `- [${m.kind}] ${m.from}${m.to ? ` -> ${m.to}` : ""}：${m.text}`),
+				].join("\n");
+			}),
+		],
 		hooks: [
 			// 读写只限工作目录：工作目录从这个子对话自己的 agent 配置里读（派工时设成它的 worktree）
 			hook(ToolTask, {
 				beforeTool: async (call, hookApi, context) => {
-					if (call.name === "write" || call.name === "edit" || call.name === "bash") {
+					if (call.name === "write" || call.name === "edit" || call.name === "bash" || call.name === "post_contract_notice") {
 						const identity = await hookApi.snapshot(MemberIdentity, hookApi.conversationId, context);
-						if (identity?.readonly) return { block: "当前派工为只读模式（readonly: true），禁止修改文件或执行命令。" };
+						if (identity?.readonly) return { block: "当前派工为只读模式（readonly: true），禁止修改文件、执行命令或发布契约公告。" };
 						if (call.name === "bash") {
 							const cmd = (call.arguments as { command?: unknown }).command;
 							const scopeBlock = typeof cmd === "string" ? bashScopeRefusal(cmd, identity?.scope) : undefined;
@@ -404,6 +453,8 @@ export async function runApiMember(o: {
 	instructions: string;
 	scope?: TaskScope;
 	readonly?: boolean;
+	taskId?: string;
+	controllerId?: string;
 	io: DispatchIO;
 	timeoutMs: number;
 	onSession: (id: string) => void;
@@ -425,6 +476,8 @@ export async function runApiMember(o: {
 				const identity = await tx.doc(MemberIdentity, record.id); identity.id = o.kind; identity.name = o.name ?? o.kind;
 				if (o.scope) identity.scope = o.scope; else delete identity.scope;
 				if (o.readonly) identity.readonly = true; else delete identity.readonly;
+				if (o.taskId) identity.taskId = o.taskId; else delete identity.taskId;
+				if (o.controllerId) identity.controllerId = o.controllerId; else delete identity.controllerId;
 				return String(record.id);
 			}
 			const numericTaskId = Number(io.taskId);
@@ -439,6 +492,8 @@ export async function runApiMember(o: {
 			const identity = await tx.doc(MemberIdentity, created.id); identity.id = o.kind; identity.name = o.name ?? o.kind;
 			if (o.scope) identity.scope = o.scope; else delete identity.scope;
 			if (o.readonly) identity.readonly = true; else delete identity.readonly;
+			if (o.taskId) identity.taskId = o.taskId; else delete identity.taskId;
+			if (o.controllerId) identity.controllerId = o.controllerId; else delete identity.controllerId;
 			return String(created.id);
 		});
 	} catch (error) {

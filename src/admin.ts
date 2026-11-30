@@ -30,7 +30,7 @@ import type { App } from "./app.ts";
 import type { AgentKind, AppConfig } from "./config.ts";
 import { applyApiMemberDraft, applyAutonomyDraft, applyLimitsDraft, applyOrchestratorDraft, applyQuickMemberDraft } from "./member-settings.ts";
 import type { OrchestratorModel } from "./models.ts";
-import { Board, boardTasks, type BoardState } from "./board.ts";
+import { appendBoardMessage, Board, boardMessagesForTask, boardTasks, type BoardMessageKind, type BoardState } from "./board.ts";
 import { readConvention, scanConventions } from "./conventions.ts";
 import { diffText } from "./git.ts";
 import { Jobs, type JobRecord, type JobsState } from "./jobs.ts";
@@ -43,7 +43,7 @@ import { Learning } from "./learning.ts";
 import { addRepoMemory, loadRepoMemory, removeRepoMemory, type RepoMemoryKind } from "./repo-memory.ts";
 import { Integrations, integrationSummary } from "./integrations.ts";
 import { readyTasks } from "./task-readiness.ts";
-import { Workflow } from "./task-workflow.ts";
+import { detectWorkflowStalls, Workflow } from "./task-workflow.ts";
 import { discoverLocalAccounts } from "./account-discovery.ts";
 import { applyOnboardingPlan, ONBOARDING_PRESETS } from "./onboarding.ts";
 import { orchestratorKeyWarning } from "./models.ts";
@@ -733,6 +733,7 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 			links,
 			tasks: boardTasks(boardDoc),
 			readyTasks: boardDoc ? readyTasks(boardDoc, String(root.id)) : [],
+			boardEvents: boardMessagesForTask(boardDoc, String(root.id), undefined, 24).filter((m) => m.kind === "handoff" || m.kind === "contract" || m.from === "monitor"),
 			integrations: integrationRecords.map((r) => integrationSummary(changes.get(r.id) ?? r)),
 			stats: { running: bars.filter((b) => b.running).length, peak, async: bars.filter((b) => b.mode === "async").length, total: bars.length },
 		};
@@ -747,11 +748,17 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 		for (const d of allDispatches()) if (d.sessionId) useCount.set(d.sessionId, (useCount.get(d.sessionId) ?? 0) + 1);
 		const o = config.orchestrator;
 		const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
+		const jobsDoc = (await harness.snapshot(Jobs, context)) as JobsState | undefined;
 		const workflowDoc = await harness.snapshot(Workflow, context);
 		const integrationsDoc = await harness.snapshot(Integrations, context);
 		return {
 			canEditSettings: !!options.settings,
 			workflow: { paused: workflowDoc?.controllers[String(root.id)]?.paused ?? false },
+			workflowStalls: boardDoc ? detectWorkflowStalls(boardDoc, jobsDoc, String(root.id), Date.now()) : [],
+			boardMessages: boardMessagesForTask(boardDoc, String(root.id), undefined, 16),
+			hasHandoff: Boolean(project.handoff()),
+			handoffPreview: project.handoff()?.slice(0, 4000) ?? null,
+			handoffThresholdTurns: Math.max(8, Math.floor((o.maxTurns ?? 40) * 0.75)),
 			readyTasks: boardDoc ? readyTasks(boardDoc, String(root.id)) : [],
 			integrations: Object.values(integrationsDoc?.records ?? {})
 				.filter((r) => r.integration?.controllerId === String(root.id))
@@ -1532,6 +1539,66 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				await readControlBody(req);
 				await root.reset(undefined, context);
 				options.notify?.("后台网页：已开始新的上下文");
+				return sendJson(res, 200, { ok: true });
+			}
+			if (url.pathname === "/api/handoff" && req.method === "POST") {
+				const body = await readControlBody(req, 4096);
+				const reason = typeof body.reason === "string" ? body.reason.trim() : undefined;
+				const autoContinue = body.autoContinue === true;
+				const out = await app.handoff(reason, { autoContinue }, context);
+				options.notify?.(`后台网页：已执行里程碑阶段接力（${out.path}）`);
+				return sendJson(res, 200, { ok: true, path: out.path, summary: out.summary });
+			}
+			if (url.pathname === "/api/board/message" && req.method === "POST") {
+				const body = await readControlBody(req, 8192);
+				const kindRaw = typeof body.kind === "string" ? body.kind.trim() : "contract";
+				if (!["contract", "handoff", "review", "blocker"].includes(kindRaw)) throw new HttpError(400, "kind 需要为 contract、handoff、review 或 blocker");
+				const text = typeof body.text === "string" ? body.text.trim() : "";
+				if (!text) throw new HttpError(400, "公告内容不能为空");
+				const to = typeof body.to === "string" && body.to.trim() ? body.to.trim() : "all";
+				const taskId = typeof body.taskId === "string" && body.taskId.trim() ? body.taskId.trim() : undefined;
+				const { msg, board } = await harness.commit(async (tx) => {
+					const doc = await tx.doc(Board);
+					const created = appendBoardMessage(doc, {
+						controllerId: String(root.id),
+						...(taskId ? { taskId } : {}),
+						from: "user",
+						to,
+						kind: kindRaw as BoardMessageKind,
+						text,
+						at: Date.now(),
+					});
+					doc.updatedAt = Date.now();
+					return { msg: created, board: JSON.parse(JSON.stringify(doc)) as BoardState };
+				}, context);
+				try { app.project.writeAssign(board); } catch {}
+				options.notify?.(`后台网页：已发布团队公告（${msg.kind} → ${msg.to ?? "all"}）`);
+				return sendJson(res, 200, { ok: true, message: msg });
+			}
+			const taskUnlock = url.pathname.match(/^\/api\/tasks\/([^/]+)\/unlock$/);
+			if (taskUnlock && req.method === "POST") {
+				await readControlBody(req, 4096);
+				const id = decodeURIComponent(taskUnlock[1]!);
+				const { board } = await harness.commit(async (tx) => {
+					const doc = await tx.doc(Board);
+					const jobsDoc = await tx.doc(Jobs);
+					const task = doc.tasks[id];
+					if (!task) throw new HttpError(404, `找不到任务 ${id}`);
+					const execJobId = task.workflowJobs?.findLast((j) => j.kind === "execute")?.jobId;
+					const runningJob = execJobId ? jobsDoc.jobs[execJobId] : undefined;
+					if (runningJob?.status === "running") throw new HttpError(409, `任务 ${id} 的后台作业 ${runningJob.id} 仍在运行，请先取消作业再解锁。`);
+					delete task.activeDispatch;
+					if (task.challenge?.status === "running") task.challenge.status = "failed";
+					if (task.status === "doing") task.status = "blocked";
+					const note = `人工解锁：已释放任务 ${id} 的过时占用锁，可继续恢复或重派。`;
+					task.notes.push(note);
+					task.updatedAt = Date.now();
+					appendBoardMessage(doc, { controllerId: String(root.id), taskId: id, from: "user", to: id, kind: "blocker", text: note, at: Date.now() });
+					doc.updatedAt = Date.now();
+					return { board: JSON.parse(JSON.stringify(doc)) as BoardState };
+				}, context);
+				try { app.project.writeAssign(board); } catch {}
+				options.notify?.(`后台网页：已解锁任务 ${id}`);
 				return sendJson(res, 200, { ok: true });
 			}
 			if (url.pathname.startsWith("/api/")) return sendJson(res, 404, { error: "unknown api" });

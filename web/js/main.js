@@ -60,6 +60,21 @@ function renderChrome() {
 		$("#statusText").textContent = failure ? "待命 · 上一轮已中止" : "待命";
 	}
 	$("#stopBtn").hidden = !live.busy;
+	const turnMeter = $("#turnMeter");
+	if (turnMeter) {
+		const maxTurns = state?.orchestrator?.maxTurns ?? 40;
+		const threshold = state?.handoffThresholdTurns ?? Math.max(8, Math.floor(maxTurns * 0.75));
+		const curTurns = Number(live.turns ?? 0);
+		if (curTurns > 0) {
+			turnMeter.hidden = false;
+			turnMeter.textContent = `轮次 ${curTurns}/${maxTurns}`;
+			turnMeter.dataset.warn = curTurns >= threshold ? "1" : "";
+			turnMeter.title = curTurns >= threshold ? `已达自动阶段接力阈值（${threshold} 轮），建议在阶段完成时执行阶段接力` : `当前总控已用 ${curTurns} 轮（上限 ${maxTurns}，达到 ${threshold} 轮自动触发阶段接力）`;
+		} else {
+			turnMeter.hidden = true;
+		}
+	}
+	const stallsCount = (state?.workflowStalls ?? []).length;
 	const counts = {
 		runs: buildRuns().filter((r) => !r.divider).length + (store.hasMore ? "+" : ""),
 		dispatches: store.dispatches.length || "",
@@ -70,6 +85,7 @@ function renderChrome() {
 		})(),
 		sessions: state?.sessions.length || "",
 		dag: (() => {
+			if (stallsCount > 0) return `告警 ${stallsCount}`;
 			const tasks = (state?.project?.tasks ?? []).filter((t) => t.status === "doing" || t.status === "review");
 			return tasks.length ? `${tasks.length} 活跃` : "";
 		})(),
@@ -83,7 +99,10 @@ function renderChrome() {
 	};
 	for (const [k, v] of Object.entries(counts)) {
 		const el = $(`[data-count="${k}"]`);
-		if (el) el.textContent = v ? String(v) : "";
+		if (el) {
+			el.textContent = v ? String(v) : "";
+			if (k === "dag") el.classList.toggle("alert", stallsCount > 0);
+		}
 	}
 }
 

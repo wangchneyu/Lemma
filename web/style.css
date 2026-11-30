@@ -5681,3 +5681,107 @@ pre {
 		grid-template-columns: 1fr;
 	}
 }
+.collab-stalls,
+.collab-board-list {
+	display: grid;
+	gap: 8px;
+}
+.collab-stalls {
+	margin-bottom: 10px;
+}
+.collab-stall,
+.collab-msg {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 10px;
+	border-radius: 8px;
+	border: 1px solid var(--line);
+	background: var(--panel-2);
+	font-size: 12.5px;
+}
+.collab-stall {
+	border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+	background: color-mix(in srgb, var(--danger) 9%, var(--panel-2));
+}
+.collab-post-form {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-bottom: 10px;
+}
+.collab-post-form select,
+.collab-post-form input {
+	background: var(--panel-2);
+	border: 1px solid var(--line-strong);
+	border-radius: 7px;
+	color: var(--ink);
+	padding: 6px 9px;
+	font-size: 12.5px;
+}
+.collab-post-form input[name="text"] {
+	flex: 1;
+	min-width: 200px;
+}
+.turn-meter {
+	padding: 4px 9px;
+	border-radius: 999px;
+	font-size: 11.5px;
+	color: var(--muted);
+	border: 1px solid var(--line);
+	background: var(--panel-2);
+}
+.turn-meter[data-warn="1"] {
+	color: var(--lead);
+	border-color: color-mix(in srgb, var(--lead) 50%, var(--line));
+	background: color-mix(in srgb, var(--lead) 12%, transparent);
+}
+.nav a .count.alert {
+	background: color-mix(in srgb, var(--danger) 18%, transparent);
+	color: var(--danger);
+	border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+}
+.handoff-card summary {
+	cursor: pointer;
+	list-style: none;
+}
+.handoff-card summary::-webkit-details-marker {
+	display: none;
+}
+.handoff-pre {
+	margin: 0;
+	padding: 10px 12px;
+	border-radius: 8px;
+	border: 1px solid var(--line);
+	background: var(--panel-2);
+	font: 12px/1.55 var(--font-mono);
+	white-space: pre-wrap;
+	max-height: 260px;
+	overflow: auto;
+}
+.topo-event line {
+	stroke-dasharray: 4 3;
+	stroke-width: 1.4;
+}
+.topo-event text {
+	font: 600 10px/1 var(--font-mono);
+}
+.topo-event.ev-handoff line {
+	stroke: var(--signal);
+}
+.topo-event.ev-handoff text {
+	fill: var(--signal);
+}
+.topo-event.ev-contract line {
+	stroke: var(--run);
+}
+.topo-event.ev-contract text {
+	fill: var(--run);
+}
+.topo-event.ev-monitor line {
+	stroke: var(--lead);
+}
+.topo-event.ev-monitor text {
+	fill: var(--lead);
+}

@@ -416,7 +416,20 @@ async function ask(text: string, whenBusy: "steer" | "followUp" = "followUp") {
 		} else if (reason === "model_error" && /Provider is not configured/i.test(detail ?? "")) {
 			const authWarn = orchestratorKeyWarning(config.orchestrator);
 			if (authWarn) log(c.yellow(`（${authWarn}）`));
-		} else if (reason === "model_error" || reason === "interrupted" || reason === "turn_limit") log(c.dim("（输入 /continue 可以在原来的上下文里续跑）"));
+		} else if (reason === "turn_limit") {
+			const liveAfter = await harness.snapshot(LiveDoc, target.id, context) as any;
+			const turns = Number(liveAfter?.run?.turns ?? config.orchestrator.maxTurns ?? 40);
+			const ho = await app.checkAutoHandoff(turns, { autoContinue: true }, context).catch(() => ({ triggered: false }));
+			if (ho.triggered) log(c.cyan(`（轮次已达上限，Sentinel 已自动固化 .pi-agent/HANDOFF.md 并重置上下文接力续跑）`));
+			else log(c.dim("（输入 /continue 可以在原来的上下文里续跑，或 /handoff 固化阶段简报后轻装继续）"));
+		} else if (reason === "model_error" || reason === "interrupted") log(c.dim("（输入 /continue 可以在原来的上下文里续跑）"));
+	} else if (settled.status === "done" && id === sessionId) {
+		const liveAfter = await harness.snapshot(LiveDoc, target.id, context) as any;
+		const turns = Number(liveAfter?.run?.turns ?? 0);
+		if (turns > 0) {
+			const ho = await app.checkAutoHandoff(turns, { autoContinue: false }, context).catch(() => ({ triggered: false }));
+			if (ho.triggered) log(c.cyan(`（轮次已达接力阈值，Sentinel 已自动沉淀 .pi-agent/HANDOFF.md 并重置冗余上下文，任务板与成果完整保留）`));
+		}
 	}
 	return settled;
 }
@@ -1004,6 +1017,12 @@ async function command(line: string): Promise<boolean> {
 			await root.reset(undefined, context);
 			log(c.yellow("已开始新的上下文（历史仍保存在存储里）。"));
 			return true;
+		case "/handoff": {
+			const reason = line.slice("/handoff".length).trim() || undefined;
+			const out = await app.handoff(reason, { autoContinue: false }, context);
+			log(c.green(`已生成阶段接力简报（${out.path}）并重置总控上下文（分工表与成果完整保留）。`));
+			return true;
+		}
 		default:
 			return false;
 	}

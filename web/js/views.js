@@ -393,6 +393,17 @@ function taskCard(t, all, readinessMap, dispatch, openMore = false) {
 		const who = AGENT_LABEL[t.reviewer.member] ?? t.reviewer.member;
 		chips.push(`<span class="tc-chip ${cls}" title="${esc(latestCheck?.evidence ?? "")}">${prefix} · ${esc(who)}${latestCheck ? ` (${esc(st)})` : ""}</span>`);
 	}
+	if (t.mode && t.mode !== "standard") {
+		chips.push(`<span class="tc-chip ${t.mode === "strict" ? "warn" : ""}">${t.mode === "strict" ? "严审 strict" : "快跑 fast"}</span>`);
+	}
+	if (t.escalated) {
+		chips.push(`<span class="tc-chip warn" title="${esc(`Monitor 自动升档：${t.escalated.from} → ${t.escalated.to}`)}">⬆ 已升档</span>`);
+	}
+	if (t.challenger || t.challenge) {
+		const cst = t.challenge?.status ?? "待测";
+		const cls = cst === "passed" ? "ok" : ["rework", "blocked", "failed"].includes(cst) ? "err" : "";
+		chips.push(`<span class="tc-chip ${cls}" title="${esc(t.challenge?.evidence ?? "")}">⚔ 对抗 · ${esc(cst)}</span>`);
+	}
 	if (t.automation && t.status !== "done") {
 		chips.push(`<span class="tc-chip">⚡ 自动 · 返工≤${esc(String(t.automation.maxReworks))}</span>`);
 	}
@@ -607,6 +618,18 @@ function project() {
 
 			const scopeHtml = renderScopeMatrix(p.tasks);
 			const reviewLoopHtml = renderReviewLoopPanel(p.tasks, store.dispatches);
+			const handoffHtml = store.state.handoffPreview
+				? `<details class="card handoff-card">
+					<summary class="card-head handoff-summary">
+						<div class="card-heading">
+							<h2 class="card-title">Sentinel 阶段接力简报（.pi-agent/HANDOFF.md）</h2>
+							<div class="card-sub">点击展开查看最近一次上下文换代沉淀的成果与接续待办</div>
+						</div>
+						<span class="pill" data-s="done">已固化</span>
+					</summary>
+					<div class="card-body"><pre class="handoff-pre">${esc(store.state.handoffPreview)}</pre></div>
+				</details>`
+				: "";
 			const rolesHtml = `
 				<section class="card">
 					<header class="card-head"><div class="card-heading"><h2 class="card-title">角色分工</h2><div class="card-sub">按角色选成员与回退顺序（配置于 pi-agent.config.json）</div></div></header>
@@ -680,6 +703,7 @@ function project() {
 					<div class="card-body">${boardBody}</div>
 				</section>
 				${reviewLoopHtml ? `<div data-n="reviewLoopWrap">${reviewLoopHtml}</div>` : ""}
+				${handoffHtml}
 				${scopeHtml}${rolesHtml}`;
 			const loopWrap = root.querySelector('[data-n="reviewLoopWrap"]');
 			if (loopWrap) bindDagPanelEvents(loopWrap);
@@ -722,7 +746,9 @@ function dag() {
 		const tasks = topoData?.tasks ?? store.state?.project?.tasks ?? [];
 		const integrations = (topoData?.integrations ?? store.state?.integrations ?? []).filter((it) => !it.supersededBy && it.changeStatus !== "dropped");
 		const readinessList = topoData?.readyTasks ?? store.state?.readyTasks ?? [];
-		const sig = JSON.stringify([tasks, integrations, readinessList]);
+		const stalls = store.state?.workflowStalls ?? [];
+		const boardMsgs = store.state?.boardMessages ?? [];
+		const sig = JSON.stringify([tasks, integrations, readinessList, stalls, boardMsgs]);
 		if (sig === lastSig) return;
 		lastSig = sig;
 
@@ -762,6 +788,61 @@ function dag() {
 				else location.hash = "#/project";
 			},
 		});
+		const collabEl = root.querySelector('[data-n="collab"]');
+		if (collabEl) {
+			collabEl.innerHTML = `
+				<section class="card" style="margin-top:14px">
+					<header class="card-head">
+						<div class="card-heading">
+							<h2 class="card-title">协作公告板与防卡死巡检（Board &amp; Monitor）</h2>
+							<div class="card-sub">契约广播、对抗测试/盲审打回记录与零成本循环停滞检测</div>
+						</div>
+						<span class="pill" data-s="${stalls.length ? "error" : "done"}">${stalls.length ? `检测到 ${stalls.length} 项停滞` : "运行健康"}</span>
+					</header>
+					<div class="card-body">
+						${
+							stalls.length
+								? `<div class="collab-stalls">${stalls
+										.map(
+											(st) => `<div class="collab-stall">
+												<span class="pill" data-s="error">${esc(st.kind)}</span>
+												<strong class="mono">${esc(st.taskId)}</strong>
+												<span style="flex:1">${esc(st.detail)}</span>
+												${st.kind === "stale_lock" ? `<button type="button" class="ghost-btn tiny" data-dag-unlock="${esc(st.taskId)}">解锁任务</button>` : `<a class="ghost-btn tiny" href="#/project">前往恢复 →</a>`}
+											</div>`,
+										)
+										.join("")}</div>`
+								: ""
+						}
+						<form class="collab-post-form" data-dag-post-msg="1">
+							<select name="kind" aria-label="公告类型">
+								<option value="contract">契约 contract</option>
+								<option value="blocker">阻塞 blocker</option>
+								<option value="handoff">交接 handoff</option>
+							</select>
+							<input name="to" class="mono" placeholder="目标 (all 或 T1)" value="all" style="width:120px" />
+							<input name="text" placeholder="向协作公告板广播接口契约变更、注意事项或阻塞提示…" required />
+							<button type="submit" class="ghost-btn tiny">发布公告</button>
+						</form>
+						${
+							boardMsgs.length
+								? `<div class="collab-board-list">${boardMsgs
+										.slice()
+										.reverse()
+										.map(
+											(m) => `<div class="collab-msg">
+												<span class="mono muted">${esc(stamp(m.at))}</span>
+												<span class="pill" data-s="${m.kind === "blocker" ? "error" : m.kind === "review" ? "pending" : "done"}">${esc(m.kind)}</span>
+												<span class="mono">${esc(m.from)}${m.to ? ` → ${esc(m.to)}` : ""}</span>
+												<span>${esc(m.text)}</span>
+											</div>`,
+										)
+										.join("")}</div>`
+								: `<div class="empty-inline"><span class="dot"></span>暂无协作公告或停滞告警；成员通过契约广播、复核打回或 Sentinel 阶段接力时会自动沉淀到此处。</div>`
+						}
+					</div>
+				</section>`;
+		}
 	}
 
 	return {
@@ -779,12 +860,83 @@ function dag() {
 							<div class="card-sub" data-n="sub">悬停高亮上下游，点节点查看派工详情</div>
 						</div>
 						<div class="row-actions">
+							<button type="button" class="ghost-btn tiny" data-dag-handoff="1">阶段接力（重置冗余上下文）</button>
 							<a class="ghost-btn tiny" href="#/project">分工表 →</a>
 							<a class="ghost-btn tiny" href="#/topology">查看协作时间线 →</a>
 						</div>
 					</header>
 					<div class="card-body dag-stage" data-n="stage"><div class="empty-inline"><span class="dot"></span>加载中…</div></div>
-				</section>`;
+				</section>
+				<div data-n="collab"></div>`;
+			root.addEventListener("click", async (e) => {
+				const target = e.target instanceof Element ? e.target : null;
+				if (!target) return;
+				const unlockBtn = target.closest("[data-dag-unlock]");
+				if (unlockBtn) {
+					const tid = unlockBtn.dataset.dagUnlock;
+					const ok = await confirmDialog({
+						title: `解锁停滞任务 ${tid}`,
+						message: `确认释放任务 ${tid} 的过时占用锁？`,
+						details: ["仅当后台作业已结束时允许解锁；解锁后任务转为受阻态，可直接恢复或重派。"],
+						confirmText: "确认解锁",
+						danger: true,
+					});
+					if (!ok) return;
+					unlockBtn.disabled = true;
+					try {
+						await post(`/api/tasks/${encodeURIComponent(tid)}/unlock`, {});
+						toast(`已解锁任务 ${tid}`);
+						reload(60);
+					} catch (err) {
+						toast(`解锁失败：${err.message}`);
+						unlockBtn.disabled = false;
+					}
+					return;
+				}
+				const btn = target.closest("[data-dag-handoff]");
+				if (!btn) return;
+				const ok = await confirmDialog({
+					title: "执行 Sentinel 里程碑阶段接力",
+					message: "固化当前阶段成果到 .pi-agent/HANDOFF.md，清空总控冗余上下文后立即轻装续跑？",
+					details: [
+						"会保留：分工表（Board）、所有结果引用（Results）、隔离改动分支与公告板消息。",
+						"会重置：总控长对话上下文（省 Token 并避免注意力稀释），随后自动注入精简接力简报继续推进。",
+					],
+					confirmText: "固化简报并接力续跑",
+				});
+				if (!ok) return;
+				btn.disabled = true;
+				try {
+					await post("/api/handoff", { autoContinue: true });
+					toast("已完成阶段接力并开启清爽上下文");
+				} catch (err) {
+					toast(`接力失败：${err.message}`);
+				} finally {
+					btn.disabled = false;
+				}
+			});
+			root.addEventListener("submit", async (e) => {
+				const form = e.target instanceof HTMLFormElement ? e.target.closest("[data-dag-post-msg]") : null;
+				if (!form) return;
+				e.preventDefault();
+				const fd = new FormData(form);
+				const kind = String(fd.get("kind") || "contract");
+				const to = String(fd.get("to") || "all").trim() || "all";
+				const text = String(fd.get("text") || "").trim();
+				if (!text) return;
+				const submitBtn = form.querySelector('button[type="submit"]');
+				if (submitBtn) submitBtn.disabled = true;
+				try {
+					await post("/api/board/message", { kind, to, text });
+					form.reset();
+					toast("已发布团队协作公告");
+					reload(60);
+				} catch (err) {
+					toast(`发布失败：${err.message}`);
+				} finally {
+					if (submitBtn) submitBtn.disabled = false;
+				}
+			});
 			render();
 			load();
 		},

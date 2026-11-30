@@ -198,6 +198,17 @@ export function topology() {
 			axis.append(svg("line", { class: "now", x1: x, x2: x, y1: TOP - 8, y2: height - 4 }));
 			axis.append(svg("text", { class: "now", x, y: TOP - 14, "text-anchor": "end" }, "现在"));
 		}
+		for (const ev of data.boardEvents ?? []) {
+			if (!ev.at || ev.at < from || ev.at > to || scale.inGap(ev.at)) continue;
+			const x = xOf(ev.at);
+			const kindCls = ev.from === "monitor" ? "ev-monitor" : ev.kind === "handoff" ? "ev-handoff" : "ev-contract";
+			const tag = ev.from === "monitor" ? "监控" : ev.kind === "handoff" ? "接力" : "契约";
+			const gEv = svg("g", { class: `topo-event ${kindCls}` });
+			gEv.append(svg("line", { x1: x, x2: x, y1: TOP - 4, y2: height - 4 }));
+			gEv.append(svg("text", { x, y: TOP - 14, "text-anchor": "middle" }, tag));
+			gEv.append(svg("title", {}, `${stamp(ev.at)} · [${ev.kind}] ${ev.from}${ev.to ? ` → ${ev.to}` : ""}\n${ev.text}`));
+			axis.append(gEv);
+		}
 		s.append(axis);
 
 		// ---- 列标题 ----

@@ -1,6 +1,7 @@
 // 工作区只读代码感知工具：目录浏览（list_files）、代码检索（search_code）、改动差异（git_diff）。
 // 仅对编码工作区（workspace !== "none"）且具备 read 权限的 API 成员开放；严格限制在子对话 cwd 内，不修改任何文件或 Git 状态。
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { extname, join, posix, relative, resolve, sep } from "node:path";
 import vm from "node:vm";
@@ -300,7 +301,64 @@ export function createCodeReadTools(
 		},
 	});
 
-	return [listFiles, searchCode, gitDiff, outlineFile, findSymbol];
+	const checkDiagnostics = defineTool({
+		name: "check_diagnostics",
+		description: "只读运行项目类型检查或编译诊断（自动识别 TS tsc --noEmit、Go go vet、Rust cargo check、Python pyright；传 path 时对单文件执行即时语法/JSON 校验），绝不修改工作区文件。",
+		parameters: obj({
+			path: opt(str({ description: "可选：仅检查工作目录内某个单个文件（相对路径）" })),
+		}),
+		replay: "safe",
+		execute: async (args, api, context) => {
+			const agent = (await api.snapshot(AgentDoc, api.conversationId, context)) as { cwd?: string } | undefined;
+			if (!agent?.cwd) return { output: [{ type: "text" as const, text: "没有确定的工作目录，不能执行诊断。" }], isError: true };
+			if (args.path?.trim()) {
+				const resolved = resolveInside(agent.cwd, args.path, checkPath);
+				if (resolved.refusal) return { output: [{ type: "text" as const, text: resolved.refusal }], isError: true };
+				const syntaxErr = checkFileSyntax(agent.cwd, resolved.rel!);
+				return { output: [{ type: "text" as const, text: syntaxErr ? `${resolved.rel}：${syntaxErr}` : `${resolved.rel}：语法检查通过。` }] };
+			}
+			const checks = detectDiagnosticChecks(agent.cwd);
+			if (!checks.length) return { output: [{ type: "text" as const, text: "未检测到已配置的语言诊断工具（tsconfig.json / go.mod / Cargo.toml / pyproject.toml）。" }] };
+			const reports: string[] = [];
+			for (const chk of checks) {
+				try {
+					execFileSync(chk.command, chk.args, { cwd: agent.cwd, encoding: "utf8", maxBuffer: 256 * 1024, timeout: 15_000, windowsHide: true });
+					reports.push(`[PASS] ${chk.label}`);
+				} catch (err: any) {
+					if (err?.code === "ENOENT") {
+						reports.push(`[SKIP] ${chk.label}（本机未安装 ${chk.command}）`);
+						continue;
+					}
+					const out = `${String(err?.stdout ?? "")}\n${String(err?.stderr ?? err?.message ?? "")}`.trim();
+					reports.push(`[FAIL] ${chk.label}\n${out.slice(-2400)}`);
+				}
+			}
+			return { output: [{ type: "text" as const, text: reports.join("\n\n") }] };
+		},
+	});
+
+	return [listFiles, searchCode, gitDiff, outlineFile, findSymbol, checkDiagnostics];
+}
+
+export type DiagnosticCheckSpec = { lang: "ts" | "go" | "rust" | "python"; label: string; command: string; args: string[] };
+
+/** 检测工作区可用的只读编译器/类型检查命令（不含任何写入或构建产物生成） */
+export function detectDiagnosticChecks(cwd: string): DiagnosticCheckSpec[] {
+	const out: DiagnosticCheckSpec[] = [];
+	const localTsc = join(cwd, "node_modules", "typescript", "bin", "tsc");
+	if (existsSync(join(cwd, "tsconfig.json")) && existsSync(localTsc)) {
+		out.push({ lang: "ts", label: "tsc --noEmit", command: process.execPath, args: [localTsc, "--noEmit", "--pretty", "false"] });
+	}
+	if (existsSync(join(cwd, "go.mod"))) {
+		out.push({ lang: "go", label: "go vet ./...", command: "go", args: ["vet", "./..."] });
+	}
+	if (existsSync(join(cwd, "Cargo.toml"))) {
+		out.push({ lang: "rust", label: "cargo check", command: "cargo", args: ["check", "--message-format=short"] });
+	}
+	if (existsSync(join(cwd, "pyproject.toml")) || existsSync(join(cwd, "pyrightconfig.json"))) {
+		out.push({ lang: "python", label: "pyright", command: "pyright", args: [] });
+	}
+	return out;
 }
 
 /**

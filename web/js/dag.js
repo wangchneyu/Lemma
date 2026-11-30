@@ -402,9 +402,12 @@ export function renderTaskDag(container, { tasks = [], integrations = [], readin
 		content.append(svg("line", { x1: x + 13, y1: y + 66, x2: x + NODE_W - 13, y2: y + 66, class: "card-sep" }));
 		const scopeTag = t.scope?.allow?.length ? `🔒 ${t.scope.allow[0]}` : "";
 		const ownerLabel = t.owner ? AGENT_LABEL[t.owner] ?? t.owner : "未指派";
+		const modeTag = t.mode && t.mode !== "standard" ? ` · ${t.mode === "strict" ? "严审" : "快跑"}` : "";
+		const escTag = t.escalated ? ` · ⬆升档` : "";
+		const chalTag = t.challenger ? ` · ⚔对抗` : "";
 		const revTag = t.reviewer ? ` · 🔎${t.reviewer.blind ? "盲审" : "复核"}${t.checksByMember?.length ? `×${t.checksByMember.length}` : ""}` : "";
 		const waitHint = t.status === "todo" && readiness && !readiness.ready ? " · 等待前置" : "";
-		content.append(svg("text", { x: x + 13, y: y + 81, class: "nmeta", "dominant-baseline": "central" }, clipDisplay(`${ownerLabel}${revTag}${scopeTag ? ` · ${scopeTag}` : ""}${waitHint}`, 29)));
+		content.append(svg("text", { x: x + 13, y: y + 81, class: "nmeta", "dominant-baseline": "central" }, clipDisplay(`${ownerLabel}${modeTag}${escTag}${chalTag}${revTag}${scopeTag ? ` · ${scopeTag}` : ""}${waitHint}`, 29)));
 		g.append(content);
 		renderOriginPorts(g, t.id);
 		attachHover(g, t.id);
@@ -448,15 +451,15 @@ export function renderScopeMatrix(tasks = []) {
 
 /** 渲染独立盲审与返工循环面板 */
 export function renderReviewLoopPanel(tasks = [], dispatches = []) {
-	const reviewed = tasks.filter((t) => t.status !== "dropped" && (t.reviewer || t.verification || t.checksByMember?.length));
+	const reviewed = tasks.filter((t) => t.status !== "dropped" && (t.reviewer || t.challenger || t.verification || t.checksByMember?.length || t.challenge));
 	if (!reviewed.length) return "";
 	const dispatchByJob = new Map(dispatches.filter((d) => d.job).map((d) => [d.job, d]));
 	return `
 		<section class="card">
 			<header class="card-head">
 				<div class="card-heading">
-					<h2 class="card-title">独立复核与盲审返工环（Maker-Checker-Rework）</h2>
-					<div class="card-sub">执行者交付后先过机器检查，再交只读复核成员独立裁决；开启 <code>blind</code> 时自动剥离执行者话术，仅看契约与 <code>git_diff</code></div>
+					<h2 class="card-title">独立复核、对抗测试与盲审返工环（Maker-Challenger-Checker）</h2>
+					<div class="card-sub">执行者交付后过机器检查与对抗反例探测，再交只读复核成员独立裁决；开启 <code>blind</code> 时自动剥离执行者话术，仅看契约与 <code>git_diff</code></div>
 				</div>
 			</header>
 			<div class="card-body review-loop-list">
@@ -465,16 +468,19 @@ export function renderReviewLoopPanel(tasks = [], dispatches = []) {
 					const latest = checks.at(-1);
 					const execOk = !!t.latestResult;
 					const machineOk = t.verification ? t.verification.passed : null;
+					const ch = t.challenge;
 					return `<div class="review-loop-row">
 						<div class="review-loop-head">
 							<span class="mono task-id">${esc(t.id)}</span>
 							<strong>${esc(t.title)}</strong>
+							${t.mode && t.mode !== "standard" ? `<span class="blind-badge">${esc(t.mode)}</span>` : ""}
 							${t.reviewer?.blind ? `<span class="blind-badge" title="不向复核员传递执行者自述，仅投喂需求契约与客观 git_diff">🕶 代码盲审</span>` : ""}
 						</div>
 						<div class="loop-steps">
 							<span class="loop-step ${execOk ? "done" : t.status === "doing" ? "run" : ""}">1. 执行 (${esc(t.owner ?? "未定")})${t.changes?.length ? ` · #${esc(t.changes.at(-1))}` : ""}</span>
 							<span class="loop-sep">→</span>
 							<span class="loop-step ${machineOk === true ? "done" : machineOk === false ? "err" : ""}">2. 机器检查 ${machineOk === true ? "通过" : machineOk === false ? "失败" : "待查"}</span>
+							${t.challenger || ch ? `<span class="loop-sep">→</span><span class="loop-step ${ch?.status === "passed" ? "done" : ch?.status === "running" ? "run" : ch?.status === "rework" || ch?.status === "blocked" || ch?.status === "failed" ? "err" : ""}">对抗 (${esc(t.challenger?.member ?? ch?.member ?? "-")}) · ${esc(ch?.status ?? "待测")}</span>` : ""}
 							<span class="loop-sep">→</span>
 							<span class="loop-step ${latest?.status === "accepted" ? "done" : latest?.status === "running" ? "run" : latest?.status === "rework" || latest?.status === "blocked" || latest?.status === "failed" ? "err" : ""}">3. 独立复核 (${esc(t.reviewer?.member ?? "人工")}) · ${esc(latest?.status ?? "等待交付")}</span>
 						</div>

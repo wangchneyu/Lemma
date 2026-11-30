@@ -11,14 +11,33 @@ import type { AcceptanceCheck, TaskVerification } from "./acceptance.ts";
 import { formatScopeSummary, type TaskScope } from "./scope.ts";
 
 export type TaskStatus = "todo" | "doing" | "review" | "done" | "blocked" | "dropped";
+export type IntegrityMode = "fast" | "standard" | "strict";
+export type BoardMessageKind = "contract" | "handoff" | "review" | "blocker";
+export type BoardMessage = {
+	id: string;
+	controllerId?: string;
+	taskId?: string;
+	from: string;
+	to?: string;
+	kind: BoardMessageKind;
+	text: string;
+	at: number;
+};
 
 export type BoardTask = {
 	/** Controller that planned this task; omitted in legacy boards. */
 	controllerId?: string;
+	/** Integrity preset controlling review/challenger strictness. */
+	mode?: IntegrityMode;
 	/** Explicit opt-in: the Durable coordinator may dispatch this task when dependencies are accepted. */
-	automation?: { member: string; model?: string; maxReworks: number };
+	automation?: { member: string; model?: string; maxReworks: number; escalateTo?: { member: string; model?: string } };
+	/** Auto-escalation record when Monitor reassigns a stuck/looping task to a stronger member. */
+	escalated?: { from: string; to: string; model?: string; reason: string; at: number };
 	/** Independent checker, locked after the first dispatch. */
 	reviewer?: { member: string; model?: string; blind?: boolean };
+	/** Adversarial tester that probes edge cases before final acceptance. */
+	challenger?: { member: string; model?: string };
+	challenge?: { sourceResultId: string; sourceChangeId?: string; sourceHead?: string; resultId?: string; jobId?: string; member: string; status: "running" | "passed" | "rework" | "blocked" | "failed"; evidence?: string; at: number };
 	/** Enforced file path contract (allow/forbid) for code changes on this task. */
 	scope?: TaskScope;
 	checksByMember?: { sourceResultId: string; sourceChangeId?: string; sourceHead?: string; resultId?: string; jobId?: string; member: string; status: "running" | "accepted" | "rework" | "blocked" | "failed"; evidence?: string; at: number }[];
@@ -58,6 +77,7 @@ export type BoardState = {
 	order: string[];
 	nextId: number;
 	updatedAt: number;
+	messages?: BoardMessage[];
 };
 
 export const Board = defineDoc<BoardState>({
@@ -84,16 +104,77 @@ export function boardTasks(board: BoardState | undefined): BoardTask[] {
 }
 
 const GOAL_LIMIT = 6000;
+const HANDOFF_LIMIT = 6000;
+const MAX_BOARD_MESSAGES = 60;
+
+export function appendBoardMessage(board: BoardState, msg: Omit<BoardMessage, "id"> & { id?: string }): BoardMessage {
+	board.messages ??= [];
+	const entry: BoardMessage = {
+		id: msg.id ?? `M${board.messages.length + 1}-${msg.at}`,
+		...(msg.controllerId ? { controllerId: msg.controllerId } : {}),
+		...(msg.taskId ? { taskId: msg.taskId } : {}),
+		from: msg.from.trim().slice(0, 40) || "system",
+		...(msg.to ? { to: msg.to.trim().slice(0, 40) } : {}),
+		kind: msg.kind,
+		text: msg.text.trim().slice(0, 1200),
+		at: msg.at,
+	};
+	// Skip exact duplicate consecutive notice for same target/kind
+	const last = board.messages.at(-1);
+	if (last && last.from === entry.from && last.to === entry.to && last.kind === entry.kind && last.text === entry.text && entry.at - last.at < 30_000) {
+		return last;
+	}
+	board.messages.push(entry);
+	if (board.messages.length > MAX_BOARD_MESSAGES) {
+		board.messages.splice(0, board.messages.length - MAX_BOARD_MESSAGES);
+	}
+	return entry;
+}
+
+export function boardMessagesForTask(board: BoardState | undefined, controllerId: string | undefined, taskId: string | undefined, limit = 8): BoardMessage[] {
+	const msgs = board?.messages ?? [];
+	if (!msgs.length) return [];
+	const task = taskId ? board?.tasks[taskId] : undefined;
+	const relevantIds = new Set<string>(task ? [task.id, ...task.deps, ...(task.parent ? [task.parent] : [])] : []);
+	return msgs
+		.filter((m) => {
+			if (controllerId && m.controllerId && m.controllerId !== controllerId) return false;
+			if (!task) return true;
+			if (!m.to || m.to === "all") return true;
+			if (m.to === task.id) return true;
+			if (m.taskId && relevantIds.has(m.taskId)) return true;
+			return false;
+		})
+		.slice(-limit);
+}
 
 export class ProjectFiles extends EventEmitter {
 	readonly dir: string;
 	readonly goalPath: string;
 	readonly assignPath: string;
+	readonly handoffPath: string;
 	constructor(workdir: string, stateDir?: string) {
 		super();
 		this.dir = join(workdir, ".pi-agent");
 		this.goalPath = join(this.dir, "GOAL.md");
 		this.assignPath = join(stateDir ?? this.dir, "ASSIGN.md");
+		this.handoffPath = join(stateDir ?? this.dir, "HANDOFF.md");
+	}
+
+	handoff(): string | undefined {
+		if (!existsSync(this.handoffPath)) return undefined;
+		const text = readFileSync(this.handoffPath, "utf8").trim();
+		if (!text) return undefined;
+		return text.length > HANDOFF_LIMIT ? `${text.slice(0, HANDOFF_LIMIT)}\n…（HANDOFF.md 太长，后面省略）` : text;
+	}
+
+	writeHandoff(content: string): { path: string } {
+		mkdirSync(dirname(this.handoffPath), { recursive: true });
+		const tmp = `${this.handoffPath}.tmp`;
+		writeFileSync(tmp, `${content.trim()}\n`, "utf8");
+		renameSync(tmp, this.handoffPath);
+		this.emit("change");
+		return { path: this.handoffPath };
 	}
 
 	/** GOAL.md 的内容（太长截断）；没有返回 undefined */
@@ -131,7 +212,7 @@ export class ProjectFiles extends EventEmitter {
 				copyFileSync(this.assignPath, savedManualEdit);
 			}
 		}
-		const body = renderAssign(tasks, board.updatedAt);
+		const body = renderAssign(tasks, board.updatedAt, board.messages);
 		const tmp = `${this.assignPath}.tmp`;
 		writeFileSync(tmp, `<!-- pi-agent:hash=${hash(body)} -->\n${body}`);
 		renameSync(tmp, this.assignPath);
@@ -145,7 +226,7 @@ function hash(text: string): string {
 }
 
 /** ASSIGN.md：给人和任何 AI 读的分工表 */
-export function renderAssign(tasks: BoardTask[], updatedAt: number): string {
+export function renderAssign(tasks: BoardTask[], updatedAt: number, messages?: BoardMessage[]): string {
 	const count = (s: TaskStatus) => tasks.filter((t) => t.status === s).length;
 	const active = tasks.filter((t) => t.status !== "dropped");
 	const lines = [
@@ -166,11 +247,14 @@ export function renderAssign(tasks: BoardTask[], updatedAt: number): string {
 	];
 	for (const t of tasks) {
 		lines.push(`### ${t.id} · ${t.title}`, "");
-		lines.push(`- 状态：${STATUS_LABEL[t.status]}${t.role ? ` · 角色：${t.role}` : ""}${t.owner ? ` · 负责：${t.owner}` : ""}`);
+		lines.push(`- 状态：${STATUS_LABEL[t.status]}${t.mode && t.mode !== "standard" ? ` · 严格度：${t.mode}` : ""}${t.role ? ` · 角色：${t.role}` : ""}${t.owner ? ` · 负责：${t.owner}` : ""}`);
 		if (t.deps.length) lines.push(`- 依赖：${t.deps.join("、")}`);
 		if (t.acceptance) lines.push(`- 验收标准：${t.acceptance}`);
 		if (t.scope && (t.scope.allow?.length || t.scope.forbid?.length)) lines.push(`- 路径契约：${formatScopeSummary(t.scope)}`);
-		if (t.automation) lines.push(`- 就绪自动执行：${t.automation.member}；独立复核返工上限 ${t.automation.maxReworks} 次`);
+		if (t.automation) lines.push(`- 就绪自动执行：${t.automation.member}；独立复核返工上限 ${t.automation.maxReworks} 次${t.automation.escalateTo ? `；停滞升档 → ${t.automation.escalateTo.member}${t.automation.escalateTo.model ? `/${t.automation.escalateTo.model}` : ""}` : ""}`);
+		if (t.escalated) lines.push(`- Monitor 自动升档：${t.escalated.from} → ${t.escalated.to}${t.escalated.model ? `/${t.escalated.model}` : ""}（${t.escalated.reason.replace(/\n+/g, " ")}）`);
+		if (t.challenger) lines.push(`- 对抗测试成员（Challenger）：${t.challenger.member}${t.challenger.model ? ` / ${t.challenger.model}` : ""}`);
+		if (t.challenge) lines.push(`- 对抗测试：${t.challenge.sourceResultId} → ${t.challenge.member} · ${t.challenge.status}${t.challenge.evidence ? ` · ${t.challenge.evidence.replace(/\n+/g, " ")}` : ""}`);
 		if (t.reviewer) lines.push(`- 独立复核成员：${t.reviewer.member}${t.reviewer.model ? ` / ${t.reviewer.model}` : ""}${t.reviewer.blind ? "（代码盲审）" : ""}`);
 		for (const check of t.checksByMember?.slice(-3) ?? []) lines.push(`- 独立复核：${check.sourceResultId} → ${check.member} · ${check.status}${check.evidence ? ` · ${check.evidence.replace(/\n+/g, " ")}` : ""}`);
 		if (t.latestResult) lines.push(`- 最新结果：${t.latestResult}（终端 /result ${t.latestResult} 查看）`);
@@ -181,6 +265,14 @@ export function renderAssign(tasks: BoardTask[], updatedAt: number): string {
 		if (t.detail) lines.push(`- 说明：${t.detail.replace(/\n+/g, " ")}`);
 		if (t.changes.length) lines.push(`- 改动：${t.changes.map((c) => `#${c}`).join("、")}（终端 /changes 查看）`);
 		for (const n of t.notes.slice(-5)) lines.push(`- 记录：${n}`);
+		lines.push("");
+	}
+	if (messages?.length) {
+		lines.push("## 协作公告板（最近记录）", "");
+		for (const m of messages.slice(-12)) {
+			const target = m.to ? ` -> ${m.to}` : "";
+			lines.push(`- [${m.kind}] ${m.from}${target}${m.taskId ? ` (${m.taskId})` : ""}：${m.text.replace(/\n+/g, " ")}`);
+		}
 		lines.push("");
 	}
 	return `${lines.join("\n").trimEnd()}\n`;
@@ -198,9 +290,66 @@ export function boardSummary(board: BoardState | undefined): string {
 	return (tasks.length > selected.length ? `共 ${tasks.length} 项，完成 ${tasks.filter((t) => t.status === "done").length} 项；显示最近活动与完成项。\n` : "") + selected
 		.map(
 			(t) =>
-				`- ${t.id} [${STATUS_LABEL[t.status]}] ${t.title.slice(0, 160)}${t.role ? ` ·${t.role}` : ""}${t.owner ? ` ·${t.owner}` : ""}${t.parent ? ` ·属于 ${t.parent}` : ""}${t.deps.length ? ` ·依赖 ${t.deps.join(",")}` : ""}${t.latestResult ? ` ·结果 ${t.latestResult}` : ""}${t.recoveries?.length ? ` ·恢复 ${t.recoveries.at(-1)!.status}` : ""}${t.changes.length ? ` ·改动 ${t.changes.slice(-3).map((c) => `#${c}`).join(",")}` : ""}`,
+				`- ${t.id} [${STATUS_LABEL[t.status]}]${t.mode && t.mode !== "standard" ? `(${t.mode})` : ""} ${t.title.slice(0, 160)}${t.role ? ` ·${t.role}` : ""}${t.owner ? ` ·${t.owner}` : ""}${t.parent ? ` ·属于 ${t.parent}` : ""}${t.deps.length ? ` ·依赖 ${t.deps.join(",")}` : ""}${t.latestResult ? ` ·结果 ${t.latestResult}` : ""}${t.recoveries?.length ? ` ·恢复 ${t.recoveries.at(-1)!.status}` : ""}${t.changes.length ? ` ·改动 ${t.changes.slice(-3).map((c) => `#${c}`).join(",")}` : ""}`,
 		)
 		.join("\n");
+}
+
+/** 生成阶段接力文档（Sentinel Milestone Handoff），供总控清空上下文后零负担续跑 */
+export function buildMilestoneHandoff(goal: string | undefined, board: BoardState | undefined, controllerId?: string, reason?: string): string {
+	const tasks = boardTasks(board).filter((t) => t.status !== "dropped" && (!controllerId || !t.controllerId || t.controllerId === controllerId));
+	const done = tasks.filter((t) => t.status === "done");
+	const review = tasks.filter((t) => t.status === "review");
+	const active = tasks.filter((t) => t.status === "doing");
+	const blocked = tasks.filter((t) => t.status === "blocked");
+	const todo = tasks.filter((t) => t.status === "todo");
+	const msgs = boardMessagesForTask(board, controllerId, undefined, 10);
+	const lines: string[] = [
+		"# 里程碑阶段接力简报（HANDOFF）",
+		"",
+		reason ? `> 触发原因：${reason.trim()}` : "> 由 Sentinel 阶段接力自动沉淀；旧上下文已重置，分工表（Board）、派工结果（Results）与隔离改动分支均完整保留。",
+		"",
+	];
+	if (goal) lines.push("## 最终目标（GOAL.md）", goal.slice(0, 1500), "");
+	lines.push("## 当前任务进度总览");
+	lines.push(`- 已完成 ${done.length} / 进行中 ${active.length} / 待验收 ${review.length} / 待办 ${todo.length} / 受阻 ${blocked.length}`, "");
+	if (done.length) {
+		lines.push("### 已锁定成果（切勿重跑）");
+		for (const t of done.slice(-12)) {
+			lines.push(`- ${t.id} ${t.title}${t.latestResult ? ` · result_id=${t.latestResult}` : ""}${t.changes.length ? ` · 改动 ${t.changes.map((c) => `#${c}`).join(",")}` : ""}${t.review?.evidence ? ` · 结论：${t.review.evidence.slice(0, 160)}` : ""}`);
+		}
+		lines.push("");
+	}
+	if (active.length || review.length) {
+		lines.push("### 进行中与待验收");
+		for (const t of [...active, ...review]) {
+			lines.push(`- ${t.id} [${STATUS_LABEL[t.status]}] ${t.title}${t.latestResult ? ` · result_id=${t.latestResult}` : ""}${t.scope ? ` · ${formatScopeSummary(t.scope)}` : ""}`);
+		}
+		lines.push("");
+	}
+	if (blocked.length) {
+		lines.push("### 受阻待处理（优先排查）");
+		for (const t of blocked) {
+			lines.push(`- ${t.id} ${t.title}：${t.notes.at(-1) ?? "未记录原因"}`);
+		}
+		lines.push("");
+	}
+	if (todo.length) {
+		lines.push("### 待办队列");
+		for (const t of todo) {
+			lines.push(`- ${t.id} ${t.title}${t.deps.length ? `（依赖 ${t.deps.join(",")}）` : ""}${t.scope ? ` · ${formatScopeSummary(t.scope)}` : ""}`);
+		}
+		lines.push("");
+	}
+	if (msgs.length) {
+		lines.push("### 团队公告与契约备忘");
+		for (const m of msgs) {
+			lines.push(`- [${m.kind}] ${m.from}${m.to ? ` -> ${m.to}` : ""}：${m.text.slice(0, 220)}`);
+		}
+		lines.push("");
+	}
+	lines.push("## 接续指令", "先调用 `ready_tasks` 确认可执行或待验收项；已有 `result_id` / `done` 成果直接复用，不要重复派发已完成任务。");
+	return `${lines.join("\n").trimEnd()}\n`;
 }
 
 /** 派工时放在成员任务前面的上下文：共同目标 + 这项任务 + 分工全貌（成员据此理解自己在全局里的位置） */
@@ -214,6 +363,11 @@ export function taskBrief(goal: string | undefined, board: BoardState | undefine
 		parts.push(
 			[
 				`【你负责的任务】${task.id} · ${task.title}${task.role ? `（角色：${task.role}）` : ""}`,
+				task.mode === "strict"
+					? "验收严格度：strict（严禁降低标准、遗漏边界输入/参数校验抛错，交付后将经对抗测试与代码盲审）"
+					: task.mode === "fast"
+						? "验收严格度：fast（快速原型模式：最小改动直达目标并验证核心路径）"
+						: "",
 				task.acceptance ? `验收标准：${task.acceptance}` : "",
 				task.scope && (task.scope.allow?.length || task.scope.forbid?.length) ? `代码路径契约（硬性边界，首次派工后锁定）：${formatScopeSummary(task.scope)}` : "",
 				task.detail ? `任务说明：${task.detail}` : "",
@@ -229,6 +383,14 @@ export function taskBrief(goal: string | undefined, board: BoardState | undefine
 		parts.push(
 			`【相关团队分工】（只读；共 ${tasks.length} 项，显示 ${Math.min(selected.length, 20)} 项；不要修改分工表）\n${selected.slice(0, 20)
 				.map((t) => `- ${t.id} [${STATUS_LABEL[t.status]}] ${t.title.slice(0, 120)}${t.owner ? ` — ${t.owner}` : ""}${t.id === taskId ? "  ← 你" : ""}`)
+				.join("\n")}`,
+		);
+	}
+	const boardMsgs = boardMessagesForTask(board, task?.controllerId, taskId, 6);
+	if (boardMsgs.length) {
+		parts.push(
+			`【协作公告板】（契约变更、复核与阻塞广播）\n${boardMsgs
+				.map((m) => `- [${m.kind}] ${m.from}${m.to ? ` -> ${m.to}` : ""}：${m.text}`)
 				.join("\n")}`,
 		);
 	}

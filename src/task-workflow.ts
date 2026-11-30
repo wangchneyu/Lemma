@@ -4,10 +4,10 @@ import { join } from "node:path";
 import { defineDoc, defineTask, type ConversationId, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import { createHash } from "node:crypto";
 import { memberToolNames } from "./api-member.ts";
-import { Board, type BoardState, type BoardTask } from "./board.ts";
+import { appendBoardMessage, Board, type BoardState, type BoardTask } from "./board.ts";
 import type { ChangeStore } from "./changes.ts";
 import type { DispatchArgs, DispatchDeps } from "./dispatch.ts";
-import { Jobs, JOB_REQUEST_PREFIX, JOB_REPORT_ENTRY, type JobRecord } from "./jobs.ts";
+import { Jobs, JOB_REQUEST_PREFIX, JOB_REPORT_ENTRY, type JobRecord, type JobsState } from "./jobs.ts";
 import { Results } from "./results.ts";
 import { taskReadiness } from "./task-readiness.ts";
 import { completionRefusal, recordReview } from "./task-lifecycle.ts";
@@ -17,9 +17,102 @@ import { integrationStale } from "./integration-git.ts";
 import { checkFilesScope, formatScopeSummary } from "./scope.ts";
 import { appendUxEvent } from "./ux-telemetry.ts";
 
-export const Workflow = defineDoc<{ controllers: Record<string, { taskId?: string; paused?: boolean; summaryKey?: string }> }>({ kind: "lemma.task-workflow", version: 1, scope: "session", initial: () => ({ controllers: {} }), checkpointWhen: () => false });
+export const Workflow = defineDoc<{ controllers: Record<string, { taskId?: string; paused?: boolean; summaryKey?: string; stallKey?: string }> }>({ kind: "lemma.task-workflow", version: 1, scope: "session", initial: () => ({ controllers: {} }), checkpointWhen: () => false });
 export type EnqueueWorkflowJob = (tx: Tx, controller: ConversationId, key: string, member: string, args: DispatchArgs, model?: string) => Promise<JobRecord>;
 export type CheckerVerdict = { verdict: "accept" | "rework" | "block"; evidence: string; result_id: string };
+export type WorkflowStall = {
+	kind: "loop" | "stale_lock" | "idle_wait";
+	taskId: string;
+	title: string;
+	detail: string;
+	jobId?: string;
+	member?: string;
+};
+
+const DEFAULT_STALL_THRESHOLD_MS = 10 * 60_000;
+
+/** 确定性停滞与死循环检测（Monitor，零模型成本） */
+export function detectWorkflowStalls(
+	board: BoardState | undefined,
+	jobs: JobsState | undefined,
+	controller: string,
+	now: number,
+	stallThresholdMs = DEFAULT_STALL_THRESHOLD_MS,
+): WorkflowStall[] {
+	if (!board) return [];
+	const stalls: WorkflowStall[] = [];
+	const allJobs = jobs?.jobs ?? {};
+	for (const id of board.order) {
+		const item = board.tasks[id];
+		if (!item || !own(item, controller) || ["done", "dropped"].includes(item.status)) continue;
+
+		// 1) 重复返工死循环：连续两次复核打回且命中同一版本或相同缺陷依据
+		const failedChecks = (item.checksByMember ?? []).filter((c) => c.status === "rework" || c.status === "failed");
+		if (failedChecks.length >= 2) {
+			const prev = failedChecks[failedChecks.length - 2]!;
+			const curr = failedChecks[failedChecks.length - 1]!;
+			const sameHead = prev.sourceHead && curr.sourceHead && prev.sourceHead === curr.sourceHead;
+			const sameEvidence = prev.evidence && curr.evidence && prev.evidence.trim().slice(0, 100) === curr.evidence.trim().slice(0, 100);
+			if (sameHead || sameEvidence) {
+				stalls.push({
+					kind: "loop",
+					taskId: item.id,
+					title: item.title,
+					member: curr.member,
+					detail: sameHead
+						? `连续两次复核针对同一代码版本（${curr.sourceHead?.slice(0, 8)}）均未通过，可能陷入无效重试。`
+						: `连续两次复核返回相同缺陷（${(curr.evidence ?? "").slice(0, 80)}），进展停滞。`,
+				});
+			}
+		}
+
+		// 2) 过时占用锁：工作流派工记录已终态，但任务仍挂在 activeDispatch / doing / running
+		const lastExecJobId = item.workflowJobs?.findLast((j) => j.kind === "execute")?.jobId;
+		if (item.status === "doing" && item.activeDispatch && lastExecJobId) {
+			const job = allJobs[lastExecJobId];
+			if (job && job.callId === item.activeDispatch && ["done", "failed", "cancelled"].includes(job.status) && !item.recoveries?.some((r) => ["prepared", "running"].includes(r.status))) {
+				stalls.push({
+					kind: "stale_lock",
+					taskId: item.id,
+					title: item.title,
+					jobId: job.id,
+					member: job.agent,
+					detail: `后台派工 ${job.id} 已结束（${job.status}），但任务仍停留在 doing 占用态，请使用 recover_task 检查收尾。`,
+				});
+			}
+		}
+		if (item.challenge?.status === "running" && item.challenge.jobId) {
+			const job = allJobs[item.challenge.jobId];
+			if (job && ["failed", "cancelled"].includes(job.status)) {
+				stalls.push({
+					kind: "stale_lock",
+					taskId: item.id,
+					title: item.title,
+					jobId: job.id,
+					member: job.agent,
+					detail: `对抗测试作业 ${job.id} 已${job.status}，任务处于等待态，请检查或重置。`,
+				});
+			}
+		}
+
+		// 3) 长时间静默阻塞：运行中的工作流作业超过阈值无终结
+		for (const wfJob of item.workflowJobs ?? []) {
+			const job = allJobs[wfJob.jobId];
+			if (job?.status === "running" && now - job.startedAt > stallThresholdMs) {
+				const mins = Math.round((now - job.startedAt) / 60_000);
+				stalls.push({
+					kind: "idle_wait",
+					taskId: item.id,
+					title: item.title,
+					jobId: job.id,
+					member: job.agent,
+					detail: `成员 ${job.agent}（${wfJob.kind === "review" ? "复核" : "执行"}作业 ${job.id}）已连续运行 ${mins} 分钟仍未结束。`,
+				});
+			}
+		}
+	}
+	return stalls;
+}
 
 export function checkerVerdict(text: string, resultId: string): CheckerVerdict | undefined {
 	const raw = text.trim();
@@ -59,31 +152,72 @@ function inlineDiffForReview(root: string, from: string, to: string, maxChars = 
 	}
 }
 
-/** Pure read-only snapshot of repo unit tests inside the reviewed worktree for reviewers without bash. */
-function collectReadOnlyTestSnapshot(worktreePath: string): string | undefined {
+export type ReadOnlyTestCommand = {
+	lang: "node" | "python" | "go" | "rust";
+	label: string;
+	command: string;
+	args: string[];
+};
+
+/** Detect a safe, read-only unit test runner for Node/TS, Go, Rust, or Python repositories. */
+export function detectReadOnlyTestCommand(worktreePath: string): ReadOnlyTestCommand | undefined {
 	try {
 		const testDir = join(worktreePath, "test");
-		if (!existsSync(testDir)) return undefined;
-		const files = readdirSync(testDir)
-			.filter((f) => /\.test\.m?[jt]s$/i.test(f))
-			.slice(0, 6)
-			.map((f) => `test/${f}`);
-		if (!files.length) return undefined;
-		try {
-			const out = execFileSync(process.execPath, ["--test", ...files], {
-				cwd: worktreePath,
-				encoding: "utf8",
-				maxBuffer: 256 * 1024,
-				timeout: 5000,
-				windowsHide: true,
-			}).trim();
-			return `已运行 ${files.join("、")}：全部通过。\n${out.split("\n").filter((l) => /^(?:ℹ|#|ok|not ok) /.test(l)).slice(-6).join("\n")}`.trim();
-		} catch (err: any) {
-			const combined = `${String(err?.stdout ?? "")}\n${String(err?.stderr ?? err?.message ?? "")}`.trim();
-			return `已运行 ${files.join("、")}：存在失败（必须判 rework）。\n${combined.slice(-1200)}`;
+		if (existsSync(testDir)) {
+			const nodeFiles = readdirSync(testDir)
+				.filter((f) => /\.test\.m?[jt]s$/i.test(f))
+				.slice(0, 6)
+				.map((f) => `test/${f}`);
+			if (nodeFiles.length) {
+				return { lang: "node", label: nodeFiles.join("、"), command: process.execPath, args: ["--test", ...nodeFiles] };
+			}
 		}
+		if (existsSync(join(worktreePath, "go.mod"))) {
+			return { lang: "go", label: "go test ./...", command: "go", args: ["test", "./..."] };
+		}
+		if (existsSync(join(worktreePath, "Cargo.toml"))) {
+			return { lang: "rust", label: "cargo test --quiet", command: "cargo", args: ["test", "--quiet"] };
+		}
+		const hasPyConfig = existsSync(join(worktreePath, "pyproject.toml")) || existsSync(join(worktreePath, "pytest.ini"));
+		const hasPyTests = ["tests", "test"].some((dir) => {
+			const full = join(worktreePath, dir);
+			if (!existsSync(full)) return false;
+			try {
+				return readdirSync(full).some((f) => /^test_.*\.py$|_test\.py$/i.test(f));
+			} catch {
+				return false;
+			}
+		});
+		if (hasPyConfig || hasPyTests) {
+			return { lang: "python", label: "pytest -q", command: "pytest", args: ["-q"] };
+		}
+		return undefined;
 	} catch {
 		return undefined;
+	}
+}
+
+/** Pure read-only snapshot of repo unit tests inside the reviewed worktree for reviewers without bash. */
+export function collectReadOnlyTestSnapshot(worktreePath: string): string | undefined {
+	const spec = detectReadOnlyTestCommand(worktreePath);
+	if (!spec) return undefined;
+	try {
+		const out = execFileSync(spec.command, spec.args, {
+			cwd: worktreePath,
+			encoding: "utf8",
+			maxBuffer: 256 * 1024,
+			timeout: spec.lang === "node" ? 5000 : 12000,
+			windowsHide: true,
+		}).trim();
+		const tail =
+			spec.lang === "node"
+				? out.split("\n").filter((l) => /^(?:ℹ|#|ok|not ok) /.test(l)).slice(-6).join("\n")
+				: out.split("\n").slice(-8).join("\n");
+		return `已运行 [${spec.lang}] ${spec.label}：全部通过。\n${tail}`.trim();
+	} catch (err: any) {
+		if (err?.code === "ENOENT") return undefined;
+		const combined = `${String(err?.stdout ?? "")}\n${String(err?.stderr ?? err?.message ?? "")}`.trim();
+		return `已运行 [${spec.lang}] ${spec.label}：存在失败（必须判 rework）。\n${combined.slice(-1200)}`;
 	}
 }
 
@@ -122,6 +256,18 @@ export function createTaskWorkflow(deps: DispatchDeps, available: Set<string>, e
 		for (const item of tasks) {
 			const execution = item.workflowJobs?.findLast((job) => job.kind === "execute");
 			if (execution && jobs.jobs[execution.jobId]?.status === "running") { waiting = true; continue; }
+			// Monitor 自动自愈：若后台执行 job 已终态但任务仍锁在 doing/activeDispatch，自动释放过时锁并转 blocked
+			if (execution && item.status === "doing" && item.activeDispatch && jobs.jobs[execution.jobId]?.callId === item.activeDispatch && ["done", "failed", "cancelled"].includes(jobs.jobs[execution.jobId]!.status) && !item.recoveries?.some((r) => ["prepared", "running"].includes(r.status))) {
+				const finishedJob = jobs.jobs[execution.jobId]!;
+				delete item.activeDispatch;
+				item.status = "blocked";
+				const note = `Monitor 自动解锁：后台作业 ${finishedJob.id} 已结束（${finishedJob.status}），已释放过时占用锁，请核对证据后恢复。`;
+				item.notes.push(note);
+				appendBoardMessage(board, { controllerId: String(controller), taskId: item.id, from: "monitor", to: item.id, kind: "blocker", text: note, at });
+				item.updatedAt = at;
+				progressed = true;
+				continue;
+			}
 			if (item.activeDispatch) { waiting = true; continue; }
 			const check = item.checksByMember?.at(-1);
 			if (check?.status === "running") {
@@ -140,9 +286,102 @@ export function createTaskWorkflow(deps: DispatchDeps, available: Set<string>, e
 				check.status = verdict.verdict === "accept" ? "accepted" : verdict.verdict === "rework" ? "rework" : "blocked"; check.evidence = verdict.evidence;
 				const source = (await tx.doc(Results, controller, check.sourceResultId, null)).result;
 				const refusal = verdict.verdict === "accept" ? completionRefusal(board, item, source, verdict.evidence, config, changes) : undefined;
-				if (refusal) { check.status = "blocked"; check.evidence = refusal; item.status = "blocked"; item.notes.push(refusal); }
-				else if (source) recordReview(item, source, verdict.verdict, verdict.evidence, at);
+				if (refusal) {
+					check.status = "blocked"; check.evidence = refusal; item.status = "blocked"; item.notes.push(refusal);
+					appendBoardMessage(board, { controllerId: String(controller), taskId: item.id, from: `reviewer:${check.member}`, to: item.id, kind: "blocker", text: refusal, at });
+				} else if (source) {
+					recordReview(item, source, verdict.verdict, verdict.evidence, at);
+					if (verdict.verdict !== "accept") {
+						appendBoardMessage(board, { controllerId: String(controller), taskId: item.id, from: `reviewer:${check.member}`, to: item.id, kind: verdict.verdict === "rework" ? "review" : "blocker", text: verdict.evidence, at });
+					}
+				}
 				item.updatedAt = at;
+			}
+			// ---- 对抗测试阶段（Challenger）：在最终通过前攻击边界输入与不变式 ----
+			if (item.challenge?.status === "running") {
+				const ch = item.challenge;
+				const job = ch.jobId ? jobs.jobs[ch.jobId] : undefined;
+				if (job?.status === "running") { waiting = true; continue; }
+				const report = job ? (await tx.doc(Results, controller, `dispatch:${job.piTask}`, null)).result : null;
+				if (item.latestResult !== ch.sourceResultId || item.status !== "review") {
+					ch.status = "failed"; ch.evidence = "交付版本或任务状态已变化，旧对抗测试作废。"; continue;
+				}
+				if (ch.sourceChangeId && changes.get(ch.sourceChangeId)?.head !== ch.sourceHead) {
+					ch.status = "failed"; ch.evidence = "代码版本已变化，对抗测试作废。"; item.status = "blocked"; item.notes.push(ch.evidence);
+					appendBoardMessage(board, { controllerId: String(controller), taskId: item.id, from: `challenger:${ch.member}`, to: item.id, kind: "blocker", text: ch.evidence, at });
+					continue;
+				}
+				const verdict = job?.status === "done" && report?.status === "done" ? checkerVerdict(report.text, ch.sourceResultId) : undefined;
+				if (report) ch.resultId = report.id;
+				const chChange = job?.changeId ? changes.get(job.changeId) : undefined;
+				if (!verdict || chChange && (chChange.head !== chChange.base || !!chChange.message)) {
+					ch.status = "failed";
+					ch.evidence = !verdict ? "对抗测试失败或缺少绑定当前交付的 JSON 裁决，需人工处理。" : "对抗测试成员越界修改了被测代码，结论作废。";
+					item.status = "blocked"; item.notes.push(ch.evidence); item.updatedAt = at;
+					appendBoardMessage(board, { controllerId: String(controller), taskId: item.id, from: `challenger:${ch.member}`, to: item.id, kind: "blocker", text: ch.evidence, at });
+					continue;
+				}
+				ch.evidence = verdict.evidence;
+				const source = (await tx.doc(Results, controller, ch.sourceResultId, null)).result;
+				if (verdict.verdict === "accept") {
+					ch.status = "passed";
+					appendBoardMessage(board, { controllerId: String(controller), taskId: item.id, from: `challenger:${ch.member}`, to: item.id, kind: "review", text: `对抗测试通过：${verdict.evidence}`, at });
+					if (!item.reviewer) {
+						const refusal = completionRefusal(board, item, source, verdict.evidence, config, changes);
+						if (refusal) {
+							ch.status = "blocked"; ch.evidence = refusal; item.status = "blocked"; item.notes.push(refusal);
+							appendBoardMessage(board, { controllerId: String(controller), taskId: item.id, from: `challenger:${ch.member}`, to: item.id, kind: "blocker", text: refusal, at });
+						} else if (source) {
+							recordReview(item, source, "accept", verdict.evidence, at);
+						}
+					}
+					item.updatedAt = at;
+				} else {
+					ch.status = verdict.verdict === "rework" ? "rework" : "blocked";
+					if (source) recordReview(item, source, verdict.verdict, `对抗测试发现边界缺陷：${verdict.evidence}`, at);
+					appendBoardMessage(board, { controllerId: String(controller), taskId: item.id, from: `challenger:${ch.member}`, to: item.id, kind: verdict.verdict === "rework" ? "review" : "blocker", text: `对抗测试发现缺陷：${verdict.evidence}`, at });
+					item.updatedAt = at;
+				}
+			}
+			if (item.status === "review" && item.challenger && item.latestResult && !item.activeDispatch && item.challenge?.sourceResultId !== item.latestResult) {
+				const source = (await tx.doc(Results, controller, item.latestResult, null)).result;
+				const member = item.challenger.member;
+				if (!source || source.status !== "done" || member === source.member || !available.has(member)) {
+					item.status = "blocked"; item.notes.push("对抗测试（Challenger）未启动：交付未成功、测试员与执行者相同或成员不可用。"); continue;
+				}
+				const effectiveChanges = effectiveTaskChanges(changes, item.changes);
+				const changeId = item.lastAttempt?.changeId ?? effectiveChanges.at(-1) ?? item.changes.at(-1);
+				const changed = changeId ? changes.get(changeId) : undefined;
+				if (changeId && (!changed || changed.status === "dropped" || changed.message)) {
+					item.status = "blocked"; item.notes.push("原交付代码副本不存在、已丢弃或提交未成功，未启动对抗测试。"); continue;
+				}
+				if (effectiveChanges.length > 1) {
+					item.status = "blocked"; item.notes.push("交付涉及多个未集成活动代码分支，需要联合集成后再进行对抗测试。"); continue;
+				}
+				if (changed?.files.length && (config.agents[member]?.workspace === "none" || !config.isolation.enabled)) {
+					item.status = "blocked"; item.notes.push("代码对抗测试需要启用隔离且成员可读取独立工作区。"); continue;
+				}
+				if (changed?.files.length && item.scope && checkFilesScope(changed.files, item.scope).length) {
+					item.status = "blocked"; item.notes.push(`交付代码违反任务路径契约（${formatScopeSummary(item.scope)}），未进入对抗测试。`); continue;
+				}
+				const preDiff = changed?.files.length ? inlineDiffForReview(changed.root, changes.range(changed)[0], changed.head) : undefined;
+				const testSnapshot = changed?.files.length ? collectReadOnlyTestSnapshot(changed.path) : undefined;
+				const chunkCount = Math.max(1, Math.ceil(source.text.length / 8000));
+				const inputs = changed?.files.length ? [] : Array.from({ length: chunkCount }, (_, index) => ({ result_id: source.id, offset: index * 8000, limit: 8000 }));
+				const summary = changed?.files.length
+					? `\n代码改动 #${changed.id}（共 ${changed.files.length} 个文件，+${changed.add} -${changed.del}）：${preDiff ? `\n\`\`\`diff\n${preDiff.text}\n\`\`\`` : ""}${testSnapshot ? `\n\n【只读测试实跑快照】\n${testSnapshot}` : ""}`
+					: "";
+				const args: DispatchArgs = {
+					task: `对抗测试（Challenger）任务 ${item.id}：${item.title}。你的职责不是附和执行者，而是主动构造极端/边界/异常/并发/单位混淆反例去推翻实现。\n验收标准：${item.acceptance ?? "逐条验证边界条件、参数校验与异常行为"}${summary}\n请严格只读核查真实实现与测试反例；发现可复现漏洞即判 rework 并写出清晰复现条件；全部边界健壮则判 accept。仅输出单行 JSON：{"verdict":"accept|rework|block","result_id":"${source.id}","evidence":"具体边界验证结论或可复现反例"}。`,
+					...(inputs.length ? { inputs } : {}),
+					...(changed?.files.length ? { based_on: changed.id, readonly: true } : { readonly: true }),
+					...(item.challenger.model ? { model: item.challenger.model } : {}),
+				};
+				const job = await enqueue(tx, controller, `challenger:${item.id}:${source.id}`, member, args, item.challenger.model);
+				item.challenge = { sourceResultId: source.id, member, status: "running", jobId: job.id, at, ...(changed?.files.length ? { sourceChangeId: changed.id, sourceHead: changed.head } : {}) };
+				item.workflowJobs ??= []; item.workflowJobs.push({ jobId: job.id, kind: "review", sourceResultId: source.id });
+				board.updatedAt = at;
+				return true;
 			}
 			if (item.status === "review" && item.reviewer && item.latestResult && !item.activeDispatch && !item.checksByMember?.some((entry) => entry.sourceResultId === item.latestResult)) {
 				const source = (await tx.doc(Results, controller, item.latestResult, null)).result;
@@ -176,18 +415,63 @@ export function createTaskWorkflow(deps: DispatchDeps, available: Set<string>, e
 				item.checksByMember ??= []; item.checksByMember.push({ sourceResultId: source.id, member, status: "running", jobId: job.id, at, ...(changed?.files.length ? { sourceChangeId: changed.id, sourceHead: changed.head } : {}) });
 				item.workflowJobs ??= []; item.workflowJobs.push({ jobId: job.id, kind: "review", sourceResultId: source.id }); board.updatedAt = at; return true;
 			}
-			if (!item.automation || !taskReadiness(board, item).ready) { if (item.reviewer && item.status === "doing") waiting = true; continue; }
+			if (!item.automation || !taskReadiness(board, item).ready) { if ((item.reviewer || item.challenger) && item.status === "doing") waiting = true; continue; }
 			if (item.reviewer && item.automation.member === item.reviewer.member) { item.status = "blocked"; item.notes.push("执行者和独立复核者不能相同。"); continue; }
+			if (item.challenger && item.automation.member === item.challenger.member) { item.status = "blocked"; item.notes.push("执行者和对抗测试员不能相同。"); continue; }
 			if (!available.has(item.automation.member)) { item.status = "blocked"; item.notes.push("自动执行成员不可用；请检查 /agents 后人工恢复。"); continue; }
 			if (item.dispatches.length && item.review?.verdict !== "rework") continue;
 			let args: DispatchArgs;
 			if (item.dispatches.length) {
-				const reworks = item.checksByMember?.filter((entry) => entry.status === "rework").length ?? 0;
-				if (!reworks || reworks > item.automation.maxReworks) { item.status = "blocked"; item.notes.push("独立复核返工次数已达上限，保留证据交给人工处理。"); continue; }
-				try {
-					const prepared = await prepareRecovery(tx, controller, config, changes, { id: item.id, action: "resume", note: `独立复核要求返工：${item.review!.evidence}\n请针对上述具体缺口精准修复，并在工作区运行一条不含分号 ; 与管道符的单条命令（如 node --test <目标测试文件> 或 node --check <文件>）确认后立即交付。` }, `workflow-rework:${item.id}:${item.latestResult}`, at);
-					if (!prepared.dispatch) continue; args = prepared.dispatch;
-				} catch (error) { item.status = "blocked"; item.notes.push(`自动返工未启动：${error instanceof Error ? error.message : String(error)}`); continue; }
+				const prevReworks = item.recoveries?.filter((r) => r.id.startsWith(`workflow-rework:${item.id}:`)).length ?? 0;
+				const hasReworkCause = (item.checksByMember?.some((e) => e.status === "rework") ?? false) || item.challenge?.status === "rework";
+				const loopStalled = detectWorkflowStalls(board, jobs, String(controller), at).some((s) => s.kind === "loop" && s.taskId === item.id);
+				const needsEscalate = hasReworkCause && (prevReworks >= item.automation.maxReworks || loopStalled);
+				if (needsEscalate && item.automation.escalateTo && !item.escalated && available.has(item.automation.escalateTo.member) && item.automation.escalateTo.member !== item.reviewer?.member && item.automation.escalateTo.member !== item.challenger?.member) {
+					const esc = item.automation.escalateTo;
+					const fromMember = item.automation.member;
+					try {
+						const prepared = await prepareRecovery(
+							tx,
+							controller,
+							config,
+							changes,
+							{
+								id: item.id,
+								action: "reassign",
+								member: esc.member,
+								note: `Monitor 自动升档接管（原成员 ${fromMember} ${loopStalled ? "陷入重复返工循环" : "返工次数已达上限"}）：${item.review!.evidence}\n请基于原代码改动精准修复并验证后交付。`,
+							},
+							`workflow-escalate:${item.id}:${item.latestResult}`,
+							at,
+						);
+						if (!prepared.dispatch) continue;
+						args = { ...prepared.dispatch, ...(esc.model ? { model: esc.model } : {}) };
+						item.escalated = { from: fromMember, to: esc.member, ...(esc.model ? { model: esc.model } : {}), reason: (item.review?.evidence ?? "rework loop").slice(0, 200), at };
+						item.automation = { ...item.automation, member: esc.member, ...(esc.model ? { model: esc.model } : {}) };
+						appendBoardMessage(board, {
+							controllerId: String(controller),
+							taskId: item.id,
+							from: "monitor",
+							to: item.id,
+							kind: "handoff",
+							text: `自动升档接管：${fromMember} → ${esc.member}${esc.model ? `/${esc.model}` : ""}（保留原分支修复缺陷）`,
+							at,
+						});
+					} catch (error) {
+						item.status = "blocked";
+						item.notes.push(`Monitor 自动升档未启动：${error instanceof Error ? error.message : String(error)}`);
+						continue;
+					}
+				} else if (!hasReworkCause || prevReworks >= item.automation.maxReworks) {
+					item.status = "blocked";
+					item.notes.push("独立复核/对抗测试返工次数已达上限，保留证据交给人工处理。");
+					continue;
+				} else {
+					try {
+						const prepared = await prepareRecovery(tx, controller, config, changes, { id: item.id, action: "resume", note: `独立复核要求返工：${item.review!.evidence}\n请针对上述具体缺口精准修复，并在工作区运行一条不含分号 ; 与管道符的单条命令（如 node --test <目标测试文件> 或 node --check <文件>）确认后立即交付。` }, `workflow-rework:${item.id}:${item.latestResult}`, at);
+						if (!prepared.dispatch) continue; args = prepared.dispatch;
+					} catch (error) { item.status = "blocked"; item.notes.push(`自动返工未启动：${error instanceof Error ? error.message : String(error)}`); continue; }
+				}
 			} else {
 				const dependencies = item.deps.map((id) => board.tasks[id]!);
 				if (dependencies.length > 8 || dependencies.some((dependency) => !dependency.latestResult || (dependency.controllerId ?? dependency.lastAttempt?.controllerId ?? String(controller)) !== String(controller))) { item.status = "blocked"; item.notes.push("自动交接需要最多 8 个同总控且有交付引用的前置结果；请拆分任务或显式交接，未静默省略依赖。"); continue; }
@@ -243,6 +527,17 @@ export function createTaskWorkflow(deps: DispatchDeps, available: Set<string>, e
 				});
 			}
 		}
+		const stalls = detectWorkflowStalls(board, jobs, String(controller), at);
+		if (stalls.length) {
+			const wfState = (await tx.doc(Workflow)).controllers[String(controller)] ??= {};
+			const stallKey = createHash("sha1").update(JSON.stringify(stalls.map((s) => [s.kind, s.taskId, s.jobId ?? ""]))).digest("hex").slice(0, 16);
+			if (wfState.stallKey !== stallKey) {
+				wfState.stallKey = stallKey;
+				for (const st of stalls.slice(0, 3)) {
+					appendBoardMessage(board, { controllerId: String(controller), taskId: st.taskId, from: "monitor", to: st.taskId, kind: "blocker", text: `[${st.kind}] ${st.detail}`, at });
+				}
+			}
+		}
 		return progressed || waiting;
 	}
 	const task = defineTask<{ controller: string }, { phase: "scan" }, { stopped: boolean }>({
@@ -275,7 +570,7 @@ export function createTaskWorkflow(deps: DispatchDeps, available: Set<string>, e
 	});
 	return { task, async ensure(tx: Tx, controller: ConversationId) {
 		const board = await tx.doc(Board);
-		if (!Object.values(board.tasks).some((item) => own(item, String(controller)) && (item.automation && ["todo", "doing"].includes(item.status) || item.reviewer && ["doing", "review"].includes(item.status) || item.checksByMember?.some((check) => check.status === "running")))) return;
+		if (!Object.values(board.tasks).some((item) => own(item, String(controller)) && (item.automation && ["todo", "doing"].includes(item.status) || (item.reviewer || item.challenger) && ["doing", "review"].includes(item.status) || item.checksByMember?.some((check) => check.status === "running") || item.challenge?.status === "running"))) return;
 		const state = await tx.doc(Workflow), previous = state.controllers[String(controller)];
 		if (previous?.paused) return;
 		const existing = previous?.taskId ? await tx.task(Number(previous.taskId) as TaskId) : undefined;

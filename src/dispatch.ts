@@ -562,6 +562,8 @@ export async function runDispatch(kind: AgentKind, command: string[], deps: Disp
 				instructions: memberInstructions(kind, agent.api, config.workdir, adapter.label, agent, config.collaboration?.instructions, readonlyMode, fastPath),
 				scope: taskScope,
 				readonly: readonlyMode,
+				...(args.task_id ? { taskId: args.task_id } : {}),
+				controllerId: String(io.conversationId),
 				io,
 				timeoutMs: agent.timeoutMinutes * 60_000,
 				onSession: noteSession,

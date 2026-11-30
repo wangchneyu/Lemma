@@ -9,7 +9,7 @@ import { restoreControllerModel } from "./model-selection.ts";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { registerApiMembers } from "./api-member.ts";
-import { Board, ProjectFiles } from "./board.ts";
+import { appendBoardMessage, Board, buildMilestoneHandoff, ProjectFiles, type BoardState } from "./board.ts";
 import { ChangeStore } from "./changes.ts";
 import { RunBudget } from "./dispatch.ts";
 import { JobHub } from "./jobs.ts";
@@ -27,6 +27,8 @@ export interface App {
 	repairIntegration: ReturnType<typeof createLocalAgentsExtension>["integrations"]["startRepair"];
 	cancelIntegration: ReturnType<typeof createLocalAgentsExtension>["integrations"]["cancel"];
 	workflow(action: "status" | "pause" | "resume", context: Context): Promise<{ paused: boolean }>;
+	handoff(reason?: string, opts?: { autoContinue?: boolean }, context?: Context): Promise<{ path: string; summary: string }>;
+	checkAutoHandoff(turns: number, opts?: { autoContinue?: boolean; minIntervalMs?: number }, context?: Context): Promise<{ triggered: boolean; path?: string; threshold: number }>;
 	recoverTask: ReturnType<typeof createLocalAgentsExtension>["recover"];
 	fastDispatch: ReturnType<typeof createLocalAgentsExtension>["fastDispatch"];
 	/** 可选交互终端确认回调：供 request_apply 弹出同意合并确认 */
@@ -181,6 +183,34 @@ export async function openApp(
 		if (!["applied", "dropped"].includes(changes.get(record.id)?.status ?? "")) try { changes.upsert(record); } catch { writeLine("集成状态已保存，改动索引暂时无法导出。"); }
 	}
 	if (!options.readOnly) await harness.commit((tx) => ensureWorkflow(tx, root.id), context);
+	let lastAutoHandoffAt = 0;
+	const doHandoff = async (reason?: string, opts?: { autoContinue?: boolean }, ctx = BACKGROUND_CONTEXT) => {
+		const boardBefore = (await harness.snapshot(Board, ctx)) as BoardState | undefined;
+		const md = buildMilestoneHandoff(project.goal(), boardBefore, String(root.id), reason);
+		const { path } = project.writeHandoff(md);
+		await harness.commit(async (tx) => {
+			const doc = await tx.doc(Board);
+			appendBoardMessage(doc, {
+				controllerId: String(root.id),
+				from: "sentinel",
+				to: "all",
+				kind: "handoff",
+				text: reason?.trim() || "Sentinel 阶段接力：已保留分工与成果并重置总控上下文。",
+				at: Date.now(),
+			});
+			doc.updatedAt = Date.now();
+		}, ctx);
+		const boardAfter = (await harness.snapshot(Board, ctx)) as BoardState | undefined;
+		if (boardAfter) try { project.writeAssign(boardAfter); } catch {}
+		await root.reset(undefined, ctx);
+		if (opts?.autoContinue) {
+			await root.submit(
+				{ type: "input", content: `【里程碑阶段接力】旧上下文已重置，以下是最新的固化简报，请接续推进：\n\n${md}` },
+				ctx,
+			);
+		}
+		return { path, summary: md };
+	};
 	return { harness, root, agents, changes, project, jobs, proxy,
 		get confirmApply() { return confirmApply; },
 		set confirmApply(fn) { confirmApply = fn; },
@@ -191,6 +221,20 @@ export async function openApp(
 			if (action === "resume") await ensureWorkflow(tx, root.id);
 		}, context);
 		harness.resume(); return { paused: action === "pause" };
+	}, handoff: doHandoff, async checkAutoHandoff(turns, opts, ctx = BACKGROUND_CONTEXT) {
+		const maxTurns = config.orchestrator.maxTurns ?? 40;
+		const threshold = Math.max(8, Math.floor(maxTurns * 0.75));
+		const now = Date.now();
+		const minInterval = opts?.minIntervalMs ?? 5 * 60_000;
+		if (turns < threshold || (lastAutoHandoffAt > 0 && now - lastAutoHandoffAt < minInterval)) {
+			return { triggered: false, threshold };
+		}
+		const board = (await harness.snapshot(Board, ctx)) as BoardState | undefined;
+		const hasPending = Object.values(board?.tasks ?? {}).some((t) => (!t.controllerId || t.controllerId === String(root.id)) && ["todo", "doing", "review", "blocked"].includes(t.status));
+		if (!hasPending) return { triggered: false, threshold };
+		lastAutoHandoffAt = now;
+		const out = await doHandoff(`轮次达到 ${turns}/${maxTurns}（自动阶段接力）`, { autoContinue: opts?.autoContinue !== false }, ctx);
+		return { triggered: true, path: out.path, threshold };
 	}, prepareMembers(next) {
 		const prepared = createLocalAgentsExtension(next, changes, project, jobs, getConfirmApply, proxy);
 		return () => {
