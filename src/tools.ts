@@ -453,7 +453,7 @@ function createBoardTools(config: AppConfig, project: ProjectFiles, changes: Cha
 					obj({
 						title: str({ description: "任务标题，一句话" }),
 						acceptance: opt(str({ description: "验收标准：做到什么程度算完成，尽量可检验（比如测试通过、接口可调用）" })),
-						checks: opt(arr(obj({ name: str(), kind: oneOf(["contains", "json_exists", "json_equals"]), path: opt(str()), value: opt(str({ description: "contains 用文本；json_equals 用 JSON 文本" })) }), { maxItems: 20 })),
+						checks: opt(arr(obj({ name: str(), kind: oneOf(["contains", "json_exists", "json_equals"]), path: opt(str()), value: opt(str({ description: "contains 用文本；json_equals 用 JSON 文本" })) }), { maxItems: 20, description: "可选：仅对成员的文本汇报做字面/JSON 校验（不检查代码仓库文件）；编码任务请留空，改用 acceptance + reviewer / 测试验收，切勿把函数签名或代码片段填入 contains" })),
 						mode: opt(modeSchema),
 						role: opt(str({ description: "角色" })),
 						owner: opt(str({ description: "指定成员：claude / codex / gemini；不填按角色" })),
@@ -931,7 +931,7 @@ export function createLocalAgentsExtension(
 						"2. 项目级、多步骤的任务：先用 plan_tasks 拆解，每项写清楚验收标准、角色、依赖；然后按依赖顺序派工，互不依赖的任务同时派。",
 						"3. 派工时传 task_id：成员会同时拿到项目目标、这项任务和分工全貌，知道自己在全局里的位置。",
 						"4. 选模型：按任务难度传 model。简单、机械的活用［经济］，日常开发用［标准］，复杂设计、跨模块改动、疑难问题才用［强力］。不确定就不传，用默认（角色配置里写了模型的优先用它）。",
-						"5. 成员完成后任务会变成「待验收」：用 review_task 对最新 result_id 检查、accept、rework 或 block，并写明证据。预设 checks 会对完整结果计算，不通过不能完成；规则只验证格式和显式字段，不证明事实。首次派工后标准锁定，不能降低标准绕过失败。",
+						"5. 成员完成后任务会变成「待验收」：用 review_task 对最新 result_id 检查、accept、rework 或 block，并写明证据。预设 checks 仅对成员文本汇报计算（不检查代码文件），不通过不能完成；编码任务请勿把函数签名或代码片段放进 checks（容易误拦已通过测试的代码），改用 acceptance 配合独立复核/测试验收。首次派工后标准锁定，不能降低标准绕过失败。",
 						"5a. 跨成员交接使用 ask_* 的 inputs，按 result_id、offset、limit（默认且单段上限 8000）交付原文片段；若交付超过 8000 字且有后续偏移，必须在 inputs 中追加多段切片（如 offset:8000）或先用 read_result 读完需求契约全文，严禁只交接前一段让下游靠猜测实现。有依赖的任务必须等前置任务验收完成才能派工。业务工具 POST 失败时可能已在远端生效，先核对状态，不自动重试。",
 						"5b. 优先复用同一任务已验收结果及可信证据；结构化交接优先 inputs.field，只送必要字段。资料过期、来源冲突或任务要求独立核查时才重查，并说明原因；不要用未经核验的缓存替代独立审查。",
 						"5c. 受阻或被取消后，用 recover_task inspect 查清失败依据；resume 续接原成员、supply 补资料、reassign 换人。按返回的 dispatch 参数调用对应 ask_*，只修失败部分；不重跑已验收前置任务，不降低验收标准。恢复同一任务不要重复 plan_tasks。",

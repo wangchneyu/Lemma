@@ -33,14 +33,14 @@
 <text x="504" y="242" fill="#58a6ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">Lemma Flash 经济版</text>
 <text x="918" y="242" fill="#58a6ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" text-anchor="end">全集 69% · 成本砍 75%</text>
 <rect x="504" y="252" width="234" height="12" rx="4" fill="#21262d"/>
-<rect x="504" y="252" width="174" height="12" rx="4" fill="#58a6ff"/>
-<text x="748" y="262" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600">275k · $0.0410 · 130.7s</text>
+<rect x="504" y="252" width="159" height="12" rx="4" fill="#58a6ff"/>
+<text x="748" y="262" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600">252k · $0.0364 · 82.1s</text>
 <text x="504" y="312" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">Lemma Pro 旗舰版</text>
 <text x="918" y="312" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" text-anchor="end">多模块 100% · 全集 85%</text>
 <rect x="504" y="322" width="234" height="12" rx="4" fill="#21262d"/>
 <rect x="504" y="322" width="234" height="12" rx="4" fill="#3fb950"/>
 <text x="748" y="332" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600">371k · $0.1661 · 226.5s</text>
 <rect x="24" y="394" width="912" height="70" rx="8" fill="#122119" stroke="#254932"/>
-<text x="42" y="420" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="700">✓ 13 题全压测总账：Pro 旗舰版 $1.2387 (85% 通过)  |  Flash 经济版 $0.3841 (69% 通过 · 总费用再省 69%)</text>
+<text x="42" y="420" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="700">✓ 13 题全压测总账：Pro 旗舰版 $1.2387 (85% 通过)  |  Flash 经济版 $0.3771 (92% 通过 · 总费用再省 70%)</text>
 <text x="42" y="444" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12">✓ 简单单文件比朴素多 Agent 省 98% Token；上下文中继压缩 (bench:context)：输入 Token 8015 → 4463 (-44.3%)</text>
 </svg>

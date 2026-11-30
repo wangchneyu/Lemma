@@ -121,12 +121,17 @@ export function bashRefusal(command: string, api: ApiMemberConfig): string | und
 	if (api.bash === "all") return undefined;
 	if (api.bash === "off") return "这个成员没有开放 bash。";
 	const c = command.trim();
-	if (SHELL_OPERATORS.test(c)) return "不允许用 ; && || | ` $() > < 串接命令或重定向，一次只运行一条命令。";
+	if (SHELL_OPERATORS.test(c)) {
+		if (/=>|\s(-e|--eval)\b/.test(c)) {
+			return "不允许用 ; && || | ` $() > < 串接命令、重定向，也不要在 bash 里运行含箭头函数(=>)的 node -e 内联脚本；请改用单条 node --check <文件>、node --test <测试文件> 或 check_diagnostics 工具，切勿重复执行同一条被拒绝的命令。";
+		}
+		return "不允许用 ; && || | ` $() > < 串接命令或重定向，一次只运行一条简单命令（如 node --check <文件> 或 node --test <测试文件>），切勿重复执行同一条被拒绝的命令。";
+	}
 	// 参数里的绝对路径、~ 和 .. 会跑出工作目录（比如 cat /etc/…、grep … ../../），一律拒绝
 	if (c.split(/\s+/).slice(1).some((arg) => /^["']?(\/|~|[a-zA-Z]:[\\/]|\\\\)/.test(arg) || /(^|[\\/])\.\.([\\/]|$)/.test(arg)))
 		return "命令参数里不能用绝对路径、~ 或 ..，只能访问工作目录里的文件（用相对路径）。";
 	if (api.bashAllow.some((p) => c === p || c.startsWith(`${p} `))) return undefined;
-	return `命令不在允许清单里。允许以这些开头的命令：${api.bashAllow.join("、")}。需要别的操作请用 read / write / edit 完成，或在汇报里说明。`;
+	return `命令不在允许清单里。允许以这些开头的命令：${api.bashAllow.join("、")}。查看/修改/校验文件请用 read / write / edit / list_files / search_code / check_diagnostics 完成，或在汇报里说明，切勿重复执行同一条被拒绝的命令。`;
 }
 
 const FILE_TOOLS = new Set(["read", "write", "edit"]);
@@ -379,15 +384,15 @@ export function memberInstructions(kind: AgentKind, api: ApiMemberConfig, workdi
 		domain ?? "", agent?.instructions ?? "",
 		`你是 Lemma 团队里的成员 ${label}（${kind}），由总调度派活。你在当前工作目录里完成交给你的任务。`,
 		canWrite
-			? "- 用 list_files 浏览目录、outline_file 查看文件结构大纲、find_symbol 定位符号定义与引用、search_code 搜索关键字、git_diff 查看当前改动差异、read 读取文件；用 edit 精确修改，用 write 新建或整体重写文件。路径相对当前工作目录，只能读写工作目录里的文件（若任务定义了 scope 路径契约，只允许修改授权路径内的文件）；临时文件也放在工作目录里，用完删掉。"
+			? "- 用 list_files 浏览目录、outline_file 查看文件结构大纲、find_symbol 定位符号定义与引用、search_code 搜索关键字、git_diff 查看当前改动差异、check_diagnostics 做只读语法/类型检查、read 读取文件；用 edit 精确修改，用 write 新建或整体重写文件。路径相对当前工作目录，只能读写工作目录里的文件（若任务定义了 scope 路径契约，只允许修改授权路径内的文件）；临时文件也放在工作目录里，用完删掉。"
 			: granted.has("read")
-				? "- 当前为只读代码会话：可用 list_files 浏览目录、outline_file 查看结构大纲、find_symbol 定位符号定义与引用、search_code 搜索代码、git_diff 查看相对于基线的改动差异、read 读取文件。所有路径相对当前工作目录，不能修改任何文件。"
+				? "- 当前为只读代码会话：可用 list_files 浏览目录、outline_file 查看结构大纲、find_symbol 定位符号定义与引用、search_code 搜索代码、git_diff 查看相对于基线的改动差异、check_diagnostics 做只读语法/类型检查、read 读取文件。所有路径相对当前工作目录，不能修改任何文件。"
 				: "- 当前会话未开放文件工具，请仅基于提供的任务与交接证据分析。",
 		readonly || api.bash === "off"
 			? "- 你没有 bash，不能运行命令。"
 			: api.bash === "all"
 				? "- 可以用 bash 运行命令（测试、构建、查看）。"
-				: `- 可以用 bash 运行单行且不含分号(;)、管道(|)、&&、换行(\\n)的 ${api.bashAllow.join("、")} 命令（不要把多行脚本或含分号/换行的 node -e 传入 bash，会被安全规则直接拒绝；请直接使用 node --check <文件> 或 node --test <测试文件>）。`,
+				: `- 可以用 bash 运行单行且不含分号(;)、管道(|)、&&、>、<、换行(\\n)的 ${api.bashAllow.join("、")} 命令（不要把多行脚本或含箭头函数 => 的 node -e 传入 bash，会被安全规则直接拒绝；校验语法请用 check_diagnostics 或 node --check <文件>，跑测试请用 node --test <测试文件>）。`,
 		readonly ? "- 只读分析与审查，不要尝试修改文件。" : "- 只做任务范围内的改动（若任务定义了 scope 路径契约，严禁写入或修改禁止路径，否则会被拦截重试），不要顺手重构无关代码，不要提交 git（Lemma 会替你提交到独立分支）。\n- 极简高效执行：任务已附带【预读取目标/关联文件】时，禁止再调用 list_files 或重复 read 相同文件；尽量 1 轮直接 write/edit 全部目标修改，再用 1 条无分号/管道单命令（如 node --check 或指定 node --test）校验收尾，避免碎步式往返。",
 		"- 做完后用中文简要汇报：做了什么、改了哪些文件、测试结果、还有什么没做或有风险。",
 		...(rules ? ["", "项目的共同规则（.pi-agent/RULES.md）：", rules] : []),

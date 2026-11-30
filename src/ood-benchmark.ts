@@ -595,6 +595,15 @@ export async function runOodBenchmark(options: {
 				} else {
 					const submission = await app.root.submit({ type: "input", content: promptVerbatim }, BACKGROUND_CONTEXT);
 					await submission.wait(runCtx);
+					if (tier >= 2 && arm === "lemma-adaptive" && budget.blindWaitMs > 0) {
+						const blindDeadline = Date.now() + budget.blindWaitMs;
+						while (Date.now() < blindDeadline && !controller.signal.aborted) {
+							const snap = (await app.harness.snapshot(Board, BACKGROUND_CONTEXT)) as BoardState | undefined;
+							const autoTasks = Object.values(snap?.tasks ?? {}).filter((t) => Boolean(t.automation) && t.status !== "dropped");
+							if (!autoTasks.length || autoTasks.every((t) => t.status === "done" || t.status === "blocked")) break;
+							await new Promise((r) => setTimeout(r, 80));
+						}
+					}
 					if (arm !== "single") {
 						const allChanges = app.changes.list();
 						const intChange = allChanges.find((c) => c.integration?.status === "passed");

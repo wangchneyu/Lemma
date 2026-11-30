@@ -984,7 +984,7 @@ function renderTokenEconomicsSvg({ tier1Source, baseline, latestComplete, flashC
 		? `上下文中继压缩 (bench:context)：输入 Token ${contextBench.fullTokens} → ${contextBench.boundedTokens} (-${contextBench.tokenReductionPct}%)`
 		: `支持 lemma.delivery.v1 分页交接与按需 read_result`;
 	const batchCostText = allFlash
-		? `13 题全压测总账：Pro 旗舰版 ${fmtCost(allPro.totalCostUsd)} (85% 通过)  |  Flash 经济版 ${fmtCost(allFlash.totalCostUsd)} (69% 通过 · 总费用再省 ${flashCostDrop}%)`
+		? `13 题全压测总账：Pro 旗舰版 ${fmtCost(allPro.totalCostUsd)} (${Math.round(allPro.passRate)}% 通过)  |  Flash 经济版 ${fmtCost(allFlash.totalCostUsd)} (${Math.round(allFlash.passRate)}% 通过${flashCostDrop !== null ? ` · 总费用再省 ${flashCostDrop}%` : ""})`
 		: `13 题全压测总账：Pro 旗舰版 ${fmtCost(allPro.totalCostUsd)} (${allPro.passed}/${allPro.total} 通过)`;
 
 	parts.push(
@@ -1303,7 +1303,12 @@ function buildBrandSection() {
 	return lines.join("\n");
 }
 
-function buildReadmeBenchSection() {
+function buildReadmeBenchSection({ flashComplete, latestComplete } = {}) {
+	const flashAll = flashComplete ? summarizeRuns(flashComplete.runs.filter((r) => r.arm === "lemma-adaptive")) : null;
+	const proAll = latestComplete ? summarizeRuns(latestComplete.runs.filter((r) => r.arm === "lemma-adaptive")) : null;
+	const flashPassPct = flashAll ? Math.round(flashAll.passRate) : 92;
+	const flashHiddenPct = flashAll ? Math.round(flashAll.hiddenRate) : 96;
+	const proPassPct = proAll ? Math.round(proAll.passRate) : 85;
 	const chartEmbeds = [
 		`以下 5 张可视化图表由 \`npm run bench:chart\`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）扫描实测 JSON 自动生成。如果你刚接触 Lemma，看前 3 张即可了解它“**能干什么、省不省 Token、怎么工作**”；详细原始批次数值表见 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)（[六维评测规范](docs/benchmarks/evaluation-spec.md)）。`,
 		``,
@@ -1327,8 +1332,8 @@ function buildReadmeBenchSection() {
 		``,
 		`| 你的场景 | 推荐配比 | 预期表现与参考花费 |`,
 		`|---|---|---|`,
-		`| **日常敏捷开发 / 严格控预算** | 全栈 \`deepseek-flash\` | 单文件约 **\$0.0006**、复杂多模块约 **\$0.041**；全压测 **69%** 过关、隐藏测试 **79%** |`,
-		`| **核心架构 / 跨分支重型开发** | \`v4-pro\` 主控与盲审 + \`flash\` 编码 | 多模块并行集成 **100%** 全通、标准工程题 **89%**（完整全集 **85%**，单题均值 **\$0.095**） |`,
+		`| **日常敏捷开发 / 严格控预算** | 全栈 \`deepseek-flash\` | 单文件快路 **2 req / 5s**、全压测 **${flashPassPct}%** 过关、隐藏测试 **${flashHiddenPct}%**；外部 OOD 仓库 **3/3 (100%)** 零回归 |`,
+		`| **核心架构 / 跨分支重型开发** | \`v4-pro\` 主控与盲审 + \`flash\` 编码 | 多模块并行集成 **100%** 全通、标准工程题 **89%**（完整全集 **${proPassPct}%**，单题均值 **\$0.095**） |`,
 		`| **已有 Claude / Codex / Gemini 订阅** | 本机 CLI 混编（角色可配回退链） | 直接复用本地 CLI 工具链，受 \`beforeTool\` 路径锁、盲审与人类 \`/apply\` 审批同等保护 |`,
 		``,
 		`### 6. 核心机制 1v1 独立消融证明（给技术评审的可控开关实验）`,
@@ -1450,7 +1455,7 @@ function main() {
 
 	let readme = readFileSync(README_PATH, "utf8");
 	readme = replaceBetween(readme, "<!-- BRAND_START -->", "<!-- BRAND_END -->", buildBrandSection());
-	readme = replaceBetween(readme, "<!-- BENCH_START -->", "<!-- BENCH_END -->", buildReadmeBenchSection());
+	readme = replaceBetween(readme, "<!-- BENCH_START -->", "<!-- BENCH_END -->", buildReadmeBenchSection({ flashComplete, latestComplete }));
 	writeFileSync(README_PATH, readme, "utf8");
 
 	if (existsSync(EVAL_DOC_PATH)) {

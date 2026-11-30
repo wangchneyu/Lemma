@@ -63,15 +63,15 @@
 <rect x="24" y="330" width="912" height="44" rx="6" fill="#122119" stroke="#254932"/>
 <rect x="24" y="334" width="3" height="36" rx="1.5" fill="#58a6ff"/>
 <text x="38" y="348" fill="#58a6ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">Lemma 经济高速版 [Flash 全集 13 题]</text>
-<text x="38" y="364" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10">deepseek-flash (coding-p5-flash-complete) · 快路3 契约…</text>
+<text x="38" y="364" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10">deepseek-flash (coding-p6-flash-complete) · 快路3 契约…</text>
 <rect x="368" y="344" width="88" height="10" rx="4" fill="#21262d"/>
-<rect x="368" y="344" width="61" height="10" rx="4" fill="#3fb950"/>
-<text x="462" y="354" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600">9/13 (69%)</text>
-<text x="546" y="356" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12">19/24 (79%)</text>
-<text x="646" y="356" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12">16.9</text>
-<text x="716" y="356" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12">99.0s</text>
-<text x="790" y="356" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12">2.49M</text>
-<text x="868" y="356" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12">$0.3841</text>
+<rect x="368" y="344" width="81" height="10" rx="4" fill="#3fb950"/>
+<text x="462" y="354" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600">12/13 (92%)</text>
+<text x="546" y="356" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12">23/24 (96%)</text>
+<text x="646" y="356" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12">16.2</text>
+<text x="716" y="356" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12">80.2s</text>
+<text x="790" y="356" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12">2.44M</text>
+<text x="868" y="356" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12">$0.3771</text>
 <rect x="24" y="382" width="912" height="44" rx="6" fill="#122119" stroke="#254932"/>
 <rect x="24" y="386" width="3" height="36" rx="1.5" fill="#58a6ff"/>
 <text x="38" y="400" fill="#58a6ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">Lemma 确定性全链路 [13 题离线]</text>
