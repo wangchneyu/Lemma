@@ -11,6 +11,7 @@ import type { EntryRecord } from "@earendil-works/pi-durable";
 import { agentAdapter } from "./agents.ts";
 import { memberKey, memberToolNames } from "./api-member.ts";
 import { applyChange, buildChangeDeliveryDraft, cleanChanges, dropChange, formatChangeRevisionPrompt } from "./change-ops.ts";
+import { buildIssueAutonomousPrompt, buildMorningBrief, createDraftPr, fetchGithubIssue, formatIssueGoal, type GithubIssue } from "./issue-workflow.ts";
 import {
 	commitManagedRepo,
 	fetchManagedRepo,
@@ -201,6 +202,7 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 	try {
 	const { app, config, orchestrator, context } = options;
 	const { harness, root, agents, changes, project } = app;
+	let lastIngestedIssue: GithubIssue | undefined;
 
 	// ---------- 派工汇总：启动时扫一遍全部历史，之后随新条目增量更新 ----------
 	const dispatches = new Map<string, Dispatch>(); // key -> 派工
@@ -758,6 +760,8 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 			boardMessages: boardMessagesForTask(boardDoc, String(root.id), undefined, 16),
 			hasHandoff: Boolean(project.handoff()),
 			handoffPreview: project.handoff()?.slice(0, 4000) ?? null,
+			hasMorningBrief: Boolean(project.morningBrief()),
+			morningBriefPreview: project.morningBrief()?.slice(0, 5000) ?? null,
 			handoffThresholdTurns: Math.max(8, Math.floor((o.maxTurns ?? 40) * 0.75)),
 			readyTasks: boardDoc ? readyTasks(boardDoc, String(root.id)) : [],
 			integrations: Object.values(integrationsDoc?.records ?? {})
@@ -1415,6 +1419,47 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				if (!change) throw new HttpError(404, `找不到改动 ${id}`);
 				return sendJson(res, 200, buildChangeDeliveryDraft(change));
 			}
+			const changeDraftPr = url.pathname.match(/^\/api\/changes\/([^/]+)\/draft-pr$/);
+			if (changeDraftPr && req.method === "POST") {
+				const body = await readControlBody(req, 8192);
+				const id = decodeURIComponent(changeDraftPr[1]!);
+				const change = changes.get(id);
+				if (!change) throw new HttpError(404, `找不到改动 ${id}`);
+				const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
+				const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
+				const issueNum = Number(body.issueNumber);
+				const issue = Number.isFinite(issueNum) && issueNum > 0
+					? {
+							number: issueNum,
+							title: typeof body.issueTitle === "string" && body.issueTitle.trim() ? body.issueTitle.trim() : `Issue #${issueNum}`,
+							url: typeof body.issueUrl === "string" && body.issueUrl.trim() ? body.issueUrl.trim() : "",
+						}
+					: lastIngestedIssue;
+				const prRes = createDraftPr({
+					change,
+					board: boardDoc,
+					issue,
+					costUsd: ledger?.totalUsd,
+					remote: typeof body.remote === "string" ? body.remote.trim() : undefined,
+					dryRun: body.dryRun === true,
+				});
+				if (prRes.ok && !prRes.dryRun) {
+					await harness.commit(async (tx) => {
+						const doc = await tx.doc(Board);
+						appendBoardMessage(doc, {
+							controllerId: String(root.id),
+							from: "user",
+							to: "all",
+							kind: "handoff",
+							text: `已为改动 #${change.id}（分支 ${change.branch}）创建 Draft PR：${prRes.prUrl ?? prRes.title}`,
+							at: Date.now(),
+						});
+						doc.updatedAt = Date.now();
+					}, context).catch(() => {});
+					options.notify?.(`后台网页：${prRes.message}`);
+				}
+				return sendJson(res, prRes.ok ? 200 : 409, prRes);
+			}
 			const changeAction = url.pathname.match(/^\/api\/changes\/([^/]+)\/(apply|drop|revise)$/);
 			if (changeAction && req.method === "POST") {
 				const body = await readControlBody(req, 32768);
@@ -1548,6 +1593,57 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				const out = await app.handoff(reason, { autoContinue }, context);
 				options.notify?.(`后台网页：已执行里程碑阶段接力（${out.path}）`);
 				return sendJson(res, 200, { ok: true, path: out.path, summary: out.summary });
+			}
+			if (url.pathname === "/api/issue/ingest" && req.method === "POST") {
+				const body = await readControlBody(req, 8192);
+				const ref = typeof body.ref === "string" ? body.ref.trim() : "";
+				if (!ref) throw new HttpError(400, "请提供 GitHub Issue 链接或编号（如 #42 或完整 URL）");
+				const strict = body.strict !== false;
+				const start = body.start !== false;
+				let issue: GithubIssue;
+				try {
+					issue = await fetchGithubIssue(ref, { cwd: config.workdir });
+				} catch (err) {
+					throw new HttpError(400, err instanceof Error ? err.message : String(err));
+				}
+				lastIngestedIssue = issue;
+				project.writeGoal(formatIssueGoal(issue), true);
+				await harness.commit(async (tx) => {
+					const doc = await tx.doc(Board);
+					appendBoardMessage(doc, {
+						controllerId: String(root.id),
+						from: "user",
+						to: "all",
+						kind: "contract",
+						text: `已导入 GitHub Issue #${issue.number}：${issue.title}（${issue.url}）`,
+						at: Date.now(),
+					});
+					doc.updatedAt = Date.now();
+				}, context).catch(() => {});
+				const prompt = buildIssueAutonomousPrompt(issue, { strict });
+				if (start) {
+					await root.submit({ type: "input", content: prompt, whenBusy: "followUp" }, context);
+				}
+				options.notify?.(`后台网页：已导入 GitHub Issue #${issue.number}${start ? " 并启动异步闭环" : ""}`);
+				return sendJson(res, 200, { ok: true, issue, started: start, goalPath: project.goalPath });
+			}
+			if (url.pathname === "/api/morning-brief" && req.method === "POST") {
+				await readControlBody(req, 4096);
+				const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
+				const jobsDoc = (await harness.snapshot(Jobs, context)) as JobsState | undefined;
+				const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
+				const stalls = boardDoc ? detectWorkflowStalls(boardDoc, jobsDoc, String(root.id), Date.now()) : [];
+				const content = buildMorningBrief({
+					goal: project.goal(),
+					board: boardDoc,
+					changes: changes.list(),
+					stalls,
+					costUsd: ledger?.totalUsd,
+					issue: lastIngestedIssue,
+				});
+				const { path } = project.writeMorningBrief(content);
+				options.notify?.(`后台网页：已生成晨间简报（${path}）`);
+				return sendJson(res, 200, { ok: true, path, content });
 			}
 			if (url.pathname === "/api/board/message" && req.method === "POST") {
 				const body = await readControlBody(req, 8192);

@@ -1,0 +1,289 @@
+// GitHub Issue 摄取 -> GOAL.md -> 晨间简报（MORNING-BRIEF.md）-> 受控 Draft PR 端到端闭环测试
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { startAdmin } from "../src/admin.ts";
+import { openApp } from "../src/app.ts";
+import { Board, type BoardState } from "../src/board.ts";
+import type { ChangeRecord } from "../src/changes.ts";
+import {
+	buildEvidencePrDraft,
+	buildIssueAutonomousPrompt,
+	buildMorningBrief,
+	createDraftPr,
+	fetchGithubIssue,
+	formatIssueGoal,
+	parseGithubRepoFromRemote,
+	parseIssueRef,
+} from "../src/issue-workflow.ts";
+import { check, fauxOrchestrator, testConfig } from "./helpers.ts";
+
+const ctx = BACKGROUND_CONTEXT;
+const workRoot = mkdtempSync(join(tmpdir(), "lemma-issue-wf-"));
+const bareRemote = join(workRoot, "origin.git");
+const ghLogPath = join(workRoot, "gh-calls.json");
+
+function gitRun(cwd: string, ...args: string[]): string {
+	return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true }).trim();
+}
+
+function makeMockGh(): string {
+	const handlerScript = join(workRoot, "mock-gh.mjs");
+	writeFileSync(
+		handlerScript,
+		`
+import { readFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const stdin = args.includes("-") ? readFileSync(0, "utf8") : "";
+writeFileSync(${JSON.stringify(ghLogPath)}, JSON.stringify({ args, stdin }, null, 2));
+if (args[0] === "issue" && args[1] === "view") {
+	console.log(JSON.stringify({
+		number: 42,
+		title: "Fix retry timeout edge case",
+		body: "Ensure abort signal short-circuits backoff.",
+		url: "https://github.com/acme/demo/issues/42",
+		state: "OPEN",
+		labels: [{ name: "bug" }],
+		comments: [{ author: { login: "alice" }, body: "Reproduced on Node 22." }],
+	}));
+	process.exit(0);
+}
+if (args[0] === "pr" && args[1] === "create") {
+	if (!args.includes("--draft")) {
+		console.error("missing --draft flag");
+		process.exit(2);
+	}
+	console.log("https://github.com/acme/demo/pull/99");
+	process.exit(0);
+}
+process.exit(1);
+`,
+		"utf8",
+	);
+	if (process.platform === "win32") return handlerScript;
+	const shPath = join(workRoot, "mock-gh.sh");
+	writeFileSync(shPath, `#!/bin/sh\nexec "${process.execPath}" "${handlerScript}" "$@"\n`, "utf8");
+	chmodSync(shPath, 0o755);
+	return shPath;
+}
+
+try {
+	// 1. URL / slug / remote 解析与 REST 回退摄取测试
+	assert.deepEqual(parseGithubRepoFromRemote("git@github.com:acme/demo.git"), { owner: "acme", repo: "demo" });
+	assert.deepEqual(parseGithubRepoFromRemote("https://github.com/acme/demo.git"), { owner: "acme", repo: "demo" });
+
+	const rUrl = parseIssueRef("https://github.com/acme/demo/issues/42");
+	assert.equal(rUrl.number, 42);
+	assert.equal(rUrl.owner, "acme");
+	const rSlug = parseIssueRef("acme/demo#7");
+	assert.equal(rSlug.repo, "demo");
+	assert.equal(rSlug.number, 7);
+
+	const mockGhBin = makeMockGh();
+	const ghIssue = await fetchGithubIssue("acme/demo#42", { ghBin: mockGhBin });
+	assert.equal(ghIssue.source, "gh");
+	assert.equal(ghIssue.labels[0], "bug");
+	assert.equal(ghIssue.comments[0]?.author, "alice");
+
+	const restIssue = await fetchGithubIssue("acme/demo#88", {
+		ghBin: join(workRoot, "nonexistent-gh-bin"),
+		fetcher: (async (url: string) => {
+			if (url.endsWith("/issues/88")) {
+				return new Response(
+					JSON.stringify({
+						number: 88,
+						title: "REST fallback issue",
+						body: "Fallback body",
+						state: "open",
+						html_url: "https://github.com/acme/demo/issues/88",
+						labels: [{ name: "enhancement" }],
+						comments: 1,
+						comments_url: "https://api.github.com/repos/acme/demo/issues/88/comments",
+					}),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				);
+			}
+			return new Response(
+				JSON.stringify([{ user: { login: "bob" }, body: "Looks good", created_at: "2026-11-29T00:00:00Z" }]),
+				{ status: 200, headers: { "content-type": "application/json" } },
+			);
+		}) as any,
+	});
+	assert.equal(restIssue.source, "api");
+	assert.equal(restIssue.title, "REST fallback issue");
+	assert.equal(restIssue.comments[0]?.author, "bob");
+	check(true, "parseIssueRef / gh CLI 摄取 / GitHub REST API 回退全部通过");
+
+	// 2. 初始化带 bare origin 的 Git 仓库与隔离分支改动，验证 createDraftPr 与防误推主干保护
+	const config = testConfig(join(workRoot, "repo"));
+	const repoDir = config.workdir;
+	mkdirSync(repoDir, { recursive: true });
+	execFileSync("git", ["init", "--bare", bareRemote], { windowsHide: true });
+	gitRun(repoDir, "init", "-q", "-b", "main");
+	gitRun(repoDir, "config", "user.name", "Tester");
+	gitRun(repoDir, "config", "user.email", "tester@local");
+	writeFileSync(join(repoDir, ".gitignore"), "*.sqlite*\nworktrees/\n.pi-agent/\n");
+	writeFileSync(join(repoDir, "src.js"), "export const v = 1;\n");
+	gitRun(repoDir, "add", "-A");
+	gitRun(repoDir, "commit", "-qm", "init");
+	gitRun(repoDir, "remote", "add", "origin", bareRemote);
+	gitRun(repoDir, "push", "-qu", "origin", "main");
+	const baseSha = gitRun(repoDir, "rev-parse", "HEAD");
+
+	// 建立隔离分支 pi/coder-pr001 并提交一次变更
+	gitRun(repoDir, "checkout", "-qb", "pi/coder-pr001");
+	writeFileSync(join(repoDir, "src.js"), "export const v = 2;\n");
+	gitRun(repoDir, "add", "src.js");
+	gitRun(repoDir, "commit", "-qm", "fix issue 42");
+	const branchSha = gitRun(repoDir, "rev-parse", "HEAD");
+	gitRun(repoDir, "checkout", "-q", "main");
+
+	const fakeChange: ChangeRecord = {
+		id: "pr001",
+		agent: "coder",
+		model: "deepseek-flash",
+		callId: "c-pr-1",
+		task: "Fix retry timeout edge case",
+		root: repoDir,
+		subdir: "",
+		path: repoDir,
+		branch: "pi/coder-pr001",
+		base: baseSha,
+		head: branchSha,
+		files: [{ path: "src.js", add: 1, del: 1 }],
+		add: 1,
+		del: 1,
+		status: "pending",
+		verification: { passed: true, head: branchSha, at: Date.now(), checks: [] },
+		createdAt: Date.now(),
+		updatedAt: Date.now(),
+	};
+
+	const boardState: BoardState = {
+		tasks: {
+			T1: {
+				id: "T1",
+				title: "修复 retry AbortSignal 边界",
+				status: "done",
+				deps: [],
+				notes: ["验收通过"],
+				dispatches: ["c-pr-1"],
+				changes: ["pr001"],
+				checksByMember: [
+					{ sourceResultId: "dispatch:1", member: "auditor", status: "accepted", evidence: "盲审核验 AbortSignal 边界通过", at: Date.now() },
+				],
+				challenge: {
+					sourceResultId: "dispatch:1",
+					member: "challenger",
+					status: "passed",
+					evidence: "极端负值与立即 abort 反例全过",
+					at: Date.now(),
+				},
+				escalated: { from: "coder", to: "codex", reason: "返工两次升档修复", at: Date.now() },
+				review: { resultId: "dispatch:1", verdict: "accepted", evidence: "通过", at: Date.now() },
+				createdAt: Date.now(),
+				updatedAt: Date.now(),
+			},
+		},
+		order: ["T1"],
+		nextId: 2,
+		updatedAt: Date.now(),
+	};
+
+	const blockedMainPr = createDraftPr({
+		change: { ...fakeChange, branch: "main" },
+		board: boardState,
+		issue: ghIssue,
+		ghBin: mockGhBin,
+	});
+	assert.equal(blockedMainPr.ok, false);
+	assert(blockedMainPr.message.includes("受保护"), "严禁向 main 创建/推送 Draft PR");
+
+	const evidenceDraft = buildEvidencePrDraft({ change: fakeChange, board: boardState, issue: ghIssue, costUsd: 0.0123 });
+	assert(evidenceDraft.title.includes("#42"));
+	assert(evidenceDraft.body.includes("Closes #42"));
+	assert(evidenceDraft.body.includes("独立代码盲审"));
+	assert(evidenceDraft.body.includes("对抗测试"));
+	assert(evidenceDraft.body.includes("Monitor 自动升档记录"));
+	assert(evidenceDraft.body.includes("$0.0123"));
+
+	const prCreated = createDraftPr({ change: fakeChange, board: boardState, issue: ghIssue, costUsd: 0.0123, ghBin: mockGhBin });
+	assert.equal(prCreated.ok, true, prCreated.message);
+	assert.equal(prCreated.prUrl, "https://github.com/acme/demo/pull/99");
+	const ghRecorded = JSON.parse(readFileSync(ghLogPath, "utf8"));
+	assert(ghRecorded.args.includes("--draft"));
+	assert(ghRecorded.args.includes("pi/coder-pr001"));
+	assert(ghRecorded.stdin.includes("Closes #42"));
+	const remoteBranches = execFileSync("git", ["--git-dir", bareRemote, "branch"], { encoding: "utf8" });
+	assert(remoteBranches.includes("pi/coder-pr001"), "远端收到隔离分支推送");
+	assert.equal(
+		execFileSync("git", ["--git-dir", bareRemote, "rev-parse", "refs/heads/main"], { encoding: "utf8" }).trim(),
+		baseSha,
+		"far remote main 分支保持零污染未改动",
+	);
+	check(true, "createDraftPr 拒绝受保护主分支、成功推送隔离分支并附带盲审/对抗证据链创建 Draft PR");
+
+	// 3. Morning Brief 与 Admin HTTP 接口集成测试
+	const goalMd = formatIssueGoal(ghIssue);
+	assert(goalMd.includes("# GitHub Issue #42"));
+	const autoPrompt = buildIssueAutonomousPrompt(ghIssue);
+	assert(autoPrompt.includes('mode:"strict"') && autoPrompt.includes("reviewer:{blind:true}"));
+
+	const briefMd = buildMorningBrief({
+		goal: goalMd,
+		board: boardState,
+		changes: [fakeChange],
+		costUsd: 0.0123,
+		issue: ghIssue,
+		pr: prCreated,
+	});
+	assert(briefMd.includes("MORNING-BRIEF.md") && briefMd.includes("https://github.com/acme/demo/pull/99"));
+
+	const app = await openApp(config, fauxOrchestrator(), ctx);
+	await app.harness.commit(async (tx) => {
+		const doc = await tx.doc(Board);
+		doc.tasks = boardState.tasks;
+		doc.order = boardState.order;
+		doc.nextId = boardState.nextId;
+	}, ctx);
+	app.changes.upsert(fakeChange);
+	const admin = await startAdmin({ app, config, configPath: "test.json", orchestrator: { ...fauxOrchestrator(), describe: "faux" }, port: 0, context: ctx });
+
+	try {
+		const briefResp = await fetch(`${admin.url}/api/morning-brief`, {
+			method: "POST",
+			headers: { "content-type": "application/json", origin: admin.url },
+			body: "{}",
+		});
+		assert.equal(briefResp.status, 200);
+		const briefJson = (await briefResp.json()) as any;
+		assert.equal(briefJson.ok, true);
+		assert(existsSync(briefJson.path), "MORNING-BRIEF.md 物理落盘");
+
+		const stateJson = (await (await fetch(`${admin.url}/api/state`)).json()) as any;
+		assert.equal(stateJson.hasMorningBrief, true);
+		assert(stateJson.morningBriefPreview.includes("T1"));
+
+		const dryPrResp = await fetch(`${admin.url}/api/changes/pr001/draft-pr`, {
+			method: "POST",
+			headers: { "content-type": "application/json", origin: admin.url },
+			body: JSON.stringify({ dryRun: true, issueNumber: 42, issueTitle: ghIssue.title, issueUrl: ghIssue.url }),
+		});
+		assert.equal(dryPrResp.status, 200);
+		const dryPrJson = (await dryPrResp.json()) as any;
+		assert.equal(dryPrJson.ok, true);
+		assert.equal(dryPrJson.dryRun, true);
+		assert(dryPrJson.body.includes("Closes #42"));
+		check(true, "Admin /api/morning-brief、/api/state、/api/changes/:id/draft-pr 端到端闭环通过");
+	} finally {
+		await admin.close();
+		await app.harness.close(ctx);
+	}
+
+	console.log("\nGitHub Issue -> 晨间简报 -> Draft PR 闭环测试全部通过 ✅");
+} finally {
+	rmSync(workRoot, { recursive: true, force: true });
+}

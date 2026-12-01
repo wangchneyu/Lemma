@@ -1,0 +1,501 @@
+// GitHub Issue -> 无人值守多 Agent 开发 -> 晨间简报（MORNING-BRIEF.md）-> 受控 Draft PR 闭环
+import { execFileSync, spawnSync } from "node:child_process";
+import type { BoardState, BoardTask } from "./board.ts";
+import { boardTasks, STATUS_LABEL } from "./board.ts";
+import type { ChangeRecord } from "./changes.ts";
+import { buildChangeDeliveryDraft } from "./change-ops.ts";
+import type { WorkflowStall } from "./task-workflow.ts";
+
+export interface IssueRef {
+	owner: string;
+	repo: string;
+	number: number;
+	url: string;
+}
+
+export interface GithubIssueComment {
+	author: string;
+	body: string;
+	createdAt?: string;
+}
+
+export interface GithubIssue {
+	owner: string;
+	repo: string;
+	number: number;
+	title: string;
+	body: string;
+	state: string;
+	url: string;
+	labels: string[];
+	comments: GithubIssueComment[];
+	source: "gh" | "api";
+}
+
+export interface EvidencePrDraft {
+	title: string;
+	body: string;
+	branch: string;
+	ghCommand: string;
+	issueNumber?: number;
+}
+
+export interface DraftPrResult {
+	ok: boolean;
+	branch: string;
+	title: string;
+	body: string;
+	ghCommand: string;
+	prUrl?: string;
+	dryRun?: boolean;
+	message: string;
+}
+
+const PROTECTED_BRANCH_RE = /^(main|master|production|prod|release\/.+)$/i;
+
+/** 从 git remote origin URL 解析 GitHub owner/repo */
+export function parseGithubRepoFromRemote(remoteUrl: string): { owner: string; repo: string } | undefined {
+	const raw = remoteUrl.trim();
+	if (!raw) return undefined;
+	const ssh = raw.match(/github\.com[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i);
+	if (ssh) return { owner: ssh[1]!, repo: ssh[2]! };
+	return undefined;
+}
+
+/** 读取当前仓库的 origin GitHub owner/repo */
+export function detectGithubRepo(cwd: string): { owner: string; repo: string } | undefined {
+	try {
+		const out = execFileSync("git", ["-C", cwd, "remote", "get-url", "origin"], {
+			encoding: "utf8",
+			timeout: 3000,
+			windowsHide: true,
+		}).trim();
+		return parseGithubRepoFromRemote(out);
+	} catch {
+		return undefined;
+	}
+}
+
+/** 解析 Issue 引用：支持完整 URL、owner/repo#123、#123 或 123 */
+export function parseIssueRef(input: string, cwd?: string): IssueRef {
+	const raw = input.trim();
+	if (!raw) throw new Error("请提供 GitHub Issue 链接或编号（如 #42 或 https://github.com/owner/repo/issues/42）。");
+
+	const urlMatch = raw.match(/^https?:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/issues\/(\d+)(?:[/?#].*)?$/i);
+	if (urlMatch) {
+		const owner = urlMatch[1]!;
+		const repo = urlMatch[2]!;
+		const number = Number(urlMatch[3]);
+		return { owner, repo, number, url: `https://github.com/${owner}/${repo}/issues/${number}` };
+	}
+
+	const slugMatch = raw.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#(\d+)$/);
+	if (slugMatch) {
+		const owner = slugMatch[1]!;
+		const repo = slugMatch[2]!;
+		const number = Number(slugMatch[3]);
+		return { owner, repo, number, url: `https://github.com/${owner}/${repo}/issues/${number}` };
+	}
+
+	const numMatch = raw.match(/^#?(\d+)$/);
+	if (numMatch) {
+		const number = Number(numMatch[1]);
+		const detected = cwd ? detectGithubRepo(cwd) : undefined;
+		if (!detected) {
+			throw new Error(`无法从当前目录识别 GitHub origin 仓库；请改用 owner/repo#${number} 或完整 Issue URL。`);
+		}
+		return {
+			owner: detected.owner,
+			repo: detected.repo,
+			number,
+			url: `https://github.com/${detected.owner}/${detected.repo}/issues/${number}`,
+		};
+	}
+
+	throw new Error(`无法识别的 GitHub Issue 格式：${raw}（支持 #42、owner/repo#42 或完整 URL）。`);
+}
+
+function runGh(args: string[], opts: { cwd?: string; ghBin?: string; input?: string; timeoutMs?: number }): { ok: boolean; stdout: string; stderr: string } {
+	const bin = opts.ghBin ?? "gh";
+	const useNode = /\.(mjs|js)$/i.test(bin);
+	const cmd = useNode ? process.execPath : bin;
+	const cmdArgs = useNode ? [bin, ...args] : args;
+	const res = spawnSync(cmd, cmdArgs, {
+		cwd: opts.cwd,
+		input: opts.input,
+		encoding: "utf8",
+		timeout: opts.timeoutMs ?? 20_000,
+		windowsHide: true,
+		...(process.platform === "win32" && /\.(cmd|bat)$/i.test(bin) ? { shell: true } : {}),
+	});
+	if (res.error) {
+		return { ok: false, stdout: res.stdout ?? "", stderr: res.error.message };
+	}
+	return { ok: res.status === 0, stdout: (res.stdout ?? "").trim(), stderr: (res.stderr ?? "").trim() };
+}
+
+/** 优先通过本机 gh CLI 拉取 GitHub Issue，不可用时回退至只读 GitHub REST API */
+export async function fetchGithubIssue(
+	refInput: string | IssueRef,
+	opts: { cwd?: string; ghBin?: string; fetcher?: typeof fetch; token?: string } = {},
+): Promise<GithubIssue> {
+	const ref = typeof refInput === "string" ? parseIssueRef(refInput, opts.cwd) : refInput;
+	const repoSlug = `${ref.owner}/${ref.repo}`;
+
+	// 1. 优先尝试 gh CLI（自动复用用户本机登录态）
+	const ghRes = runGh(
+		["issue", "view", String(ref.number), "--repo", repoSlug, "--json", "number,title,body,url,labels,state,comments"],
+		{ cwd: opts.cwd, ghBin: opts.ghBin },
+	);
+	if (ghRes.ok && ghRes.stdout) {
+		try {
+			const data = JSON.parse(ghRes.stdout) as any;
+			return {
+				owner: ref.owner,
+				repo: ref.repo,
+				number: Number(data.number ?? ref.number),
+				title: String(data.title ?? "").trim() || `Issue #${ref.number}`,
+				body: String(data.body ?? "").trim(),
+				state: String(data.state ?? "OPEN"),
+				url: String(data.url ?? ref.url),
+				labels: Array.isArray(data.labels) ? data.labels.map((l: any) => String(l?.name ?? l)).filter(Boolean) : [],
+				comments: Array.isArray(data.comments)
+					? data.comments.slice(-8).map((c: any) => ({
+							author: String(c?.author?.login ?? c?.user?.login ?? "unknown"),
+							body: String(c?.body ?? "").trim().slice(0, 1200),
+							createdAt: c?.createdAt ?? c?.created_at,
+						}))
+					: [],
+				source: "gh",
+			};
+		} catch {
+			// 解析异常时继续回退到 REST API
+		}
+	}
+
+	// 2. 回退到只读 GitHub REST API
+	const fetchImpl = opts.fetcher ?? globalThis.fetch;
+	if (!fetchImpl) {
+		throw new Error(`gh CLI 不可用（${ghRes.stderr || "未安装或未登录"}），且当前环境缺少 fetch。`);
+	}
+	const token = opts.token ?? process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
+	const headers: Record<string, string> = {
+		Accept: "application/vnd.github+json",
+		"User-Agent": "lemma-agent",
+		...(token ? { Authorization: `Bearer ${token}` } : {}),
+	};
+	const issueResp = await fetchImpl(`https://api.github.com/repos/${repoSlug}/issues/${ref.number}`, { headers });
+	if (!issueResp.ok) {
+		throw new Error(`拉取 GitHub Issue ${repoSlug}#${ref.number} 失败（HTTP ${issueResp.status}；gh 错误：${ghRes.stderr || "无"}）。`);
+	}
+	const issueData = (await issueResp.json()) as any;
+	let comments: GithubIssueComment[] = [];
+	if (Number(issueData.comments ?? 0) > 0 && typeof issueData.comments_url === "string") {
+		try {
+			const cResp = await fetchImpl(`${issueData.comments_url}?per_page=8`, { headers });
+			if (cResp.ok) {
+				const list = (await cResp.json()) as any[];
+				comments = list.slice(-8).map((c) => ({
+					author: String(c?.user?.login ?? "unknown"),
+					body: String(c?.body ?? "").trim().slice(0, 1200),
+					createdAt: c?.created_at,
+				}));
+			}
+		} catch {
+			// 评论拉取失败不阻断主体 Issue
+		}
+	}
+	return {
+		owner: ref.owner,
+		repo: ref.repo,
+		number: Number(issueData.number ?? ref.number),
+		title: String(issueData.title ?? "").trim() || `Issue #${ref.number}`,
+		body: String(issueData.body ?? "").trim(),
+		state: String(issueData.state ?? "open").toUpperCase(),
+		url: String(issueData.html_url ?? ref.url),
+		labels: Array.isArray(issueData.labels) ? issueData.labels.map((l: any) => String(l?.name ?? l)).filter(Boolean) : [],
+		comments,
+		source: "api",
+	};
+}
+
+/** 渲染写入 .pi-agent/GOAL.md 的结构化 Issue 目标文档 */
+export function formatIssueGoal(issue: GithubIssue): string {
+	const lines = [
+		`# GitHub Issue #${issue.number}：${issue.title}`,
+		"",
+		`- 仓库：\`${issue.owner}/${issue.repo}\``,
+		`- 链接：${issue.url}`,
+		`- 状态：${issue.state}${issue.labels.length ? ` · 标签：${issue.labels.join("、")}` : ""}`,
+		"",
+		"## 需求正文",
+		issue.body || "（无正文描述）",
+	];
+	if (issue.comments.length) {
+		lines.push("", "## 关键讨论摘录");
+		for (const c of issue.comments) {
+			lines.push(`- **@${c.author}**：${c.body.replace(/\s+/g, " ").slice(0, 400)}`);
+		}
+	}
+	return `${lines.join("\n").trimEnd()}\n`;
+}
+
+/** 构造面向长程无人值守执行的 Issue 总控启动指令 */
+export function buildIssueAutonomousPrompt(
+	issue: GithubIssue,
+	opts: { strict?: boolean; reviewer?: string; challenger?: string; coder?: string } = {},
+): string {
+	const strict = opts.strict ?? true;
+	const parts = [
+		`请围绕已导入的 GitHub Issue #${issue.number}（${issue.title}，${issue.url}）开展端到端无人值守研发闭环：`,
+		`1) 先用只读代码感知工具（list_files / search_code / outline_file / find_symbol）定位受影响模块；`,
+		`2) 用 plan_tasks 拆解清晰任务（设置精确 acceptance 与 scope:{allow,forbid}，编码任务留空 checks），按需启用 ${strict ? `mode:"strict" 与 ` : ""}automation + 独立代码盲审（reviewer:{blind:true}${opts.reviewer ? `，优先 ${opts.reviewer}` : ""}）${opts.challenger ? `与对抗测试（challenger:${opts.challenger}）` : ""}；`,
+		`3) 多模块任务并行派工并在验收后调用 integrate_changes(..., wait:true) 完成联合集成与测试验证（失败则 repair_integration）；`,
+		`4) 所有改动保持在隔离分支中，严禁直接合并主分支；完成后总结改动清单、测试与盲审结论、以及任何遗留风险，供人类审阅与生成 Draft PR。`,
+	];
+	if (issue.body) {
+		parts.push("", "【Issue 摘要】", issue.body.slice(0, 3000));
+	}
+	return parts.join("\n");
+}
+
+function shellDoubleQuote(value: string): string {
+	return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/** 结合任务板盲审、对抗测试与联合集成证据，构造带完整审计证据链的 Draft PR 草稿 */
+export function buildEvidencePrDraft(input: {
+	change: ChangeRecord;
+	board?: BoardState;
+	issue?: Pick<GithubIssue, "number" | "title" | "url">;
+	costUsd?: number;
+}): EvidencePrDraft {
+	const { change, board, issue, costUsd } = input;
+	const base = buildChangeDeliveryDraft(change);
+	const tasks = boardTasks(board).filter((t) => t.status !== "dropped");
+	const relatedTasks = tasks.filter(
+		(t) =>
+			t.changes.includes(change.id) ||
+			(change.integration?.sources.some((s) => t.changes.includes(s.id)) ?? false),
+	);
+	const reviewTasks = relatedTasks.length ? relatedTasks : tasks;
+
+	const blindLines: string[] = [];
+	const challengeLines: string[] = [];
+	const escalationLines: string[] = [];
+	for (const t of reviewTasks) {
+		for (const chk of t.checksByMember ?? []) {
+			blindLines.push(`- \`${t.id}\` (${chk.member})：**${chk.status}**${chk.evidence ? ` — ${chk.evidence.replace(/\s+/g, " ").slice(0, 220)}` : ""}`);
+		}
+		if (t.challenge) {
+			challengeLines.push(`- \`${t.id}\` (${t.challenge.member})：**${t.challenge.status}**${t.challenge.evidence ? ` — ${t.challenge.evidence.replace(/\s+/g, " ").slice(0, 220)}` : ""}`);
+		}
+		if (t.escalated) {
+			escalationLines.push(`- \`${t.id}\`：Monitor 自动升档 \`${t.escalated.from}\` → \`${t.escalated.to}\`（${t.escalated.reason}）`);
+		}
+	}
+
+	const title = issue
+		? `[Lemma] Fix #${issue.number}: ${issue.title.slice(0, 72)}`
+		: base.prTitle;
+
+	const sections: string[] = [];
+	if (issue) {
+		sections.push("## 关联 Issue", `Closes #${issue.number} (${issue.url})`, "");
+	}
+	sections.push(base.prBody);
+	if (blindLines.length || challengeLines.length || escalationLines.length) {
+		sections.push("", "## Lemma 独立质量防线证据链");
+		if (blindLines.length) sections.push("### 独立代码盲审（Blind Review）", ...blindLines);
+		if (challengeLines.length) sections.push("### 对抗测试（Challenger）", ...challengeLines);
+		if (escalationLines.length) sections.push("### Monitor 自动升档记录", ...escalationLines);
+	}
+	if (typeof costUsd === "number" && Number.isFinite(costUsd) && costUsd > 0) {
+		sections.push("", `> 由 Lemma 异步多 Agent 闭环生成并验证（本次累计模型花费约 **$${costUsd.toFixed(4)}**）；已按 Draft PR 提交，等待人类最终 Review 与 Merge。`);
+	} else {
+		sections.push("", "> 由 Lemma 异步多 Agent 闭环生成并验证；已按 Draft PR 提交，等待人类最终 Review 与 Merge。");
+	}
+
+	const body = sections.join("\n").trim();
+	const ghCommand = `gh pr create --draft --head ${shellDoubleQuote(change.branch)} --title ${shellDoubleQuote(title)} --body ${shellDoubleQuote(body.replace(/\r?\n/g, "\\n"))}`;
+	return {
+		title,
+		body,
+		branch: change.branch,
+		ghCommand,
+		...(issue ? { issueNumber: issue.number } : {}),
+	};
+}
+
+/** 受控推送隔离改动分支并创建 Draft PR（严禁向 main/master 推送或自动合并） */
+export function createDraftPr(input: {
+	change: ChangeRecord;
+	board?: BoardState;
+	issue?: Pick<GithubIssue, "number" | "title" | "url">;
+	costUsd?: number;
+	remote?: string;
+	ghBin?: string;
+	dryRun?: boolean;
+}): DraftPrResult {
+	const { change, board, issue, costUsd, ghBin, dryRun } = input;
+	const remote = input.remote?.trim() || "origin";
+	const draft = buildEvidencePrDraft({ change, board, issue, costUsd });
+
+	if (change.status === "running") {
+		return { ok: false, ...draft, message: `改动 #${change.id} 仍在运行中，请等待完成后再创建 Draft PR。` };
+	}
+	if (change.status === "dropped") {
+		return { ok: false, ...draft, message: `改动 #${change.id} 已丢弃，无法创建 Draft PR。` };
+	}
+	if (!change.branch || PROTECTED_BRANCH_RE.test(change.branch)) {
+		return { ok: false, ...draft, message: `拒绝向受保护或无效分支（${change.branch || "空"}）创建 Draft PR；仅允许推送 Lemma 隔离分支。` };
+	}
+	if (!change.files.length) {
+		return { ok: false, ...draft, message: `改动 #${change.id} 不包含任何文件变更，无法创建 Draft PR。` };
+	}
+
+	if (dryRun) {
+		return {
+			ok: true,
+			...draft,
+			dryRun: true,
+			message: `已生成 Draft PR 预览（dry-run，未推送分支 ${change.branch}）。`,
+		};
+	}
+
+	// 1. 仅推送该隔离改动分支到远端（不触碰主分支）
+	const pushRes = spawnSync("git", ["-C", change.root, "push", "-u", remote, change.branch], {
+		encoding: "utf8",
+		timeout: 30_000,
+		windowsHide: true,
+	});
+	if (pushRes.error || pushRes.status !== 0) {
+		const errText = pushRes.error?.message || (pushRes.stderr || pushRes.stdout || "git push 失败").trim();
+		return { ok: false, ...draft, message: `推送隔离分支 ${change.branch} 至 ${remote} 失败：${errText}` };
+	}
+
+	// 2. 通过 gh pr create --draft 创建草稿 PR（正文走 stdin 避免跨平台引号转义问题）
+	const prRes = runGh(
+		["pr", "create", "--draft", "--head", change.branch, "--title", draft.title, "--body-file", "-"],
+		{ cwd: change.root, ghBin, input: draft.body, timeoutMs: 30_000 },
+	);
+	if (!prRes.ok) {
+		return {
+			ok: false,
+			...draft,
+			message: `分支 ${change.branch} 已推送，但创建 Draft PR 失败：${prRes.stderr || prRes.stdout || "gh pr create 失败"}。可手动执行：\n${draft.ghCommand}`,
+		};
+	}
+	const urlMatch = prRes.stdout.match(/https?:\/\/\S+/);
+	const prUrl = urlMatch?.[0] ?? prRes.stdout;
+	return {
+		ok: true,
+		...draft,
+		prUrl,
+		message: `已创建 Draft PR：${prUrl}`,
+	};
+}
+
+/** 生成 .pi-agent/MORNING-BRIEF.md 晨间简报，汇总无人值守长程运行结果、质量拦截与待决策项 */
+export function buildMorningBrief(input: {
+	goal?: string;
+	board?: BoardState;
+	changes: ChangeRecord[];
+	stalls?: WorkflowStall[];
+	costUsd?: number;
+	issue?: Pick<GithubIssue, "number" | "title" | "url">;
+	pr?: Pick<DraftPrResult, "prUrl" | "branch" | "ghCommand">;
+	generatedAt?: number;
+}): string {
+	const at = input.generatedAt ?? Date.now();
+	const tasks = boardTasks(input.board).filter((t) => t.status !== "dropped");
+	const count = (s: BoardTask["status"]) => tasks.filter((t) => t.status === s).length;
+	const activeChanges = input.changes.filter((c) => c.status !== "dropped" && c.files.length > 0);
+	const passedIntegrations = activeChanges.filter((c) => c.integration?.status === "passed");
+	const primaryChange = passedIntegrations.at(-1) ?? activeChanges.at(-1);
+
+	const lines: string[] = [
+		"# 晨间简报（MORNING-BRIEF.md）",
+		"",
+		`> 生成于 ${new Date(at).toLocaleString("zh-CN", { hour12: false })} · 共 ${tasks.length} 项任务：完成 ${count("done")}、待验收 ${count("review")}、进行中 ${count("doing")}、待办 ${count("todo")}、受阻 ${count("blocked")}${typeof input.costUsd === "number" ? ` · 累计花费 $${input.costUsd.toFixed(4)}` : ""}`,
+		"",
+	];
+
+	if (input.issue) {
+		lines.push("## 关联 GitHub Issue", `- **#${input.issue.number} ${input.issue.title}**（${input.issue.url}）`, "");
+	} else if (input.goal) {
+		lines.push("## 项目目标摘要", input.goal.split(/\r?\n/).slice(0, 6).join("\n"), "");
+	}
+
+	lines.push("## 任务与交付汇总");
+	if (!tasks.length) {
+		lines.push("- （暂无任务板记录）");
+	} else {
+		for (const t of tasks) {
+			const changeTag = t.changes.length ? ` · 改动 ${t.changes.map((id) => `#${id}`).join("、")}` : "";
+			const reviewTag = t.review ? ` · 复核 ${t.review.verdict}` : "";
+			lines.push(`- **${t.id}** [${STATUS_LABEL[t.status]}] ${t.title}${changeTag}${reviewTag}`);
+		}
+	}
+	lines.push("");
+
+	// 质量防线拦截记录（盲审返工、对抗反例、Monitor 升档）
+	const defenseHits: string[] = [];
+	for (const t of tasks) {
+		for (const chk of t.checksByMember ?? []) {
+			if (chk.status === "rework" || chk.status === "blocked") {
+				defenseHits.push(`- [盲审拦截] \`${t.id}\` (${chk.member} · ${chk.status})：${(chk.evidence ?? "").replace(/\s+/g, " ").slice(0, 200)}`);
+			}
+		}
+		if (t.challenge && (t.challenge.status === "rework" || t.challenge.status === "blocked")) {
+			defenseHits.push(`- [对抗测试拦截] \`${t.id}\` (${t.challenge.member} · ${t.challenge.status})：${(t.challenge.evidence ?? "").replace(/\s+/g, " ").slice(0, 200)}`);
+		}
+		if (t.escalated) {
+			defenseHits.push(`- [Monitor 升档] \`${t.id}\`：\`${t.escalated.from}\` → \`${t.escalated.to}\`（${t.escalated.reason}）`);
+		}
+	}
+	if (defenseHits.length) {
+		lines.push("## 质量防线拦截与自愈记录", ...defenseHits, "");
+	}
+
+	// 改动与联合集成状态
+	lines.push("## 代码改动与集成状态");
+	if (!activeChanges.length) {
+		lines.push("- 暂无待审查的代码改动分支。");
+	} else {
+		for (const ch of activeChanges.slice(-8)) {
+			const intTag = ch.integration ? ` · 集成 ${ch.integration.status}` : "";
+			lines.push(`- **#${ch.id}** (\`${ch.branch}\` · ${ch.agent})：${ch.files.length} 个文件 (+${ch.add} / -${ch.del}) · 状态 \`${ch.status}\`${intTag}`);
+		}
+	}
+	lines.push("");
+
+	// 停滞告警 / 受阻任务处理建议
+	const blocked = tasks.filter((t) => t.status === "blocked");
+	const stalls = input.stalls ?? [];
+	if (blocked.length || stalls.length) {
+		lines.push("## 需要人工介入的事项");
+		for (const b of blocked) {
+			const lastNote = b.notes.at(-1)?.replace(/\s+/g, " ").slice(0, 200) ?? "受阻";
+			lines.push(`- **${b.id}** 受阻：${lastNote}（可执行 \`/task inspect ${b.id}\` 查看恢复建议）`);
+		}
+		for (const s of stalls) {
+			lines.push(`- [Monitor ${s.kind}] \`${s.taskId}\`：${s.detail}`);
+		}
+		lines.push("");
+	}
+
+	// 下一步动作 / Draft PR
+	lines.push("## 下一步人工决策");
+	if (input.pr?.prUrl) {
+		lines.push(`- **Draft PR 已创建**：${input.pr.prUrl}（分支 \`${input.pr.branch}\`，请在 GitHub 审阅后决定是否 Merge）`);
+	} else if (primaryChange) {
+		lines.push(`- 审查改动：\`/diff ${primaryChange.id}\``);
+		lines.push(`- 确认合入本地主工作区：\`/apply ${primaryChange.id}\``);
+		lines.push(`- 一键推送独立分支并创建 Draft PR：\`/pr ${primaryChange.id}\``);
+	} else {
+		lines.push("- 当前没有待合并改动，可查看 `/tasks` 决定后续任务。");
+	}
+
+	return `${lines.join("\n").trimEnd()}\n`;
+}

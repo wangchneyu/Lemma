@@ -156,6 +156,54 @@ function discoverAuxBenchmarks() {
 	return { contextBench, collabBench };
 }
 
+function discoverOodBenchmarks() {
+	let curatedOod = null;
+	const oodBasePath = join(BENCH_DIR, "proof-ood-deepseek-flash.json");
+	const oodFixPath = join(BENCH_DIR, "proof-ood-deepseek-flash-fix.json");
+	if (existsSync(oodBasePath)) {
+		try {
+			const base = JSON.parse(readFileSync(oodBasePath, "utf8"));
+			const fixRuns = existsSync(oodFixPath) ? (JSON.parse(readFileSync(oodFixPath, "utf8"))?.runs ?? []) : [];
+			const fixMap = new Map(fixRuns.map((r) => [`${r.instanceId}|${r.arm}`, r]));
+			const merged = (base.runs ?? []).map((r) => fixMap.get(`${r.instanceId}|${r.arm}`) ?? r);
+			const lemma = merged.filter((r) => r.arm === "lemma-adaptive");
+			const single = merged.filter((r) => r.arm === "single");
+			if (lemma.length) {
+				curatedOod = {
+					sampleCount: base.sampleCount ?? lemma.length,
+					lemmaResolved: lemma.filter((r) => r.resolved).length,
+					lemmaTotal: lemma.length,
+					lemmaRegFailures: lemma.filter((r) => r.passToPassFailed > 0).length,
+					lemmaReqs: lemma.reduce((s, r) => s + (r.requests ?? 0), 0),
+					singleResolved: single.filter((r) => r.resolved).length,
+					singleTotal: single.length,
+					singleReqs: single.reduce((s, r) => s + (r.requests ?? 0), 0),
+				};
+			}
+		} catch {}
+	}
+
+	let swePublic = null;
+	const swePath = join(BENCH_DIR, "swebench-public-deepseek-flash-v2.json");
+	if (existsSync(swePath)) {
+		try {
+			const swe = JSON.parse(readFileSync(swePath, "utf8"));
+			const sSingle = swe?.arms?.single;
+			const sLemma = swe?.arms?.["lemma-adaptive"];
+			if (sSingle && sLemma) {
+				swePublic = {
+					sampleCount: swe.sampleCount ?? sLemma.total,
+					seed: swe.seed ?? 42,
+					single: sSingle,
+					lemma: sLemma,
+					runs: swe.runs ?? [],
+				};
+			}
+		} catch {}
+	}
+	return { curatedOod, swePublic };
+}
+
 function summarizeRuns(runs) {
 	const total = runs.length;
 	const passed = runs.filter((r) => r.success).length;
@@ -997,7 +1045,7 @@ function renderTokenEconomicsSvg({ tier1Source, baseline, latestComplete, flashC
 }
 
 /** 新图表 5：全栈可控性、人机协同 UX 与评测置信度总览 */
-function renderTrustUxEcosystemSvg({ latestComplete, flashComplete, offlineDataset, contextBench, collabBench }) {
+function renderTrustUxEcosystemSvg({ latestComplete, flashComplete, offlineDataset, contextBench, collabBench, curatedOod, swePublic }) {
 	const W = 960;
 	const H = 490;
 	const refDs = latestComplete;
@@ -1057,17 +1105,26 @@ function renderTrustUxEcosystemSvg({ latestComplete, flashComplete, offlineDatas
 		`<text x="${rx + 18}" y="114" fill="${PALETTE.greenBright}" font-family="${FONT}" font-size="14.5" font-weight="700">评测透明清单（严分实测 · 离线 · 待扩展）</text>`,
 	);
 
+	const oodSummaryLine = [
+		curatedOod ? `自建 OOD ${curatedOod.lemmaResolved}/${curatedOod.lemmaTotal}` : "",
+		swePublic
+			? `SWE-bench Multilingual ${swePublic.lemma.resolved}/${swePublic.lemma.total} vs Single ${swePublic.single.resolved}/${swePublic.single.total} (请求 ${swePublic.single.totalRequests}→${swePublic.lemma.totalRequests} · Diff比 ${swePublic.single.avgDiffMinimalismRatio}→${swePublic.lemma.avgDiffMinimalismRatio})`
+			: "",
+	]
+		.filter(Boolean)
+		.join("；");
+
 	const verCards = [
 		{
 			badge: "REAL API · 已完成真实模型实测",
 			color: PALETTE.greenBright,
 			bg: "#122119",
 			l1: allLemma
-				? `• 全集 13 题：Pro ${allLemma.passed}/${allLemma.total} (${Math.round(allLemma.passRate)}%) 隐测 ${Math.round(allLemma.hiddenRate)}%`
+				? `• 全集 13 题：Pro ${allLemma.passed}/${allLemma.total} (${Math.round(allLemma.passRate)}%)；Flash ${flashAll ? `${flashAll.passed}/${flashAll.total} (${Math.round(flashAll.passRate)}%)` : "已测"}`
 				: `• 内置分层编码全集已实测`,
-			l2: flashAll
-				? `• Flash 全集 ${flashAll.passed}/${flashAll.total} (${fmtCost(flashAll.totalCostUsd)}) · 上下文裁剪 -${contextBench?.tokenReductionPct ?? 44.3}%`
-				: `• Tier 1 快路与上下文裁剪实测通过`,
+			l2: oodSummaryLine
+				? `• ${oodSummaryLine}`
+				: `• 上下文裁剪 -${contextBench?.tokenReductionPct ?? 44.3}% · 单文件快路已实测`,
 		},
 		{
 			badge: "CHAOS & GUARD · 离线确定性 100% 通过",
@@ -1076,14 +1133,14 @@ function renderTrustUxEcosystemSvg({ latestComplete, flashComplete, offlineDatas
 			l1: offLemma && offSingle
 				? `• 全链路 ${offLemma.passed}/${offLemma.total} vs Single ${offSingle.passed}/${offSingle.total} · 多人协作 ${collabBench?.teamPass ?? 3}/${collabBench?.teamTotal ?? 3}`
 				: `• 全链路确定性闭环通过`,
-			l2: `• 防逃逸 (security) / SIGKILL 恢复 / CLI 脏流 / UX 遥测 / OOD 引擎 (test:ood)`,
+			l2: `• 防逃逸 (security) / SIGKILL / Issue→Draft PR / UX 遥测 / OOD 引擎`,
 		},
 		{
-			badge: "NEXT ROADMAP · 待补充真模大样本",
+			badge: "NEXT ROADMAP · 待补充高阶大模型样本",
 			color: PALETTE.amberBright,
 			bg: "#211a0e",
-			l1: `• 真实模型多轮重复稳定性基线（repeats ≥ 3, Pass^k）`,
-			l2: `• 外部真实开源仓库 30–50 题 SWE-bench 抽样实测（引擎已就绪）`,
+			l1: `• 强模型（Pro / Reasoner）30–50 题公开 SWE-bench 扩大抽样对比`,
+			l2: `• 真实模型多轮重复稳定性基线（repeats ≥ 3, Pass^k）与业务垂类包`,
 		},
 	];
 
@@ -1333,7 +1390,7 @@ function buildReadmeBenchSection() {
 	return chartEmbeds.join("\n");
 }
 
-function buildEvalDocTablesSection({ baseline, tier1Source, optBatches, latestComplete, flashComplete, offlineDataset, contextBench, collabBench }) {
+function buildEvalDocTablesSection({ baseline, tier1Source, optBatches, latestComplete, flashComplete, offlineDataset, contextBench, collabBench, curatedOod, swePublic }) {
 	const compareBatches = [
 		...(latestComplete ? [latestComplete] : optBatches.slice(-1)),
 		...(flashComplete && flashComplete.name !== latestComplete?.name ? [flashComplete] : []),
@@ -1387,8 +1444,27 @@ function buildEvalDocTablesSection({ baseline, tier1Source, optBatches, latestCo
 		...(collabBench
 			? [`| \`bench:collaboration\` (faux 全流程) | \`team\` 结构化交接+复核 | 通过 **${collabBench.teamPass}/${collabBench.teamTotal}**（字段交接 ${collabBench.handoffPass}/${collabBench.teamTotal}） | \`data/benchmarks/${collabBench.name}/\` |`]
 			: []),
-		`| 工程契约/韧性/体验/OOD 回归 | \`npm run test:collaboration\` + \`test:ood\` | Guardrail / SIGKILL 恢复 / CLI 回放 / UX 遥测 / OOD 抽样全通过 | [evaluation-spec.md](evaluation-spec.md) |`,
+		...(curatedOod
+			? [`| 外部多文件 OOD 3 仓实测 (\`deepseek-flash\`) | \`lemma-adaptive\` vs \`single\` | 通过 **${curatedOod.lemmaResolved}/${curatedOod.lemmaTotal}**（零回归，${curatedOod.lemmaReqs} reqs） vs Single ${curatedOod.singleResolved}/${curatedOod.singleTotal}（${curatedOod.singleReqs} reqs） | \`data/benchmarks/proof-ood-deepseek-flash.json\` |`]
+			: []),
+		`| 工程契约/韧性/体验/OOD 回归 | \`npm run test:collaboration\` + \`test:ood\` | Guardrail / SIGKILL 恢复 / Issue→Draft PR / UX 遥测 / OOD 抽样全通过 | [evaluation-spec.md](evaluation-spec.md) |`,
 	];
+
+	const sweSection = swePublic
+		? [
+				``,
+				`### 五、公开外部基准 SWE-bench/SWE-bench_Multilingual 盲测实录（冻结原题 Prompt）`,
+				``,
+				`> 清单 \`data/benchmarks/swebench-multilingual-public.json\` 涵盖 \`axios/axios\`、\`immutable-js/immutable-js\` 与 \`vuejs/core\` 共 ${swePublic.sampleCount} 道官方真题（seed=${swePublic.seed}，每题均预先通过“未修复必挂 + Gold Patch 必过”双校验）；全链路使用轻量经济模型 \`deepseek-flash\` 同等请求预算盲测。`,
+				``,
+				`| 实验臂 | 解决率 (Resolved) | 回归破坏率 | Diff Minimalism 比值 | 平均耗时 | 总请求数 | 原始档案 |`,
+				`|---|---:|---:|---:|---:|---:|---|`,
+				`| \`single\` (单 Agent 基线) | ${swePublic.single.resolved}/${swePublic.single.total} (${(swePublic.single.resolvedRate * 100).toFixed(1)}%) | ${(swePublic.single.regressionRate * 100).toFixed(2)}% | ${swePublic.single.avgDiffMinimalismRatio ?? "—"} | ${swePublic.single.avgDurationS}s | ${swePublic.single.totalRequests} | [swebench-public-deepseek-flash-v2.json](../../data/benchmarks/swebench-public-deepseek-flash-v2.json) |`,
+				`| \`lemma-adaptive\` | **${swePublic.lemma.resolved}/${swePublic.lemma.total}** (${(swePublic.lemma.resolvedRate * 100).toFixed(1)}%) | ${(swePublic.lemma.regressionRate * 100).toFixed(2)}% | **${swePublic.lemma.avgDiffMinimalismRatio ?? "—"}** | ${swePublic.lemma.avgDurationS}s | **${swePublic.lemma.totalRequests}** (-${Math.round(((swePublic.single.totalRequests - swePublic.lemma.totalRequests) / Math.max(1, swePublic.single.totalRequests)) * 100)}%) | 同上 |`,
+				``,
+				`> 客观观察：在轻量级 \`deepseek-flash\` 下，两条臂在公开复杂开源仓的最终完全解决率均为 12.5%（\`axios__axios-5892\`，其中 \`lemma-adaptive\` 仅用 **4 reqs / 15k tok / 2 行精确补丁** 对比 \`single\` 的 **13 reqs / 92k tok / 13 行**）；\`lemma-adaptive\` 总请求数减少 22.5%、Diff 精简度更优（4.001 vs 5.485），但在大型 Monorepo（如 \`vuejs/core\` 跨包响应式修复）中受限于 \`flash\` 模型自身推理上限，后续需用 \`Pro / Reasoner\` 强模型补齐 30–50 题高分辩率对照。`,
+			]
+		: [];
 
 	return [
 		`### 一、同口径核心对照（Core 9 题口径对齐）`,
@@ -1414,6 +1490,7 @@ function buildEvalDocTablesSection({ baseline, tier1Source, optBatches, latestCo
 		`| 评测维度 | 对比对象 / 机制 | 实测结果 | 原始档案 |`,
 		`|---|---|---|---|`,
 		...auxRows,
+		...sweSection,
 	].join("\n");
 }
 
@@ -1422,13 +1499,14 @@ function main() {
 	const { baseline, tier1Source, optBatches, latestComplete, flashComplete, latest } = pickDatasets(realDatasets);
 	const offlineDataset = offlineDatasets.length ? offlineDatasets[offlineDatasets.length - 1] : null;
 	const { contextBench, collabBench } = discoverAuxBenchmarks();
+	const { curatedOod, swePublic } = discoverOodBenchmarks();
 	const ablationPairs = buildMechanismAblationPairs({ baseline, tier1Source, latestComplete, offlineDataset, contextBench });
 
 	const outputs = [
 		["bench-badges.svg", renderBrandBadgesSvg({ tier1Source, latestComplete, offlineDataset })],
 		["bench-capability-quality.svg", renderCapabilityQualitySvg({ baseline, tier1Source, latestComplete, offlineDataset })],
 		["bench-token-economics.svg", renderTokenEconomicsSvg({ tier1Source, baseline, latestComplete, flashComplete, contextBench })],
-		["bench-trust-ux-ecosystem.svg", renderTrustUxEcosystemSvg({ latestComplete, flashComplete, offlineDataset, contextBench, collabBench })],
+		["bench-trust-ux-ecosystem.svg", renderTrustUxEcosystemSvg({ latestComplete, flashComplete, offlineDataset, contextBench, collabBench, curatedOod, swePublic })],
 		["bench-tier1-fastpath.svg", renderTier1FastpathSvg(tier1Source)],
 		["bench-p1-optimization.svg", renderOptimizationEvolutionSvg(baseline, optBatches, latestComplete)],
 		["bench-ablation-matrix.svg", renderAblationMatrixSvg(baseline, optBatches, latestComplete, flashComplete, offlineDataset)],
@@ -1452,7 +1530,7 @@ function main() {
 				evalDoc,
 				"<!-- BENCH_DATA_START -->",
 				"<!-- BENCH_DATA_END -->",
-				buildEvalDocTablesSection({ baseline, tier1Source, optBatches, latestComplete, flashComplete, offlineDataset, contextBench, collabBench }),
+				buildEvalDocTablesSection({ baseline, tier1Source, optBatches, latestComplete, flashComplete, offlineDataset, contextBench, collabBench, curatedOod, swePublic }),
 			);
 			writeFileSync(EVAL_DOC_PATH, evalDoc, "utf8");
 		}

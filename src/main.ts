@@ -36,6 +36,8 @@ import { taskCommand, TASK_HELP } from "./task-commands.ts";
 import { AgentTerminal, type ApplyPromptDecision, type ApplyPromptRequest } from "./terminal.ts";
 import { conversationWelcome } from "./terminal-layout.ts";
 import { readyTasks, taskReadiness } from "./task-readiness.ts";
+import { detectWorkflowStalls } from "./task-workflow.ts";
+import { buildIssueAutonomousPrompt, buildMorningBrief, createDraftPr, fetchGithubIssue, formatIssueGoal, type GithubIssue } from "./issue-workflow.ts";
 import { Integrations, integrationSummary } from "./integrations.ts";
 import { listNativeConversations, watchTerminalState } from "./terminal-state.ts";
 import { SessionCatalog } from "./sessions.ts";
@@ -92,6 +94,7 @@ let terminalGeneration = 0;
 let terminalCommands = Promise.resolve();
 let activeTerminalCommands = 0;
 let stopTerminalStatus = () => {};
+let lastIngestedIssue: GithubIssue | undefined;
 const terminalDraftKey = () => `${sessionId}:${terminalConversation?.id ?? root.id}`;
 // 后台派工的实时输出：带上编号打印，提示符跟着重画
 function attachJobOutput(id: string, target: typeof app) { target.jobs.on("output", (job: string, line: string) => {
@@ -977,6 +980,80 @@ async function command(line: string): Promise<boolean> {
 		await compactNow(arg || undefined);
 		return true;
 	}
+	if (head === "/handoff") {
+		const out = await app.handoff(arg || undefined, { autoContinue: false }, context);
+		log(c.green(`已生成阶段接力简报（${out.path}）并重置总控上下文（分工表与成果完整保留）。`));
+		return true;
+	}
+	if (head === "/issue") {
+		if (!arg) {
+			log(c.yellow("用法：/issue <GitHub Issue URL | owner/repo#42 | #42> [--no-strict]"));
+			return true;
+		}
+		const parts = arg.split(/\s+/);
+		const ref = parts[0]!;
+		const strict = !parts.includes("--no-strict");
+		try {
+			log(c.dim(`正在拉取 GitHub Issue ${ref}…`));
+			const issue = await fetchGithubIssue(ref, { cwd: config.workdir });
+			lastIngestedIssue = issue;
+			app.project.writeGoal(formatIssueGoal(issue), true);
+			log(c.green(`已导入 Issue #${issue.number}：${issue.title}（${issue.url}，来源：${issue.source}），已写入 ${app.project.goalPath}`));
+			const prompt = buildIssueAutonomousPrompt(issue, { strict });
+			await ask(prompt);
+		} catch (err) {
+			log(c.red(`导入 Issue 失败：${err instanceof Error ? err.message : String(err)}`));
+		}
+		return true;
+	}
+	if (head === "/brief") {
+		const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
+		const jobsDoc = (await harness.snapshot(Jobs, context)) as JobsState | undefined;
+		const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
+		const stalls = boardDoc ? detectWorkflowStalls(boardDoc, jobsDoc, String(root.id), Date.now()) : [];
+		const content = buildMorningBrief({
+			goal: app.project.goal(),
+			board: boardDoc,
+			changes: app.changes.list(),
+			stalls,
+			costUsd: ledger?.totalUsd,
+			issue: lastIngestedIssue,
+		});
+		const { path } = app.project.writeMorningBrief(content);
+		log(c.green(`已生成晨间简报：${path}\n`));
+		log(content);
+		return true;
+	}
+	if (head === "/pr") {
+		const parts = arg ? arg.split(/\s+/) : [];
+		const dryRun = parts.includes("--dry-run");
+		const idArg = parts.find((p) => !p.startsWith("--"));
+		const all = app.changes.list();
+		const target = idArg
+			? app.changes.get(idArg)
+			: (all.findLast((ch) => ch.integration?.status === "passed" && ch.status !== "dropped") ?? all.findLast((ch) => ch.status === "pending" && ch.files.length > 0));
+		if (!target) {
+			log(c.yellow("找不到可用的代码改动分支；请指定改动编号，例如 /pr <改动ID> [--dry-run]"));
+			return true;
+		}
+		const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
+		const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
+		const prRes = createDraftPr({
+			change: target,
+			board: boardDoc,
+			issue: lastIngestedIssue,
+			costUsd: ledger?.totalUsd,
+			dryRun,
+		});
+		if (!prRes.ok) {
+			log(c.red(prRes.message));
+		} else if (prRes.dryRun) {
+			log(c.cyan(`${prRes.message}\n标题：${prRes.title}\n分支：${prRes.branch}\n\n${prRes.body}`));
+		} else {
+			log(c.green(prRes.message));
+		}
+		return true;
+	}
 	switch (line) {
 		case "/exit":
 		case "/quit":
@@ -1017,12 +1094,6 @@ async function command(line: string): Promise<boolean> {
 			await root.reset(undefined, context);
 			log(c.yellow("已开始新的上下文（历史仍保存在存储里）。"));
 			return true;
-		case "/handoff": {
-			const reason = line.slice("/handoff".length).trim() || undefined;
-			const out = await app.handoff(reason, { autoContinue: false }, context);
-			log(c.green(`已生成阶段接力简报（${out.path}）并重置总控上下文（分工表与成果完整保留）。`));
-			return true;
-		}
 		default:
 			return false;
 	}
@@ -1032,9 +1103,9 @@ async function startRepl() {
 	await printBanner();
 	log(c.dim("\n输入任务开始协作。/sessions 管理隔离会话；/agents /web /usage /abort /new /exit；运行中 Ctrl+C 中止本轮。"));
 	log(c.dim("运行中：直接输入 = 插话（当前这一轮就能看到），/queue <任务> 排到下一轮；/continue 续跑中断的一轮，/compact 压缩上下文"));
-	log(c.dim("项目：/goal 最终目标、/tasks 分工表、/rules 各成员的规范文件（/rules init、/rules sync）"));
+	log(c.dim("项目：/goal 最终目标、/issue <#42|URL> 导入 Issue 异步闭环、/brief 晨间简报、/tasks 分工表、/rules 各成员规范"));
 	log(c.dim("后台：/jobs 后台派工（/jobs <编号>、/jobs cancel <编号|all>），/abort all 连后台派工一起停"));
-	log(c.dim("改动：/changes 待合并的改动、/diff <编号>、/apply <编号>、/drop <编号>、/clean\n"));
+	log(c.dim("改动：/changes 待合并的改动、/diff <编号>、/apply <编号>、/pr [编号] Draft PR、/drop <编号>、/clean\n"));
 	if (pendingChanges(app.changes).length) {
 		log(c.yellow(`有 ${pendingChanges(app.changes).length} 个改动等你确认合并：`));
 		printChanges(false);
@@ -1351,11 +1422,58 @@ async function startTui() {
 	}
 }
 
+const issueEq = argv.find((a) => a.startsWith("--issue="))?.slice(8);
+const issueFlagIdx = argv.indexOf("--issue");
+const issueValIdx = issueFlagIdx >= 0 && argv[issueFlagIdx + 1] && !argv[issueFlagIdx + 1]!.startsWith("-") ? issueFlagIdx + 1 : -1;
+const issueArg = issueEq || (issueValIdx >= 0 ? argv[issueValIdx] : undefined);
 const oneShot = argv
-	.filter((a, idx) => !a.startsWith("--") && idx !== resumeValIdx)
+	.filter((a, idx) => !a.startsWith("--") && idx !== resumeValIdx && idx !== issueValIdx)
 	.join(" ")
 	.trim();
-if (oneShot) {
+if (issueArg) {
+	await ensureProxyServer();
+	stopFollowing = await follow(root, context);
+	harness.resume();
+	await printBanner();
+	try {
+		log(c.cyan(`\n正在导入 GitHub Issue ${issueArg} 并启动无人值守闭环…`));
+		const issue = await fetchGithubIssue(issueArg, { cwd: config.workdir });
+		lastIngestedIssue = issue;
+		app.project.writeGoal(formatIssueGoal(issue), true);
+		log(c.green(`✓ 已导入 Issue #${issue.number}：${issue.title}（${issue.url}）`));
+		const prompt = buildIssueAutonomousPrompt(issue, { strict: !flags.has("--no-strict") });
+		const settled = await ask(prompt);
+		await untilSettled();
+		const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
+		const jobsDoc = (await harness.snapshot(Jobs, context)) as JobsState | undefined;
+		const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
+		const stalls = boardDoc ? detectWorkflowStalls(boardDoc, jobsDoc, String(root.id), Date.now()) : [];
+		let prResult: ReturnType<typeof createDraftPr> | undefined;
+		if (flags.has("--draft-pr")) {
+			const all = app.changes.list();
+			const primary = all.findLast((ch) => ch.integration?.status === "passed" && ch.status !== "dropped") ?? all.findLast((ch) => ch.status === "pending" && ch.files.length > 0);
+			if (primary) {
+				prResult = createDraftPr({ change: primary, board: boardDoc, issue, costUsd: ledger?.totalUsd });
+				log(prResult.ok ? c.green(prResult.message) : c.yellow(prResult.message));
+			}
+		}
+		const brief = buildMorningBrief({
+			goal: app.project.goal(),
+			board: boardDoc,
+			changes: app.changes.list(),
+			stalls,
+			costUsd: ledger?.totalUsd,
+			issue,
+			pr: prResult?.ok ? prResult : undefined,
+		});
+		const { path } = app.project.writeMorningBrief(brief);
+		log(c.cyan(`\n已生成晨间简报：${path}`));
+		await shutdown(settled.status === "done" ? 0 : 1);
+	} catch (err) {
+		log(c.red(`Issue 无人值守运行失败：${err instanceof Error ? err.message : String(err)}`));
+		await shutdown(1);
+	}
+} else if (oneShot) {
 	await ensureProxyServer();
 	stopFollowing = await follow(root, context);
 	harness.resume(); // 上次进程中断时没跑完的任务，从断点继续

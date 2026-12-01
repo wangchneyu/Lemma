@@ -621,6 +621,7 @@ export function createChangesView() {
 				${actionable ? `<button type="button" class="primary-btn tiny" data-apply-change="${esc(c.id)}">合并到主目录</button>` : ""}
 				${actionable ? `<button type="button" class="ghost-btn tiny" data-revise-change="${esc(c.id)}">${comments.length ? `打回修改 (${comments.length} 条批注)` : "打回修改"}</button>` : ""}
 				${c.status !== "dropped" ? `<button type="button" class="ghost-btn tiny" data-draft-change="${esc(c.id)}">Commit / PR 草稿</button>` : ""}
+				${c.branch && c.status !== "dropped" && c.files?.length ? `<button type="button" class="ghost-btn tiny" data-draft-pr-change="${esc(c.id)}">创建 Draft PR</button>` : ""}
 				${c.branch && c.status !== "dropped" ? `<button type="button" class="ghost-btn tiny" data-push-branch="${esc(c.branch)}">推送分支到远端</button>` : ""}
 				${actionable ? `<button type="button" class="ghost-btn tiny" data-drop-change="${esc(c.id)}">丢弃改动</button>` : ""}
 				${actionable ? `<button type="button" class="copy-cmd mono" data-copy="${cmd("apply")}">${cmd("apply")}</button>` : ""}
@@ -993,6 +994,32 @@ export function createChangesView() {
 					if (!draft) return;
 					const kind = copyDraftBtn.dataset.kind;
 					copy(kind === "pr" ? draft.prBody : kind === "gh" ? draft.ghCommand : draft.commitMessage);
+					return;
+				}
+				const draftPrBtn = target.closest("[data-draft-pr-change]");
+				if (draftPrBtn) {
+					const cid = draftPrBtn.dataset.draftPrChange;
+					const ch = store.changes.find((x) => x.id === cid);
+					const ok = await confirmDialog({
+						title: `为改动 #${cid} 创建 Draft PR`,
+						message: `将隔离分支 ${ch?.branch ?? ""} 推送至远端 origin，并附带盲审/对抗/集成证据链创建 GitHub Draft PR？`,
+						details: [
+							"仅推送该隔离改动分支，不会向 main/master 推送，也不会自动合并。",
+							"需本机已登录 gh CLI 且当前仓库已配置 GitHub origin。",
+						],
+						confirmText: "推送分支并创建 Draft PR",
+					});
+					if (!ok) return;
+					draftPrBtn.disabled = true;
+					try {
+						const res = await post(`/api/changes/${encodeURIComponent(cid)}/draft-pr`, {});
+						toast(res.prUrl ? `Draft PR 已创建：${res.prUrl}` : res.message || "Draft PR 已创建");
+						if (res.prUrl) copy(res.prUrl);
+					} catch (err) {
+						toast(`创建 Draft PR 失败：${err.message}`);
+					} finally {
+						draftPrBtn.disabled = false;
+					}
 				}
 			});
 			root.addEventListener("keydown", (e) => {

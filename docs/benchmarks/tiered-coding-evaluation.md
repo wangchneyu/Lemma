@@ -182,7 +182,19 @@
 |---|---|---|---|
 | `bench:context` (claude-sonnet-5-5) | 有界交接 vs 全量直灌 | Token 8015 → **4463** (**-44.3%**) | [initial-context-ablation.md](initial-context-ablation.md) |
 | `bench:collaboration` (faux 全流程) | `team` 结构化交接+复核 | 通过 **3/3**（字段交接 3/3） | `data/benchmarks/collaboration-2026-11-23T12-28-19-708Z/` |
-| 工程契约/韧性/体验/OOD 回归 | `npm run test:collaboration` + `test:ood` | Guardrail / SIGKILL 恢复 / CLI 回放 / UX 遥测 / OOD 抽样全通过 | [evaluation-spec.md](evaluation-spec.md) |
+| 外部多文件 OOD 3 仓实测 (`deepseek-flash`) | `lemma-adaptive` vs `single` | 通过 **3/3**（零回归，55 reqs） vs Single 3/3（50 reqs） | `data/benchmarks/proof-ood-deepseek-flash.json` |
+| 工程契约/韧性/体验/OOD 回归 | `npm run test:collaboration` + `test:ood` | Guardrail / SIGKILL 恢复 / Issue→Draft PR / UX 遥测 / OOD 抽样全通过 | [evaluation-spec.md](evaluation-spec.md) |
+
+### 五、公开外部基准 SWE-bench/SWE-bench_Multilingual 盲测实录（冻结原题 Prompt）
+
+> 清单 `data/benchmarks/swebench-multilingual-public.json` 涵盖 `axios/axios`、`immutable-js/immutable-js` 与 `vuejs/core` 共 8 道官方真题（seed=42，每题均预先通过“未修复必挂 + Gold Patch 必过”双校验）；全链路使用轻量经济模型 `deepseek-flash` 同等请求预算盲测。
+
+| 实验臂 | 解决率 (Resolved) | 回归破坏率 | Diff Minimalism 比值 | 平均耗时 | 总请求数 | 原始档案 |
+|---|---:|---:|---:|---:|---:|---|
+| `single` (单 Agent 基线) | 1/8 (12.5%) | 25.00% | 5.485 | 109.12s | 187 | [swebench-public-deepseek-flash-v2.json](../../data/benchmarks/swebench-public-deepseek-flash-v2.json) |
+| `lemma-adaptive` | **1/8** (12.5%) | 50.00% | **4.001** | 120.06s | **145** (-22%) | 同上 |
+
+> 客观观察：在轻量级 `deepseek-flash` 下，两条臂在公开复杂开源仓的最终完全解决率均为 12.5%（`axios__axios-5892`，其中 `lemma-adaptive` 仅用 **4 reqs / 15k tok / 2 行精确补丁** 对比 `single` 的 **13 reqs / 92k tok / 13 行**）；`lemma-adaptive` 总请求数减少 22.5%、Diff 精简度更优（4.001 vs 5.485），但在大型 Monorepo（如 `vuejs/core` 跨包响应式修复）中受限于 `flash` 模型自身推理上限，后续需用 `Pro / Reasoner` 强模型补齐 30–50 题高分辩率对照。
 <!-- BENCH_DATA_END -->
 
 ## 复现命令

@@ -545,6 +545,37 @@ function project() {
 				if (opBtn) {
 					const op = (store.state?.operations ?? []).find((x) => x.id === opBtn.dataset.resolveOp);
 					if (op) openResolveOperationDialog(op);
+					return;
+				}
+				const briefBtn = target.closest("[data-gen-morning-brief]");
+				if (briefBtn) {
+					briefBtn.disabled = true;
+					try {
+						await runControlAction("/api/morning-brief", {}, "已刷新晨间简报（.pi-agent/MORNING-BRIEF.md）");
+					} catch (err) {
+						toast(err.message);
+					} finally {
+						briefBtn.disabled = false;
+					}
+				}
+			});
+			root.addEventListener("submit", async (e) => {
+				const form = e.target instanceof HTMLFormElement ? e.target.closest("[data-issue-ingest-form]") : null;
+				if (!form) return;
+				e.preventDefault();
+				const fd = new FormData(form);
+				const ref = String(fd.get("ref") || "").trim();
+				if (!ref) return;
+				const btn = form.querySelector('button[type="submit"]');
+				if (btn) btn.disabled = true;
+				try {
+					const res = await post("/api/issue/ingest", { ref, strict: true, start: true });
+					toast(`已导入 Issue #${res.issue?.number ?? ref} 并启动异步闭环`);
+					form.reset();
+				} catch (err) {
+					toast(`导入 Issue 失败：${err.message}`);
+				} finally {
+					if (btn) btn.disabled = false;
 				}
 			});
 			this.update("all");
@@ -630,6 +661,23 @@ function project() {
 					<div class="card-body"><pre class="handoff-pre">${esc(store.state.handoffPreview)}</pre></div>
 				</details>`
 				: "";
+			const issueBriefHtml = `
+				<section class="card">
+					<header class="card-head">
+						<div class="card-heading">
+							<h2 class="card-title">GitHub Issue 异步闭环 &amp; 晨间简报</h2>
+							<div class="card-sub">输入 Issue 编号或链接自动拆解并无人值守推进（严格模式盲审 + 联合集成），随时生成 MORNING-BRIEF.md</div>
+						</div>
+						<button type="button" class="ghost-btn tiny" data-gen-morning-brief="1">生成 / 刷新晨间简报</button>
+					</header>
+					<div class="card-body">
+						<form data-issue-ingest-form="1" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:${store.state.morningBriefPreview ? "12px" : "0"}">
+							<input type="text" name="ref" placeholder="例如 #42、owner/repo#42 或完整 GitHub Issue URL" style="flex:1;min-width:260px" />
+							<button type="submit" class="primary-btn tiny">导入 Issue 并启动闭环</button>
+						</form>
+						${store.state.morningBriefPreview ? `<details class="handoff-card" open><summary class="handoff-summary" style="cursor:pointer;font-weight:600;margin-bottom:8px">最新晨间简报（.pi-agent/MORNING-BRIEF.md）</summary><pre class="handoff-pre">${esc(store.state.morningBriefPreview)}</pre></details>` : ""}
+					</div>
+				</section>`;
 			const rolesHtml = `
 				<section class="card">
 					<header class="card-head"><div class="card-heading"><h2 class="card-title">角色分工</h2><div class="card-sub">按角色选成员与回退顺序（配置于 pi-agent.config.json）</div></div></header>
@@ -703,6 +751,7 @@ function project() {
 					<div class="card-body">${boardBody}</div>
 				</section>
 				${reviewLoopHtml ? `<div data-n="reviewLoopWrap">${reviewLoopHtml}</div>` : ""}
+				${issueBriefHtml}
 				${handoffHtml}
 				${scopeHtml}${rolesHtml}`;
 			const loopWrap = root.querySelector('[data-n="reviewLoopWrap"]');

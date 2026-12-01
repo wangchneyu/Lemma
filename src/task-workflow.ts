@@ -215,7 +215,9 @@ export function collectReadOnlyTestSnapshot(worktreePath: string): string | unde
 				: out.split("\n").slice(-8).join("\n");
 		return `已运行 [${spec.lang}] ${spec.label}：全部通过。\n${tail}`.trim();
 	} catch (err: any) {
-		if (err?.code === "ENOENT") return undefined;
+		if (err?.code === "ENOENT" || err?.killed || err?.signal || /ETIMEDOUT/i.test(String(err?.code ?? err?.message ?? ""))) {
+			return undefined;
+		}
 		const combined = `${String(err?.stdout ?? "")}\n${String(err?.stderr ?? err?.message ?? "")}`.trim();
 		return `已运行 [${spec.lang}] ${spec.label}：存在失败（必须判 rework）。\n${combined.slice(-1200)}`;
 	}

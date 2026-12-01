@@ -40,6 +40,9 @@ export interface OodBenchmarkInstance {
 	fail_to_pass?: string[];
 	pass_to_pass?: string[];
 	test_command?: string;
+	install_command?: string;
+	build_command?: string;
+	dataset?: string;
 	tier_hint?: OodTier;
 }
 
@@ -108,9 +111,9 @@ export interface OodBenchmarkReport {
 }
 
 const DEFAULT_OOD_BUDGET: Record<OodTier, OodRunBudget> = {
-	1: { maxRequests: 16, timeoutMs: 120_000, blindWaitMs: 0 },
-	2: { maxRequests: 28, timeoutMs: 180_000, blindWaitMs: 30_000 },
-	3: { maxRequests: 42, timeoutMs: 240_000, blindWaitMs: 30_000 },
+	1: { maxRequests: 16, timeoutMs: 180_000, blindWaitMs: 0 },
+	2: { maxRequests: 28, timeoutMs: 240_000, blindWaitMs: 45_000 },
+	3: { maxRequests: 42, timeoutMs: 360_000, blindWaitMs: 45_000 },
 };
 
 /** 确定性 32-bit 伪随机数发生器（用于可复现外部基准分层抽样） */
@@ -259,24 +262,69 @@ function runGit(cwd: string, args: string[], input?: string): { code: number; st
 	return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
-/** 从本地源码目录或 Git 仓库克隆并切出 base_commit，搭建干净隔离测试仓库。 */
+/** 从本地源码目录或 GitHub owner/repo 仓库克隆并切出 base_commit，必要时安装依赖，搭建干净隔离测试仓库。 */
 export function prepareOodWorkspace(instance: OodBenchmarkInstance): string {
-	const srcRepo = instance.repo_path ?? instance.repo;
-	if (!srcRepo || !existsSync(srcRepo)) {
-		throw new Error(`样本 ${instance.instance_id} 的本地仓库路径不存在：${srcRepo ?? "(未指定)"}`);
-	}
 	const root = mkdtempSync(join(tmpdir(), "lemma-ood-"));
-	const clone = spawnSync("git", ["clone", "--no-hardlinks", srcRepo, root], {
-		encoding: "utf8",
-		windowsHide: true,
-		timeout: 60_000,
-	});
-	if (clone.status !== 0) {
-		throw new Error(`克隆 OOD 仓库失败（${instance.instance_id}）：${clone.stderr ?? clone.stdout}`);
+	const srcRepo = instance.repo_path;
+	if (srcRepo && existsSync(srcRepo)) {
+		const clone = spawnSync("git", ["clone", "--no-hardlinks", srcRepo, root], {
+			encoding: "utf8",
+			windowsHide: true,
+			timeout: 60_000,
+		});
+		if (clone.status !== 0) {
+			throw new Error(`克隆 OOD 仓库失败（${instance.instance_id}）：${clone.stderr ?? clone.stdout}`);
+		}
+		if (instance.base_commit) {
+			const co = runGit(root, ["checkout", "--force", instance.base_commit]);
+			if (co.code !== 0) throw new Error(`切出 base_commit=${instance.base_commit} 失败：${co.stderr}`);
+		}
+	} else if (instance.repo && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(instance.repo)) {
+		const cacheRoot = join(tmpdir(), "lemma-ood-cache", `${instance.repo.replace("/", "__")}_${(instance.base_commit ?? "head").slice(0, 12)}`);
+		const gitEnv = {
+			...process.env,
+			GIT_CONFIG_COUNT: "2",
+			GIT_CONFIG_KEY_0: "http.proxy",
+			GIT_CONFIG_VALUE_0: "",
+			GIT_CONFIG_KEY_1: "https.proxy",
+			GIT_CONFIG_VALUE_1: "",
+		};
+		if (!existsSync(join(cacheRoot, ".git"))) {
+			mkdirSync(cacheRoot, { recursive: true });
+			const remoteUrl = `https://github.com/${instance.repo}.git`;
+			spawnSync("git", ["init", "-q", cacheRoot], { env: gitEnv, windowsHide: true });
+			spawnSync("git", ["-C", cacheRoot, "remote", "add", "origin", remoteUrl], { env: gitEnv, windowsHide: true });
+			const fetchRef = instance.base_commit || "HEAD";
+			const fetched = spawnSync("git", ["-C", cacheRoot, "fetch", "--depth=1", "--quiet", "origin", fetchRef], {
+				env: gitEnv,
+				encoding: "utf8",
+				windowsHide: true,
+				timeout: 120_000,
+			});
+			if (fetched.status !== 0) {
+				rmSync(cacheRoot, { recursive: true, force: true });
+				throw new Error(`拉取远程仓库 ${instance.repo}@${fetchRef} 失败：${fetched.stderr ?? fetched.stdout}`);
+			}
+			spawnSync("git", ["-C", cacheRoot, "checkout", "--force", "--quiet", "FETCH_HEAD"], { env: gitEnv, windowsHide: true });
+		}
+		const clone = spawnSync("git", ["clone", "--no-hardlinks", cacheRoot, root], {
+			encoding: "utf8",
+			windowsHide: true,
+			timeout: 60_000,
+		});
+		if (clone.status !== 0) {
+			throw new Error(`克隆缓存仓库失败（${instance.instance_id}）：${clone.stderr ?? clone.stdout}`);
+		}
+	} else {
+		throw new Error(`样本 ${instance.instance_id} 的本地仓库路径不存在：${instance.repo_path ?? instance.repo ?? "(未指定)"}`);
 	}
-	if (instance.base_commit) {
-		const co = runGit(root, ["checkout", "--force", instance.base_commit]);
-		if (co.code !== 0) throw new Error(`切出 base_commit=${instance.base_commit} 失败：${co.stderr}`);
+	if (instance.install_command && !existsSync(join(root, "node_modules"))) {
+		const ins = spawnSync(instance.install_command, { cwd: root, shell: true, encoding: "utf8", timeout: 180_000, windowsHide: true });
+		if (ins.status !== 0) {
+			throw new Error(`安装 OOD 依赖失败（${instance.instance_id}）：${(ins.stderr || ins.stdout || "").slice(-400)}`);
+		}
+		// 恢复 install_command 可能改动的已有 lockfile，避免污染 Diff Minimalism 与后续 git diff
+		runGit(root, ["checkout", "--", "."]);
 	}
 	runGit(root, ["config", "user.name", "lemma-ood-bench"]);
 	runGit(root, ["config", "user.email", "lemma-ood@example.com"]);
@@ -285,7 +333,7 @@ export function prepareOodWorkspace(instance: OodBenchmarkInstance): string {
 
 /** 统计最终工作区相对 HEAD 的实际增删行数（自动忽略 Lemma 运行期产物），并与 Gold Patch 比较 Diff Minimalism。 */
 export function measureDiffMinimalism(repoDir: string, goldPatch?: string): OodDiffMinimalism {
-	const pathspecs = [".", ":(exclude)worktrees", ":(exclude).lemma*", ":(exclude)*.sqlite*"];
+	const pathspecs = [".", ":(exclude)worktrees", ":(exclude)node_modules", ":(exclude).lemma*", ":(exclude)*.sqlite*"];
 	runGit(repoDir, ["add", "-A", "--", ...pathspecs]);
 	const stat = runGit(repoDir, ["diff", "--cached", "--numstat", "HEAD", "--", ...pathspecs]);
 	let actualLines = 0;
@@ -312,9 +360,10 @@ function runTestSpec(repoDir: string, spec: string): boolean {
 	if (!trimmed) return true;
 	const tokens = trimmed.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)?.map((t) => t.replace(/^["']|["']$/g, "")) ?? [];
 	const hasShellMeta = /[|;&><$`]/.test(trimmed);
-	const res = !hasShellMeta && tokens.length > 0
-		? spawnSync(tokens[0]!, tokens.slice(1), { cwd: repoDir, encoding: "utf8", timeout: 60_000, windowsHide: true })
-		: spawnSync(trimmed, { cwd: repoDir, shell: true, encoding: "utf8", timeout: 60_000, windowsHide: true });
+	const winCmdShim = process.platform === "win32" && /^(npm|npx|pnpm|yarn)$/i.test(tokens[0] ?? "");
+	const res = !hasShellMeta && !winCmdShim && tokens.length > 0
+		? spawnSync(tokens[0]!, tokens.slice(1), { cwd: repoDir, encoding: "utf8", timeout: 90_000, windowsHide: true })
+		: spawnSync(trimmed, { cwd: repoDir, shell: true, encoding: "utf8", timeout: 90_000, windowsHide: true });
 	return res.status === 0;
 }
 
@@ -328,6 +377,10 @@ export function runOodVerification(repoDir: string, instance: OodBenchmarkInstan
 	applyPatchError?: string;
 } {
 	if (instance.test_patch && instance.test_patch.trim()) {
+		// 先将被 test_patch 覆盖的已有测试文件还原回基线提交，避免与模型在测试文件上的临时改动冲突
+		for (const testFile of extractPatchFilesAndLines(instance.test_patch).files) {
+			runGit(repoDir, ["checkout", "HEAD", "--", testFile]);
+		}
 		const patch = runGit(repoDir, ["apply", "--whitespace=nowarn", "-"], instance.test_patch);
 		if (patch.code !== 0) {
 			return {
@@ -339,6 +392,17 @@ export function runOodVerification(repoDir: string, instance: OodBenchmarkInstan
 				applyPatchError: patch.stderr.trim() || "test_patch 应用失败",
 			};
 		}
+	}
+
+	if (instance.build_command && !runTestSpec(repoDir, instance.build_command)) {
+		return {
+			failToPassPassed: 0,
+			failToPassTotal: instance.fail_to_pass?.length ?? (instance.test_command ? 1 : 0),
+			passToPassFailed: instance.pass_to_pass?.length ?? 0,
+			passToPassTotal: instance.pass_to_pass?.length ?? 0,
+			regressionRate: instance.pass_to_pass?.length ? 1 : 0,
+			applyPatchError: `构建命令失败：${instance.build_command}`,
+		};
 	}
 
 	const f2pSpecs = instance.fail_to_pass?.length
@@ -425,6 +489,7 @@ export async function runOodBenchmark(options: {
 	seed?: number;
 	budgetOverride?: Partial<OodRunBudget>;
 	signal?: AbortSignal;
+	onProgress?: (run: OodRunResult, index: number, total: number) => void;
 }): Promise<OodBenchmarkReport> {
 	const arms = options.arms?.length ? options.arms : (["single", "lemma-adaptive"] as const);
 	const simulated = options.simulated ?? false;
@@ -533,8 +598,8 @@ export async function runOodBenchmark(options: {
 						apiKeyEnv: [keyEnv],
 						tools,
 						bash,
-						bashAllow: bash === "off" ? [] : ["node", "npm"],
-						maxTurns: 14,
+						bashAllow: bash === "off" ? [] : ["node", "npm", "npx", "pnpm", "yarn", "python", "pytest"],
+						maxTurns: Math.max(budget.maxRequests, 20),
 						maxTokens: 12_288,
 					},
 				});
@@ -542,8 +607,8 @@ export async function runOodBenchmark(options: {
 				const config = normalizeConfig({
 					workdir: repo,
 					storage: join(repo, ".lemma-ood.sqlite"),
-					orchestrator: { ...o, maxTurns: 20 },
-					isolation: { enabled: arm !== "single", linkDirs: [] },
+					orchestrator: { ...o, maxTurns: Math.max(budget.maxRequests, 24) },
+					isolation: { enabled: arm !== "single", linkDirs: ["node_modules", ".venv", "venv"] },
 					autonomy: { enabled: false, checks: [], maxRepairAttempts: 0, resultMaxChars: 4000 },
 					budget: { perRunUsd: simulated ? null : options.base.budget.perRunUsd },
 					lead: { enabled: false },
@@ -595,13 +660,20 @@ export async function runOodBenchmark(options: {
 				} else {
 					const submission = await app.root.submit({ type: "input", content: promptVerbatim }, BACKGROUND_CONTEXT);
 					await submission.wait(runCtx);
-					if (tier >= 2 && arm === "lemma-adaptive" && budget.blindWaitMs > 0) {
-						const blindDeadline = Date.now() + budget.blindWaitMs;
-						while (Date.now() < blindDeadline && !controller.signal.aborted) {
+					if (tier >= 2 && arm === "lemma-adaptive") {
+						const waitDeadline = Date.now() + Math.max(budget.blindWaitMs, budget.timeoutMs - (performance.now() - started));
+						while (Date.now() < waitDeadline && !controller.signal.aborted) {
 							const snap = (await app.harness.snapshot(Board, BACKGROUND_CONTEXT)) as BoardState | undefined;
-							const autoTasks = Object.values(snap?.tasks ?? {}).filter((t) => Boolean(t.automation) && t.status !== "dropped");
-							if (!autoTasks.length || autoTasks.every((t) => t.status === "done" || t.status === "blocked")) break;
-							await new Promise((r) => setTimeout(r, 80));
+							const autoTasks = Object.values(snap?.tasks ?? {}).filter((t) => t.status !== "dropped");
+							const active = autoTasks.some(
+								(t) =>
+									Boolean(t.activeDispatch) ||
+									(Boolean(t.automation) && t.status !== "done" && t.status !== "blocked") ||
+									t.checksByMember?.some((c) => c.status === "running") ||
+									t.challenge?.status === "running",
+							);
+							if (!active) break;
+							await new Promise((r) => setTimeout(r, 120));
 						}
 					}
 					if (arm !== "single") {
@@ -705,6 +777,7 @@ export async function runOodBenchmark(options: {
 					...(failureAttribution ? { failureAttribution } : {}),
 					...(error ? { error } : {}),
 				});
+				options.onProgress?.(runs.at(-1)!, runs.length, options.instances.length * arms.length);
 			} catch (err) {
 				await Promise.allSettled(pending);
 				runs.push({
@@ -727,6 +800,7 @@ export async function runOodBenchmark(options: {
 					failureAttribution: "LOOP_OR_TIMEOUT",
 					error: err instanceof Error ? err.message : String(err),
 				});
+				options.onProgress?.(runs.at(-1)!, runs.length, options.instances.length * arms.length);
 			} finally {
 				clearTimeout(timer);
 				options.signal?.removeEventListener("abort", onParentAbort);

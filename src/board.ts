@@ -153,12 +153,14 @@ export class ProjectFiles extends EventEmitter {
 	readonly goalPath: string;
 	readonly assignPath: string;
 	readonly handoffPath: string;
+	readonly morningBriefPath: string;
 	constructor(workdir: string, stateDir?: string) {
 		super();
 		this.dir = join(workdir, ".pi-agent");
 		this.goalPath = join(this.dir, "GOAL.md");
 		this.assignPath = join(stateDir ?? this.dir, "ASSIGN.md");
 		this.handoffPath = join(stateDir ?? this.dir, "HANDOFF.md");
+		this.morningBriefPath = join(stateDir ?? this.dir, "MORNING-BRIEF.md");
 	}
 
 	handoff(): string | undefined {
@@ -175,6 +177,22 @@ export class ProjectFiles extends EventEmitter {
 		renameSync(tmp, this.handoffPath);
 		this.emit("change");
 		return { path: this.handoffPath };
+	}
+
+	morningBrief(): string | undefined {
+		if (!existsSync(this.morningBriefPath)) return undefined;
+		const text = readFileSync(this.morningBriefPath, "utf8").trim();
+		if (!text) return undefined;
+		return text.length > HANDOFF_LIMIT ? `${text.slice(0, HANDOFF_LIMIT)}\n…（MORNING-BRIEF.md 太长，后面省略）` : text;
+	}
+
+	writeMorningBrief(content: string): { path: string } {
+		mkdirSync(dirname(this.morningBriefPath), { recursive: true });
+		const tmp = `${this.morningBriefPath}.tmp`;
+		writeFileSync(tmp, `${content.trim()}\n`, "utf8");
+		renameSync(tmp, this.morningBriefPath);
+		this.emit("change");
+		return { path: this.morningBriefPath };
 	}
 
 	/** GOAL.md 的内容（太长截断）；没有返回 undefined */
