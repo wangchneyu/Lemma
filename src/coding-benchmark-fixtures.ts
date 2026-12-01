@@ -495,7 +495,7 @@ test("handles empty input", () => {
 		title: "并行实现事件总线（src/bus.js）与独立测试（test/bus.test.js）并联合集成",
 		implPath: "src/bus.js",
 		testPath: "test/bus.test.js",
-		prompt: "在 src/bus.js 实现 EventBus（on/off/once/emit，支持 '*' 通配符监听并传入 (event, payload)，某个监听器抛错时不中断后续监听器并收集错误数组返回 { delivered, errors }）；在 test/bus.test.js 编写 node:test 单元测试覆盖全部行为。并行开发时实现方仅改 src/、测试方仅改 test/，最后联合集成验证。",
+		prompt: "在 src/bus.js 实现 EventBus（on/off/once/emit，支持 '*' 通配符监听并传入 (event, payload)，某个监听器抛错时不中断后续监听器并收集错误数组返回 { delivered, errors }，其中 delivered 仅统计成功执行未抛错的监听器数量）；在 test/bus.test.js 编写 node:test 单元测试覆盖全部行为。并行开发时实现方仅改 src/、测试方仅改 test/，最后联合集成验证。",
 		initialFiles: {
 			"src/bus.js": `export class EventBus {
 	on(_event, _fn) { throw new Error("not implemented"); }
@@ -691,7 +691,7 @@ test("groups independent tasks into sorted parallel layers", () => {
 });
 test("rejects cycles and missing dependencies", () => {
 	assert.throws(() => scheduleLayers([{ id: "A", deps: ["B"] }, { id: "B", deps: ["A"] }]), /cycle|环/i);
-	assert.throws(() => scheduleLayers([{ id: "A", deps: ["NOPE"] }]), /missing|缺失|不存在/i);
+	assert.throws(() => scheduleLayers([{ id: "A", deps: ["NOPE"] }]), /missing|unknown|缺失|不存在/i);
 });
 `,
 		reference: {

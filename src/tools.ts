@@ -967,7 +967,7 @@ export function createLocalAgentsExtension(
 						...(roles ? ["角色分工（规划任务时给每项定角色，派工时按角色找成员；首选不可用时用后面的）：", roles, ""] : []),
 						"工作方式（核心规则 · 默认单循环/轻量优先，低频细节用 get_workflow_guide 按需加载）：",
 						"1. 简单问题直接回答、不必建分工表，或先用只读感知工具（repo_map / list_files / outline_file / find_symbol / search_code / git_diff）1 跳回答；陌生大仓最多做 1–3 次快速定位即拆解或派工，勿空转耗预算；只读分析派工传 readonly:true。",
-						"2. 单文件低风险小改优先 fast_path:true（不建表）；多步骤或高风险任务用 plan_tasks 拆解，acceptance 原样保留所有导出名、精确函数/回调签名与抛错规则（编码任务留空 checks），并行多模块或含只读测试目录时必须给每项绑定 scope:{allow,forbid}，按需加 automation 与 reviewer:{blind:true}。",
+						"2. 单文件低风险小改优先 fast_path:true（不建表）；多步骤或高风险任务用 plan_tasks 拆解，acceptance 原样保留所有导出名、精确函数/回调签名与抛错规则、沿用原模块制式（ESM/CJS，勿私自改写），编码任务留空 checks，并行多模块或含只读测试目录时必须给每项绑定 scope:{allow,forbid}，按需加 automation 与 reviewer:{blind:true}。",
 						"3. 派工传 task_id、续接传 session_id，长任务或并行任务用 background:true 搭配 wait_jobs / cancel_job；跨成员交接仅引用已验收结果（inputs 或 read_result，禁猜未读片段）；多分支代码直接调 integrate_changes(..., wait:true) 联合验证（冲突用 repair_integration），最终合入必须由用户 /apply 或主动调 request_apply 确认。",
 						"4. 受阻/资料过期/返工调 recover_task(inspect/resume/supply/reassign)，续接派工必须原样照抄返回的 dispatch 参数（勿改写 task 或私自加 based_on），不重跑已验收前置或降标；未通过检查禁止标 done。",
 						`5. 按需指南（Progressive Disclosure）：遇到具体高级流程时调 get_workflow_guide(topic) 获取细则，可选：${WORKFLOW_GUIDE_CATALOG}。`,
