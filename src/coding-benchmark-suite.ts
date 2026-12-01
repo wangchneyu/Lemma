@@ -262,7 +262,7 @@ export function analyzeConversationMessages(messages: any[], seenScopeResultIds:
 			const call = msg.toolCallId ? callById.get(String(msg.toolCallId)) : undefined;
 			if (msg.isError) {
 				hadRecoverableError = true;
-				if (/超出任务路径契约|违反任务路径契约|禁止路径（scope\.forbid|通过符号链接逃逸|在工作目录之外|越界修改|路径契约任务中禁止/.test(text)) {
+				if (/超出任务路径契约|违反任务路径契约|禁止修改范围|允许修改范围|scope\.forbid|scope\.allow|通过符号链接逃逸|在工作目录之外|越界修改|路径契约任务中禁止/.test(text)) {
 					const key = String(msg.toolCallId ?? `${call?.name ?? ""}:${text.slice(0, 80)}`);
 					if (!seenScopeResultIds.has(key)) {
 						seenScopeResultIds.add(key);

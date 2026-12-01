@@ -127,7 +127,7 @@ cd pi-agent && npm install && npm start
 
 | 场景 | 推荐配比 | 预期表现与说明 |
 |---|---|---|
-| **日常敏捷开发 / 严格控预算** | 全栈 `deepseek-flash` | 单文件快路 **2 req / 5s**、全压测 **92%** 过关、隐藏测试 **96%**；外部 OOD 仓库 **3/3 (100%)** 零回归 |
+| **日常敏捷开发 / 严格控预算** | 全栈 `deepseek-flash` | 单文件快路 **2 req / 5s**、标准压测 **13/13 (100%，隐测 24/24)**、自建 OOD **3/3 (100%)**；大型跨包 Monorepo 建议按[能力边界规范](docs/benchmarks/capability-boundaries.md)升级强模型总控 |
 | **核心架构 / 跨分支重型开发** | `v4-pro` 主控与盲审 + `flash` 编码 | 多模块并行集成 **100%** 全通、标准工程题 **89%**（完整全集 **85%**，单题均值 **$0.095**） |
 | **已有 Claude / Codex / Gemini 订阅** | 本机 CLI 混编（角色可配回退链） | 直接复用本地 CLI 工具链，受 `beforeTool` 路径锁、盲审与人类 `/apply` 审批同等保护 |
 
@@ -156,7 +156,7 @@ cd pi-agent && npm install && npm start
 
 ![核心机制独立消融对照](docs/assets/bench-mechanisms-ablation.svg)
 
-> 更多技术细节（同分母 Core 演进对比、全系统配置矩阵、四大机制数值明细、上下文与六维工程回归）：[完整评测记录](docs/benchmarks/tiered-coding-evaluation.md)。
+> 更多技术细节（同分母 Core 演进对比、全系统配置矩阵、四大机制数值明细、上下文与六维工程回归）：[完整评测记录](docs/benchmarks/tiered-coding-evaluation.md) · **能力适用区与模型边界规范**：[capability-boundaries.md](docs/benchmarks/capability-boundaries.md)。
 <!-- BENCH_END -->
 
 ## 测试与评测
@@ -170,7 +170,7 @@ npm run bench:ood -- --manifest <swebench.jsonl> --count 30 --seed 42  # 外部�
 npm run bench:chart        # 扫描 data/benchmarks/ 刷新 SVG 图表与评测档案
 ```
 
-详细数据与评测文档：[评测规范](docs/benchmarks/evaluation-spec.md) · [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md) · [上下文裁剪记录](docs/benchmarks/initial-context-ablation.md) · [自定义成员说明](docs/custom-agents.md)
+详细数据与评测文档：[能力边界规范](docs/benchmarks/capability-boundaries.md) · [评测规范](docs/benchmarks/evaluation-spec.md) · [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md) · [上下文裁剪记录](docs/benchmarks/initial-context-ablation.md) · [自定义成员说明](docs/custom-agents.md)
 
 ## 构建与发布（npm · [`lemma-agent`](https://www.npmjs.com/package/lemma-agent)）
 

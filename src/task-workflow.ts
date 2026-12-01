@@ -191,6 +191,10 @@ export function detectReadOnlyTestCommand(worktreePath: string): ReadOnlyTestCom
 		if (hasPyConfig || hasPyTests) {
 			return { lang: "python", label: "pytest -q", command: "pytest", args: ["-q"] };
 		}
+		const tscJs = join(worktreePath, "node_modules", "typescript", "bin", "tsc");
+		if (existsSync(join(worktreePath, "tsconfig.json")) && existsSync(tscJs)) {
+			return { lang: "node", label: "tsc --noEmit", command: process.execPath, args: [tscJs, "--noEmit"] };
+		}
 		return undefined;
 	} catch {
 		return undefined;

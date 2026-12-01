@@ -400,3 +400,30 @@ export function checkFileSyntax(cwd: string, rawPath: string): string | undefine
 		return `语法检查未通过：${error instanceof Error ? error.message : String(error)}`;
 	}
 }
+
+/** Read-only repository toolchain summary so members avoid probing package.json or forgetting build steps. */
+export function detectRepoToolingHint(cwd: string): string | undefined {
+	try {
+		const tags: string[] = [];
+		const pkgPath = join(cwd, "package.json");
+		if (existsSync(pkgPath)) {
+			try {
+				const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { type?: string; scripts?: Record<string, string> };
+				tags.push(`Node ${pkg.type === "module" ? "ESM (type=module)" : "CommonJS/JS"}`);
+				if (pkg.scripts?.build) tags.push(`build: \`npm run build\`（改源码后先构建再测）`);
+				if (pkg.scripts?.test) tags.push(`test: \`${pkg.scripts.test.slice(0, 60)}\``);
+			} catch {
+				tags.push("Node/npm 仓库");
+			}
+		}
+		if (existsSync(join(cwd, "pnpm-workspace.yaml"))) tags.push("pnpm workspace");
+		if (existsSync(join(cwd, "tsconfig.json"))) tags.push("TypeScript");
+		if (existsSync(join(cwd, "pyproject.toml"))) tags.push("Python (pyproject)");
+		if (existsSync(join(cwd, "go.mod"))) tags.push("Go");
+		if (existsSync(join(cwd, "Cargo.toml"))) tags.push("Rust/Cargo");
+		if (!tags.length) return undefined;
+		return tags.join(" · ").slice(0, 280);
+	} catch {
+		return undefined;
+	}
+}

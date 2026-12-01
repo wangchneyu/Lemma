@@ -12,6 +12,7 @@ import type { ChangeRecord, ChangeStore } from "./changes.ts";
 import { cleanEnv, detectCliRuntimeState, runCli, type CliRuntimeState } from "./cli-runner.ts";
 import { autonomyChecksForRoot, type AgentKind, type AppConfig, type ModelOption } from "./config.ts";
 import { WORKTREE_CONVENTION_FILES } from "./conventions.ts";
+import { detectRepoToolingHint } from "./code-tools.ts";
 import { addWorktree, commitAll, git, linkIgnoredDirs, numstat, repoRoot, snapshot } from "./git.ts";
 import { Learning, relevantLessons } from "./learning.ts";
 import { retrieveRepoMemory } from "./repo-memory.ts";
@@ -470,6 +471,10 @@ export async function runDispatch(kind: AgentKind, command: string[], deps: Disp
 		prompt = `【单跳快路】直接一步调用 edit 或 write 完成最小精准修改（内置即时语法诊断），改完后不要调 list_files、git_diff 或 bash，直接一句话收尾即可。\n\n${prompt}${preloaded ? `\n\n【快路预读取目标文件（已最新，可直接 edit/write，无需再 read）】\n${preloaded}` : ""}`;
 	} else if (!args.session_id && !readonlyMode && codeWorkspace) {
 		const preloaded = inlineReferencedFiles(cwd, args.task);
+		const repoTooling = detectRepoToolingHint(cwd);
+		if (repoTooling) {
+			prompt = `【仓库工具链摘要】${repoTooling}\n\n${prompt}`;
+		}
 		if (preloaded) {
 			prompt = `${prompt}\n\n【预读取目标/关联文件（已最新，无需再 list_files 或重复 read 下列文件，请直接基于此内容 edit/write 或编写测试）】\n${preloaded}`;
 		}

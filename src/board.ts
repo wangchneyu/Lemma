@@ -77,6 +77,8 @@ export type BoardState = {
 	order: string[];
 	nextId: number;
 	updatedAt: number;
+	/** Verbatim triggering user request captured on first task plan when GOAL.md is absent, preventing telephone-game spec distortion. */
+	originPrompt?: string;
 	messages?: BoardMessage[];
 };
 
@@ -374,6 +376,7 @@ export function buildMilestoneHandoff(goal: string | undefined, board: BoardStat
 export function taskBrief(goal: string | undefined, board: BoardState | undefined, taskId: string | undefined, mode: "relevant" | "full" = "relevant"): string {
 	const parts: string[] = [];
 	if (goal) parts.push(`【项目最终目标（GOAL.md）】\n${goal}`);
+	else if (board?.originPrompt) parts.push(`【原始需求核对锚点（请以原文导出名、参数签名、返回值与抛错规则为准，避免转述失真）】\n${board.originPrompt}`);
 	const tasks = boardTasks(board).filter((t) => t.status !== "dropped");
 	const task = taskId ? board?.tasks[taskId] : undefined;
 	if (task) {

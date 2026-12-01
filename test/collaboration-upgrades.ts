@@ -6,8 +6,8 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/conte
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openApp } from "../src/app.ts";
 import { startAdmin } from "../src/admin.ts";
-import { appendBoardMessage, Board, buildMilestoneHandoff, type BoardState } from "../src/board.ts";
-import { detectDiagnosticChecks } from "../src/code-tools.ts";
+import { appendBoardMessage, Board, buildMilestoneHandoff, taskBrief, type BoardState } from "../src/board.ts";
+import { detectDiagnosticChecks, detectRepoToolingHint } from "../src/code-tools.ts";
 import type { JobsState } from "../src/jobs.ts";
 import { completionRefusal } from "../src/task-lifecycle.ts";
 import { collectReadOnlyTestSnapshot, detectReadOnlyTestCommand, detectWorkflowStalls } from "../src/task-workflow.ts";
@@ -512,6 +512,39 @@ else { out({ type: "thread.started", thread_id: id }); out({ type: "item.complet
 		writeFileSync(join(pyDir, "pyproject.toml"), '[project]\nname = "demo"\n');
 		writeFileSync(join(pyDir, "tests/test_math.py"), "def test_add(): assert 1 + 1 == 2\n");
 		check(detectReadOnlyTestCommand(pyDir)?.lang === "python" && detectDiagnosticChecks(pyDir).some((c) => c.lang === "python"), "识别 Python 仓库只读 pytest 与 pyright 诊断");
+
+		// 5. detectRepoToolingHint + originPrompt 需求锚点 + TS tsc 只读探测
+		const tsDir = join(root, "ts-pkg-repo");
+		mkdirSync(join(tsDir, "node_modules", "typescript", "bin"), { recursive: true });
+		writeFileSync(join(tsDir, "package.json"), JSON.stringify({ type: "module", scripts: { build: "tsc", test: "vitest run" } }));
+		writeFileSync(join(tsDir, "tsconfig.json"), "{}");
+		writeFileSync(join(tsDir, "pnpm-workspace.yaml"), "packages:\n  - 'packages/*'\n");
+		writeFileSync(join(tsDir, "node_modules", "typescript", "bin", "tsc"), "");
+		const hint = detectRepoToolingHint(tsDir);
+		check(Boolean(hint?.includes("ESM") && hint?.includes("npm run build") && hint?.includes("pnpm workspace") && hint?.includes("TypeScript")), "detectRepoToolingHint 精确提取仓库构建/模块/工作区提示");
+		check(detectReadOnlyTestCommand(tsDir)?.label === "tsc --noEmit", "TS 无单测目录仓库自动回退识别 tsc --noEmit 只读类型检查");
+
+		const anchorBoard: BoardState = {
+			tasks: {
+				T1: {
+					id: "T1",
+					title: "实现 EventBus",
+					status: "todo",
+					deps: [],
+					notes: [],
+					dispatches: [],
+					changes: [],
+					createdAt: 1,
+					updatedAt: 1,
+				},
+			},
+			order: ["T1"],
+			nextId: 2,
+			updatedAt: 1,
+			originPrompt: "精确监听器 on 只传 (payload)，通配符 * 传 (event, payload)",
+		};
+		const briefWithAnchor = taskBrief(undefined, anchorBoard, "T1");
+		check(briefWithAnchor.includes("原始需求核对锚点") && briefWithAnchor.includes("通配符 * 传 (event, payload)"), "无 GOAL.md 时 taskBrief 自动透传 originPrompt 防止转述失真");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

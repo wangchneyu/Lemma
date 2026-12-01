@@ -433,7 +433,7 @@ function createJobTools(hub: JobHub) {
 const TASK_STATUSES = ["todo", "doing", "review", "done", "blocked", "dropped"] as const;
 
 /** 总调度维护分工表的工具：拆任务、改状态、起草目标 */
-function createBoardTools(config: AppConfig, project: ProjectFiles, changes: ChangeStore) {
+function createBoardTools(config: AppConfig, project: ProjectFiles, changes: ChangeStore, hub?: JobHub) {
 	const roleNames = config.roles.map((r) => r.name);
 	const memberPolicySchema = obj({ member: str(), model: opt(str()), maxReworks: opt(num({ minimum: 0, maximum: 3 })), escalateTo: opt(obj({ member: str(), model: opt(str()) }, { description: "连续返工死循环或达返工上限时，由 Monitor 自动保留分支升档接管的更强成员" })) }, { description: "明确授权依赖就绪后自动派发；maxReworks 限制独立复核/对抗返工次数，默认 0" });
 	const reviewerSchema = obj({ member: str(), model: opt(str()), blind: opt(bool({ description: "代码盲审模式：为 true 时不向复核员传递执行者的自述文本，仅基于需求与 git_diff 客观代码变更做盲审，消除迎合偏见" })) }, { description: "交付后自动派给另一独立成员复核；首次派工后锁定" });
@@ -527,10 +527,28 @@ function createBoardTools(config: AppConfig, project: ProjectFiles, changes: Cha
 				if (task.reviewer && executor && task.reviewer.member === executor) throw new Error("执行成员与独立复核成员不能相同。");
 				if (task.challenger && executor && task.challenger.member === executor) throw new Error("执行成员与对抗测试成员不能相同。");
 			}
+			let capturedOriginPrompt: string | undefined;
+			if (!project.goal() && hub?.harness) {
+				try {
+					const conv = await hub.harness.conversation(api.conversationId, context);
+					const recent = conv ? (await conv.entries({ order: "descending" }, 12, undefined, context)).items : [];
+					for (const e of recent) {
+						if (e.kind === "pi.input") {
+							const rawText = (e.model?.[0] as any)?.content;
+							const text = typeof rawText === "string" ? rawText : Array.isArray(rawText) ? rawText.map((b: any) => String(b?.text ?? "")).join("") : "";
+							if (text.trim()) {
+								capturedOriginPrompt = text.trim().slice(0, 2500);
+								break;
+							}
+						}
+					}
+				} catch {}
+			}
 			const { result } = await commitBoard(project, toolIO(api, context), (b) => {
 				// 同一次调用重放时不重复建任务
 				const done = (b as any).calls?.[api.callId] as string[] | undefined;
 				if (done) return done;
+				if (!b.originPrompt && capturedOriginPrompt) b.originPrompt = capturedOriginPrompt;
 				const ids = allTasks.map((_, index) => `T${b.nextId + index}`);
 				const dependencies = allTasks.map((task) => [...new Set((task.deps ?? []).map((id) => /^\+\d+$/.test(id) ? ids[Number(id.slice(1)) - 1] ?? "" : id))]);
 				const graph = new Map(Object.values(b.tasks).map((task) => [task.id, task.deps]));
@@ -856,7 +874,7 @@ export function createLocalAgentsExtension(
 		...(hasCodeMembers ? createCodeReadTools(pathRefusal, changes) : []),
 		...agents.filter((a) => a.available).map((a) => createAgentTool(a.kind, a.command!, deps, jobTask)),
 		...createJobTools(hub),
-		...createBoardTools(config, project, changes),
+		...createBoardTools(config, project, changes, hub),
 		// 子调度：只给总调度；子调度自己的对话里会去掉它（只有一层）
 		...(config.lead.enabled ? [createLeadTool(deps)] : []),
 	];
@@ -927,8 +945,8 @@ export function createLocalAgentsExtension(
 						...(roles ? ["角色分工（规划任务时给每项定角色，派工时按角色找成员；首选不可用时用后面的）：", roles, ""] : []),
 						"工作方式：",
 						"1. 先理解用户目标。简单问题直接回答，不必派活，也不必建分工表。",
-						"1a. 总控自带只读代码感知工具（list_files / outline_file / find_symbol / search_code / git_diff）：仓库问答、定位符号、排查报错直接 1 跳完成，不必派成员。只有明确需要改代码、专业能力、并行工作或独立核查才派成员；只读分析/审查派工传 readonly:true 免建 worktree。",
-						"2. 项目级、多步骤的任务：先用 plan_tasks 拆解，每项写清楚验收标准、角色、依赖；然后按依赖顺序派工，互不依赖的任务同时派。",
+						"1a. 总控自带只读代码感知工具（list_files / outline_file / find_symbol / search_code / git_diff）：仓库问答、定位符号、排查报错直接 1 跳完成，不必派成员。需要改代码、并行工作或独立核查才派成员；在陌生/大型仓库上总控只做 1–3 次快速定位即拆解或派工，勿空转耗尽执行成员预算；只读分析/审查派工传 readonly:true 免建 worktree。",
+						"2. 项目级、多步骤的任务：先用 plan_tasks 拆解，每项写清楚验收标准、角色、依赖；验收标准须原样保留所有导出名、精确函数/回调参数个数与签名、返回值字段与抛错条件（不得擅自合并或猜写签名），然后按依赖顺序派工，互不依赖的任务同时派。",
 						"3. 派工时传 task_id：成员会同时拿到项目目标、这项任务和分工全貌，知道自己在全局里的位置。",
 						"4. 选模型：按任务难度传 model。简单、机械的活用［经济］，日常开发用［标准］，复杂设计、跨模块改动、疑难问题才用［强力］。不确定就不传，用默认（角色配置里写了模型的优先用它）。",
 						"5. 成员完成后任务会变成「待验收」：用 review_task 对最新 result_id 检查、accept、rework 或 block，并写明证据。预设 checks 仅对成员文本汇报计算（不检查代码文件），不通过不能完成；编码任务请勿把函数签名或代码片段放进 checks（容易误拦已通过测试的代码），改用 acceptance 配合独立复核/测试验收。首次派工后标准锁定，不能降低标准绕过失败。",

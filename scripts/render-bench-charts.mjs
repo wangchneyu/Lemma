@@ -1384,7 +1384,7 @@ function buildReadmeBenchSection() {
 		``,
 		`![核心机制独立消融对照](docs/assets/bench-mechanisms-ablation.svg)`,
 		``,
-		`> 更多技术细节（同分母 Core 演进对比、全系统配置矩阵、四大机制数值明细、上下文与六维工程回归）：[完整评测记录](docs/benchmarks/tiered-coding-evaluation.md)。`,
+		`> 更多技术细节（同分母 Core 演进对比、全系统配置矩阵、四大机制数值明细、上下文与六维工程回归）：[完整评测记录](docs/benchmarks/tiered-coding-evaluation.md) · **能力适用区与模型边界规范**：[capability-boundaries.md](docs/benchmarks/capability-boundaries.md)。`,
 	];
 
 	return chartEmbeds.join("\n");
