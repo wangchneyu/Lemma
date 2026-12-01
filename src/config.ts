@@ -117,11 +117,28 @@ export interface OrchestratorConfig {
 	price?: Price;
 }
 
+export interface DockerSandboxConfig {
+	/** 是否将编码成员 bash 命令放入 Docker 容器沙盒中执行（默认关闭，保持本地 worktree 原生行为） */
+	enabled: boolean;
+	/** 容器镜像，默认 node:22-alpine */
+	image?: string;
+	/** 容器网络隔离策略：默认 none（断网），按需设为 bridge */
+	network?: "none" | "bridge";
+	/** 单条命令超时秒数，默认 60 */
+	timeoutSec?: number;
+	/** 内存上限，如 1g / 512m */
+	memory?: string;
+	/** CPU 上限，如 1.5 */
+	cpus?: string;
+}
+
 export interface IsolationConfig {
 	/** 每次派工在独立的 git worktree 里干活（工作目录是 git 仓库时生效） */
 	enabled: boolean;
 	/** 主目录里被 git 忽略、但干活需要的目录（依赖等），用目录联接挂到 worktree 里，不复制 */
 	linkDirs: string[];
+	/** 可选 Docker 容器沙盒设置（用于隔离运行不受信任测试/构建脚本） */
+	sandbox?: DockerSandboxConfig;
 }
 
 /** 角色：总调度拆任务时给每项任务定角色，派工时按角色找成员（像真人团队按岗位分工） */
@@ -454,6 +471,12 @@ export function normalizeConfig(raw: Partial<AppConfig>, path = "pi-agent.config
 		web: { ...DEFAULTS.web, ...(raw.web ?? {}) },
 	};
 	if (config.collaboration && typeof config.collaboration.instructions !== "string") throw new Error("collaboration.instructions 需要为字符串。");
+	if (config.isolation.sandbox?.network !== undefined && config.isolation.sandbox.network !== "none" && config.isolation.sandbox.network !== "bridge") {
+		throw new Error("isolation.sandbox.network 仅支持 none 或 bridge。");
+	}
+	if (config.isolation.sandbox?.timeoutSec !== undefined && (!Number.isFinite(config.isolation.sandbox.timeoutSec) || config.isolation.sandbox.timeoutSec <= 0)) {
+		throw new Error("isolation.sandbox.timeoutSec 需要正数秒。");
+	}
 	for (const value of Object.values(config.execution ?? {})) if (!Number.isSafeInteger(value) || value < 1 || value > 64) throw new Error("并发上限需要 1–64 的整数。");
 	if (config.budget.reservePerDispatchUsd !== undefined && (!Number.isFinite(config.budget.reservePerDispatchUsd) || config.budget.reservePerDispatchUsd < 0)) throw new Error("派工预算预留需要非负金额。");
 	if (config.budget.perRunUsd !== null && (!Number.isFinite(config.budget.perRunUsd) || config.budget.perRunUsd < 0)) throw new Error("每轮预算需要非负金额或 null。");

@@ -11,7 +11,17 @@ import type { EntryRecord } from "@earendil-works/pi-durable";
 import { agentAdapter } from "./agents.ts";
 import { memberKey, memberToolNames } from "./api-member.ts";
 import { applyChange, buildChangeDeliveryDraft, cleanChanges, dropChange, formatChangeRevisionPrompt } from "./change-ops.ts";
-import { buildIssueAutonomousPrompt, buildMorningBrief, createDraftPr, fetchGithubIssue, formatIssueGoal, type GithubIssue } from "./issue-workflow.ts";
+import {
+	buildIssueAutonomousPrompt,
+	buildMorningBrief,
+	buildPrSyncPrompt,
+	createDraftPr,
+	fetchGithubIssue,
+	fetchPrFeedback,
+	formatIssueGoal,
+	pushPrBranchFix,
+	type GithubIssue,
+} from "./issue-workflow.ts";
 import {
 	commitManagedRepo,
 	fetchManagedRepo,
@@ -32,7 +42,7 @@ import type { AgentKind, AppConfig } from "./config.ts";
 import { applyApiMemberDraft, applyAutonomyDraft, applyLimitsDraft, applyOrchestratorDraft, applyQuickMemberDraft } from "./member-settings.ts";
 import type { OrchestratorModel } from "./models.ts";
 import { appendBoardMessage, Board, boardMessagesForTask, boardTasks, type BoardMessageKind, type BoardState } from "./board.ts";
-import { readConvention, scanConventions } from "./conventions.ts";
+import { promoteLessonsToRules, readConvention, scanConventions, syncRules } from "./conventions.ts";
 import { diffText } from "./git.ts";
 import { Jobs, type JobRecord, type JobsState } from "./jobs.ts";
 import { LEAD_TOOL } from "./lead.ts";
@@ -40,7 +50,7 @@ import { editSettings, type SettingsDraft } from "./settings.ts";
 import { prepareRecovery, type RecoveryRequest } from "./task-recovery.ts";
 import { AgentSessions, RunBudget } from "./tools.ts";
 import { UxTelemetry, appendUxEvent, computeUxMetrics } from "./ux-telemetry.ts";
-import { Learning } from "./learning.ts";
+import { distillReviewLessons, Learning } from "./learning.ts";
 import { addRepoMemory, loadRepoMemory, removeRepoMemory, type RepoMemoryKind } from "./repo-memory.ts";
 import { Integrations, integrationSummary } from "./integrations.ts";
 import { readyTasks } from "./task-readiness.ts";
@@ -875,7 +885,7 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 								bash: c.api.bash,
 								bashAllow: c.api.bashAllow,
 								tools: [...memberToolNames(c.api), ...(c.api.httpTools ?? []).map((tool) => tool.id), ...(c.api.mcpServers ?? []).flatMap((grant) => grant.tools.map((tool) => `mcp_${grant.id}_${tool.name}`))],
-								codeTools: (c.workspace ?? "code") !== "none" && memberToolNames(c.api).includes("read") ? ["list_files", "search_code", "git_diff", "outline_file", "find_symbol"] : [],
+								codeTools: (c.workspace ?? "code") !== "none" && memberToolNames(c.api).includes("read") ? ["list_files", "search_code", "git_diff", "outline_file", "find_symbol", "check_diagnostics", "repo_map"] : [],
 							}
 						: null,
 				};
@@ -1460,6 +1470,64 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				}
 				return sendJson(res, prRes.ok ? 200 : 409, prRes);
 			}
+			if (url.pathname === "/api/pr/sync" && req.method === "POST") {
+				const body = await readControlBody(req, 16384);
+				const prRef = typeof body.pr === "string" || typeof body.pr === "number" ? String(body.pr).trim() : "";
+				if (!prRef) throw new HttpError(400, "缺少 pr 参数（支持 PR 编号、#123、owner/repo#123 或 GitHub PR URL）");
+				if (body.push === true) {
+					const cid = typeof body.changeId === "string" ? body.changeId.trim() : "";
+					if (!cid) throw new HttpError(400, "缺少 changeId 参数，无法执行 PR 分支同步推送");
+					const change = changes.get(cid);
+					if (!change) throw new HttpError(404, `找不到改动 ${cid}`);
+					let headBranch = typeof body.headBranch === "string" ? body.headBranch.trim() : "";
+					let prNumber = Number(prRef.replace(/^#/, ""));
+					if (!headBranch || !Number.isFinite(prNumber) || prNumber <= 0) {
+						try {
+							const fb = await fetchPrFeedback(prRef, { cwd: config.workdir });
+							headBranch = headBranch || fb.headRefName;
+							prNumber = fb.number;
+						} catch (err) {
+							throw new HttpError(502, err instanceof Error ? err.message : String(err));
+						}
+					}
+					const pushed = pushPrBranchFix({
+						change,
+						headBranch,
+						prNumber,
+						remote: typeof body.remote === "string" ? body.remote.trim() : undefined,
+						dryRun: body.dryRun === true,
+					});
+					if (pushed.ok && !pushed.dryRun) {
+						options.notify?.(`后台网页：${pushed.message}`);
+					}
+					return sendJson(res, pushed.ok ? 200 : 409, pushed);
+				}
+				let feedback;
+				try {
+					feedback = await fetchPrFeedback(prRef, { cwd: config.workdir });
+				} catch (err) {
+					throw new HttpError(502, err instanceof Error ? err.message : String(err));
+				}
+				const prompt = buildPrSyncPrompt(feedback);
+				const submit = body.submit !== false;
+				if (submit) {
+					await root.submit({ type: "input", content: prompt, whenBusy: "followUp" }, context);
+					await harness.commit(async (tx) => {
+						const doc = await tx.doc(Board);
+						appendBoardMessage(doc, {
+							controllerId: String(root.id),
+							from: "user",
+							to: "all",
+							kind: "handoff",
+							text: `已导入 PR #${feedback.number}（${feedback.title}）的 ${feedback.reviews.length} 条 Review 意见与 ${feedback.failedChecks.length} 项失败 CI 日志，开始同步修复。`,
+							at: Date.now(),
+						});
+						doc.updatedAt = Date.now();
+					}, context).catch(() => {});
+					options.notify?.(`后台网页：已导入 PR #${feedback.number} 反馈并下发同步修复`);
+				}
+				return sendJson(res, 200, { ok: true, submitted: submit, feedback, prompt });
+			}
 			const changeAction = url.pathname.match(/^\/api\/changes\/([^/]+)\/(apply|drop|revise)$/);
 			if (changeAction && req.method === "POST") {
 				const body = await readControlBody(req, 32768);
@@ -1644,6 +1712,18 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				const { path } = project.writeMorningBrief(content);
 				options.notify?.(`后台网页：已生成晨间简报（${path}）`);
 				return sendJson(res, 200, { ok: true, path, content });
+			}
+			if (url.pathname === "/api/learn/promote" && req.method === "POST") {
+				const body = await readControlBody(req, 4096);
+				const learning = await harness.snapshot(Learning, context);
+				const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
+				const candidates = distillReviewLessons({ lessons: learning?.lessons, board: boardDoc });
+				const promoted = promoteLessonsToRules(config.workdir, candidates);
+				const synced = body.sync === true && promoted.added.length ? syncRules(config.workdir) : undefined;
+				if (promoted.added.length) {
+					options.notify?.(`后台网页：${promoted.message}`);
+				}
+				return sendJson(res, 200, { ...promoted, totalCandidates: candidates.length, ...(synced ? { synced } : {}) });
 			}
 			if (url.pathname === "/api/board/message" && req.method === "POST") {
 				const body = await readControlBody(req, 8192);

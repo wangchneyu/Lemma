@@ -240,7 +240,6 @@ export function formatIssueGoal(issue: GithubIssue): string {
 	return `${lines.join("\n").trimEnd()}\n`;
 }
 
-/** 构造面向长程无人值守执行的 Issue 总控启动指令 */
 export function buildIssueAutonomousPrompt(
 	issue: GithubIssue,
 	opts: { strict?: boolean; reviewer?: string; challenger?: string; coder?: string } = {},
@@ -498,4 +497,389 @@ export function buildMorningBrief(input: {
 	}
 
 	return `${lines.join("\n").trimEnd()}\n`;
+}
+
+export interface PrRef {
+	owner: string;
+	repo: string;
+	number: number;
+	url: string;
+}
+
+export interface PrReviewComment {
+	author: string;
+	state?: string;
+	path?: string;
+	line?: number;
+	body: string;
+	createdAt?: string;
+}
+
+export interface PrFailedCheck {
+	name: string;
+	conclusion: string;
+	detailsUrl?: string;
+	runId?: string;
+	logExcerpt?: string;
+}
+
+export interface PrFeedback {
+	owner: string;
+	repo: string;
+	number: number;
+	title: string;
+	url: string;
+	state: string;
+	headRefName: string;
+	baseRefName: string;
+	body: string;
+	reviews: PrReviewComment[];
+	comments: PrReviewComment[];
+	failedChecks: PrFailedCheck[];
+	source: "gh" | "api";
+}
+
+export interface PrSyncPushResult {
+	ok: boolean;
+	branch: string;
+	prNumber: number;
+	dryRun?: boolean;
+	message: string;
+}
+
+/** 解析 PR 引用：支持完整 URL、owner/repo#123、#123 或 123 */
+export function parsePrRef(input: string, cwd?: string): PrRef {
+	const raw = input.trim();
+	if (!raw) throw new Error("请提供 GitHub PR 链接或编号（如 123、#123 或 https://github.com/owner/repo/pull/123）。");
+
+	const urlMatch = raw.match(/^https?:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)(?:[/?#].*)?$/i);
+	if (urlMatch) {
+		const owner = urlMatch[1]!;
+		const repo = urlMatch[2]!;
+		const number = Number(urlMatch[3]);
+		return { owner, repo, number, url: `https://github.com/${owner}/${repo}/pull/${number}` };
+	}
+
+	const slugMatch = raw.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#(\d+)$/);
+	if (slugMatch) {
+		const owner = slugMatch[1]!;
+		const repo = slugMatch[2]!;
+		const number = Number(slugMatch[3]);
+		return { owner, repo, number, url: `https://github.com/${owner}/${repo}/pull/${number}` };
+	}
+
+	const numMatch = raw.match(/^#?(\d+)$/);
+	if (numMatch) {
+		const number = Number(numMatch[1]);
+		const detected = cwd ? detectGithubRepo(cwd) : undefined;
+		if (!detected) {
+			throw new Error(`无法从当前目录识别 GitHub origin 仓库；请改用 owner/repo#${number} 或完整 PR URL。`);
+		}
+		return {
+			owner: detected.owner,
+			repo: detected.repo,
+			number,
+			url: `https://github.com/${detected.owner}/${detected.repo}/pull/${number}`,
+		};
+	}
+
+	throw new Error(`无法识别的 GitHub PR 格式：${raw}（支持 123、#123、owner/repo#123 或完整 URL）。`);
+}
+
+function extractGithubRunId(url?: string): string | undefined {
+	if (!url) return undefined;
+	const m = url.match(/\/actions\/runs\/(\d+)/i);
+	return m?.[1];
+}
+
+function isFailedCheckConclusion(conclusion: unknown, state?: unknown): boolean {
+	const val = String(conclusion || state || "").toLowerCase();
+	return val === "failure" || val === "timed_out" || val === "error" || val === "action_required" || val === "startup_failure";
+}
+
+/**
+ * 拉取 Pull Request 上的人类 Review 批注、普通评论及失败的 GitHub Actions CI 日志：
+ * 优先复用本机 gh CLI，不可用时降级到只读 GitHub REST API。
+ */
+export async function fetchPrFeedback(
+	refInput: string | PrRef,
+	opts: { cwd?: string; ghBin?: string; fetcher?: typeof fetch; token?: string } = {},
+): Promise<PrFeedback> {
+	const ref = typeof refInput === "string" ? parsePrRef(refInput, opts.cwd) : refInput;
+	const repoSlug = `${ref.owner}/${ref.repo}`;
+
+	const ghRes = runGh(
+		[
+			"pr",
+			"view",
+			String(ref.number),
+			"--repo",
+			repoSlug,
+			"--json",
+			"number,title,url,state,headRefName,baseRefName,body,reviews,comments,statusCheckRollup",
+		],
+		{ cwd: opts.cwd, ghBin: opts.ghBin },
+	);
+
+	if (ghRes.ok && ghRes.stdout) {
+		try {
+			const data = JSON.parse(ghRes.stdout) as any;
+			const reviews: PrReviewComment[] = [];
+			if (Array.isArray(data.reviews)) {
+				for (const r of data.reviews) {
+					const body = String(r?.body ?? "").trim();
+					const state = String(r?.state ?? "").trim();
+					if (!body && state !== "CHANGES_REQUESTED") continue;
+					reviews.push({
+						author: String(r?.author?.login ?? "reviewer"),
+						...(state ? { state } : {}),
+						body: body || `(${state})`,
+						...(r?.submittedAt ? { createdAt: String(r.submittedAt) } : {}),
+					});
+				}
+			}
+
+			// 额外尝试获取行内代码 Review 评论（若 gh 不支持或无权则静默跳过）
+			const inlineRes = runGh(["api", `repos/${repoSlug}/pulls/${ref.number}/comments`], {
+				cwd: opts.cwd,
+				ghBin: opts.ghBin,
+				timeoutMs: 10_000,
+			});
+			if (inlineRes.ok && inlineRes.stdout) {
+				try {
+					const inlineList = JSON.parse(inlineRes.stdout);
+					if (Array.isArray(inlineList)) {
+						for (const item of inlineList) {
+							const body = String(item?.body ?? "").trim();
+							if (!body) continue;
+							const lineNum = Number(item?.line ?? item?.original_line);
+							reviews.push({
+								author: String(item?.user?.login ?? "reviewer"),
+								...(item?.path ? { path: String(item.path) } : {}),
+								...(Number.isFinite(lineNum) && lineNum > 0 ? { line: lineNum } : {}),
+								body,
+								...(item?.created_at ? { createdAt: String(item.created_at) } : {}),
+							});
+						}
+					}
+				} catch {
+					// ignore invalid inline JSON
+				}
+			}
+
+			const comments: PrReviewComment[] = Array.isArray(data.comments)
+				? data.comments
+						.map((cm: any) => ({
+							author: String(cm?.author?.login ?? "user"),
+							body: String(cm?.body ?? "").trim(),
+							...(cm?.createdAt ? { createdAt: String(cm.createdAt) } : {}),
+						}))
+						.filter((cm: PrReviewComment) => Boolean(cm.body))
+				: [];
+
+			const failedChecks: PrFailedCheck[] = [];
+			const seenRuns = new Set<string>();
+			if (Array.isArray(data.statusCheckRollup)) {
+				for (const chk of data.statusCheckRollup) {
+					const conclusion = String(chk?.conclusion ?? chk?.state ?? chk?.status ?? "");
+					if (!isFailedCheckConclusion(chk?.conclusion, chk?.state)) continue;
+					const detailsUrl = chk?.detailsUrl || chk?.targetUrl ? String(chk.detailsUrl || chk.targetUrl) : undefined;
+					const runId = extractGithubRunId(detailsUrl);
+					let logExcerpt: string | undefined;
+					if (runId && !seenRuns.has(runId) && seenRuns.size < 3) {
+						seenRuns.add(runId);
+						const logRes = runGh(["run", "view", runId, "--repo", repoSlug, "--log-failed"], {
+							cwd: opts.cwd,
+							ghBin: opts.ghBin,
+							timeoutMs: 15_000,
+						});
+						if (logRes.ok && logRes.stdout) {
+							logExcerpt = logRes.stdout.slice(-2400);
+						}
+					}
+					failedChecks.push({
+						name: String(chk?.name ?? chk?.context ?? "CI Check"),
+						conclusion: conclusion || "FAILURE",
+						...(detailsUrl ? { detailsUrl } : {}),
+						...(runId ? { runId } : {}),
+						...(logExcerpt ? { logExcerpt } : {}),
+					});
+				}
+			}
+
+			return {
+				owner: ref.owner,
+				repo: ref.repo,
+				number: Number(data.number ?? ref.number),
+				title: String(data.title ?? "").trim() || `PR #${ref.number}`,
+				url: String(data.url ?? ref.url),
+				state: String(data.state ?? "OPEN"),
+				headRefName: String(data.headRefName ?? "").trim(),
+				baseRefName: String(data.baseRefName ?? "main").trim() || "main",
+				body: String(data.body ?? "").trim(),
+				reviews,
+				comments,
+				failedChecks,
+				source: "gh",
+			};
+		} catch {
+			// fall back to REST API
+		}
+	}
+
+	const doFetch = opts.fetcher ?? fetch;
+	const token = opts.token ?? process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
+	const headers: Record<string, string> = {
+		Accept: "application/vnd.github+json",
+		"User-Agent": "lemma-agent",
+	};
+	if (token) headers.Authorization = `Bearer ${token}`;
+
+	const prResp = await doFetch(`https://api.github.com/repos/${ref.owner}/${ref.repo}/pulls/${ref.number}`, { headers });
+	if (!prResp.ok) {
+		throw new Error(`无法拉取 PR #${ref.number}（gh: ${ghRes.stderr || "不可用"}; HTTP ${prResp.status}）。`);
+	}
+	const prJson = (await prResp.json()) as any;
+	let reviews: PrReviewComment[] = [];
+	try {
+		const revResp = await doFetch(`https://api.github.com/repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/reviews`, { headers });
+		if (revResp.ok) {
+			const revList = (await revResp.json()) as any[];
+			if (Array.isArray(revList)) {
+				reviews = revList
+					.filter((r) => Boolean(r?.body?.trim()) || r?.state === "CHANGES_REQUESTED")
+					.map((r) => ({
+						author: String(r?.user?.login ?? "reviewer"),
+						...(r?.state ? { state: String(r.state) } : {}),
+						body: String(r?.body ?? "").trim() || `(${String(r?.state ?? "REVIEW")})`,
+						...(r?.submitted_at ? { createdAt: String(r.submitted_at) } : {}),
+					}));
+			}
+		}
+	} catch {
+		// best effort
+	}
+	return {
+		owner: ref.owner,
+		repo: ref.repo,
+		number: Number(prJson.number ?? ref.number),
+		title: String(prJson.title ?? "").trim() || `PR #${ref.number}`,
+		url: String(prJson.html_url ?? ref.url),
+		state: String(prJson.state ?? "open"),
+		headRefName: String(prJson.head?.ref ?? "").trim(),
+		baseRefName: String(prJson.base?.ref ?? "main").trim() || "main",
+		body: String(prJson.body ?? "").trim(),
+		reviews,
+		comments: [],
+		failedChecks: [],
+		source: "api",
+	};
+}
+
+/** 将 PR Review 批注与失败 CI 日志整理成总控可直接执行的精准修复指令 */
+export function buildPrSyncPrompt(feedback: PrFeedback): string {
+	const lines: string[] = [
+		`请根据 GitHub Pull Request #${feedback.number}（${feedback.title}，${feedback.url}）的最新人工审查意见与 CI 检查结果，完成针对性修复与复验：`,
+		`- 源分支：\`${feedback.headRefName || "当前 PR 分支"}\` → 目标分支：\`${feedback.baseRefName}\``,
+		`1) 先用只读代码感知工具（repo_map / outline_file / find_symbol / read）核对下面每条 Review 意见与 CI 失败日志对应的真实源码；`,
+		`2) 使用 plan_tasks 或 fast_path 在隔离 worktree 内实施最小必要修复，严格禁止修改 ${feedback.baseRefName}/main/master，禁止强推（force push）；`,
+		`3) 完成独立盲审与只读测试复验后，汇报每条 Review 意见与 CI 检查的逐项修复情况，等待人工确认或一键同步推送到原 PR 分支。`,
+	];
+
+	if (feedback.reviews.length) {
+		lines.push("", `【人类 Review 意见（${feedback.reviews.length} 条）】`);
+		for (const r of feedback.reviews.slice(0, 12)) {
+			const loc = r.path ? `${r.path}${r.line ? `:${r.line}` : ""} · ` : "";
+			const state = r.state ? `[${r.state}] ` : "";
+			lines.push(`- **@${r.author}** ${state}${loc}${r.body.replace(/\s+/g, " ").slice(0, 420)}`);
+		}
+	}
+
+	if (feedback.comments.length) {
+		lines.push("", `【PR 讨论评论（${feedback.comments.length} 条）】`);
+		for (const c of feedback.comments.slice(0, 8)) {
+			lines.push(`- **@${c.author}**：${c.body.replace(/\s+/g, " ").slice(0, 320)}`);
+		}
+	}
+
+	if (feedback.failedChecks.length) {
+		lines.push("", `【失败的 CI 检查（${feedback.failedChecks.length} 项）】`);
+		for (const chk of feedback.failedChecks.slice(0, 5)) {
+			lines.push(`- **${chk.name}** (${chk.conclusion})${chk.detailsUrl ? ` · ${chk.detailsUrl}` : ""}`);
+			if (chk.logExcerpt) {
+				lines.push("```text", chk.logExcerpt.trim(), "```");
+			}
+		}
+	}
+
+	if (!feedback.reviews.length && !feedback.comments.length && !feedback.failedChecks.length) {
+		lines.push("", "【当前反馈状态】", "暂未发现未解决的 Review 批注或失败 CI；请仅在确认本地有遗漏测试时做补充核验。");
+	}
+	return lines.join("\n");
+}
+
+/** 将已验证改动提交受控非强推同步至既有 PR 的 head 分支（严禁推送 main/master 等受保护分支） */
+export function pushPrBranchFix(input: {
+	change: ChangeRecord;
+	headBranch: string;
+	prNumber: number;
+	remote?: string;
+	dryRun?: boolean;
+}): PrSyncPushResult {
+	const branch = input.headBranch.trim();
+	const remote = input.remote?.trim() || "origin";
+	if (!branch || PROTECTED_BRANCH_RE.test(branch)) {
+		return {
+			ok: false,
+			branch,
+			prNumber: input.prNumber,
+			message: `安全拦截：拒绝向受保护或无效分支（${branch || "空"}）推送 PR #${input.prNumber} 的修复提交。`,
+		};
+	}
+	if (!input.change.branch || PROTECTED_BRANCH_RE.test(input.change.branch)) {
+		return {
+			ok: false,
+			branch,
+			prNumber: input.prNumber,
+			message: `安全拦截：改动 #${input.change.id} 来源分支无效或为受保护分支（${input.change.branch || "空"}）。`,
+		};
+	}
+	if (input.change.status === "running" || input.change.status === "dropped" || !input.change.files.length) {
+		return {
+			ok: false,
+			branch,
+			prNumber: input.prNumber,
+			message: `改动 #${input.change.id} 当前状态（${input.change.status}，${input.change.files.length} 个文件）不可同步推送。`,
+		};
+	}
+	if (input.dryRun) {
+		return {
+			ok: true,
+			branch,
+			prNumber: input.prNumber,
+			dryRun: true,
+			message: `PR #${input.prNumber} 同步推送预览（dry-run）：将把 ${input.change.head.slice(0, 12)} 非强推至 ${remote}/${branch}。`,
+		};
+	}
+
+	const pushRes = spawnSync("git", ["-C", input.change.root, "push", remote, `${input.change.head}:refs/heads/${branch}`], {
+		encoding: "utf8",
+		timeout: 30_000,
+		windowsHide: true,
+	});
+	if (pushRes.error || pushRes.status !== 0) {
+		const errText = pushRes.error?.message || (pushRes.stderr || pushRes.stdout || "git push 失败").trim();
+		return {
+			ok: false,
+			branch,
+			prNumber: input.prNumber,
+			message: `推送改动 #${input.change.id} 到 PR #${input.prNumber} 分支 ${remote}/${branch} 失败：${errText}`,
+		};
+	}
+	return {
+		ok: true,
+		branch,
+		prNumber: input.prNumber,
+		message: `已将改动 #${input.change.id} 非强推同步到 PR #${input.prNumber} 分支 ${remote}/${branch}。`,
+	};
 }

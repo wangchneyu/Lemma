@@ -622,6 +622,7 @@ export function createChangesView() {
 				${actionable ? `<button type="button" class="ghost-btn tiny" data-revise-change="${esc(c.id)}">${comments.length ? `打回修改 (${comments.length} 条批注)` : "打回修改"}</button>` : ""}
 				${c.status !== "dropped" ? `<button type="button" class="ghost-btn tiny" data-draft-change="${esc(c.id)}">Commit / PR 草稿</button>` : ""}
 				${c.branch && c.status !== "dropped" && c.files?.length ? `<button type="button" class="ghost-btn tiny" data-draft-pr-change="${esc(c.id)}">创建 Draft PR</button>` : ""}
+				${c.branch && c.status !== "dropped" && c.files?.length ? `<button type="button" class="ghost-btn tiny" data-sync-pr-change="${esc(c.id)}">同步 PR 反馈</button>` : ""}
 				${c.branch && c.status !== "dropped" ? `<button type="button" class="ghost-btn tiny" data-push-branch="${esc(c.branch)}">推送分支到远端</button>` : ""}
 				${actionable ? `<button type="button" class="ghost-btn tiny" data-drop-change="${esc(c.id)}">丢弃改动</button>` : ""}
 				${actionable ? `<button type="button" class="copy-cmd mono" data-copy="${cmd("apply")}">${cmd("apply")}</button>` : ""}
@@ -1019,6 +1020,31 @@ export function createChangesView() {
 						toast(`创建 Draft PR 失败：${err.message}`);
 					} finally {
 						draftPrBtn.disabled = false;
+					}
+				}
+				const syncPrBtn = target.closest("[data-sync-pr-change]");
+				if (syncPrBtn) {
+					const cid = syncPrBtn.dataset.syncPrChange;
+					const ch = store.changes.find((x) => x.id === cid);
+					const prInput = window.prompt("输入要同步反馈的 GitHub PR 编号或链接（如 #123）：", "");
+					if (!prInput || !prInput.trim()) return;
+					const canPush = ch?.status === "pending" && ch?.files?.length;
+					const confirmed = await confirmDialog({
+						title: `同步 PR ${prInput.trim()} 反馈与修复`,
+						message: canPush
+							? `是否拉取 PR ${prInput.trim()} 的人类 Review 评论与失败 CI 日志并下发修复？（若改动 #${cid} 已修复完毕，可在终端执行 /pr sync ${prInput.trim()} --push ${cid} 非强推到该 PR 分支）`
+							: `是否拉取 PR ${prInput.trim()} 的人类 Review 评论与失败 CI 日志并下发修复？`,
+						confirmText: "拉取 PR 反馈并下发修复",
+					});
+					if (!confirmed) return;
+					syncPrBtn.disabled = true;
+					try {
+						const res = await post("/api/pr/sync", { pr: prInput.trim(), changeId: cid, submit: true });
+						toast(res.message || `已同步 PR ${prInput.trim()} 反馈并下发修复`);
+					} catch (err) {
+						toast(`PR 同步失败：${err.message}`);
+					} finally {
+						syncPrBtn.disabled = false;
 					}
 				}
 			});

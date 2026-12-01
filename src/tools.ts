@@ -41,8 +41,9 @@ import { RunBudget } from "./dispatch.ts";
 import { createTaskRecoveryTool, pendingRecovery, prepareRecovery, type RecoveryRequest } from "./task-recovery.ts";
 import { createRepoGitTool } from "./git-workbench.ts";
 import { readyTasks } from "./task-readiness.ts";
-import { createTaskWorkflow, detectWorkflowStalls } from "./task-workflow.ts";
+import { checkerVerdict, collectReadOnlyTestSnapshot, createTaskWorkflow, detectWorkflowStalls, inlineDiffForReview } from "./task-workflow.ts";
 import { createIntegrations, type IntegrationHooks } from "./integrations.ts";
+import { getWorkflowGuide, WORKFLOW_GUIDE_CATALOG } from "./workflow-guides.ts";
 import { appendUxEvent } from "./ux-telemetry.ts";
 
 export { AgentSessions, estimateCost, RunBudget } from "./dispatch.ts";
@@ -808,10 +809,13 @@ function createRequestApplyTool(config: AppConfig, changes: ChangeStore, getConf
 export interface FastDispatchOptions {
 	member?: AgentKind;
 	model?: string;
-	readonly?: boolean;
 	cwd?: string;
-	onOutput?: (chunk: string) => void;
+	readonly?: boolean;
+	blindReview?: boolean;
+	reviewer?: AgentKind;
+	maxReworks?: number;
 	signal?: AbortSignal;
+	onOutput?: (chunk: string) => void;
 	autoConfirmApply?: boolean;
 }
 
@@ -821,8 +825,25 @@ export interface FastDispatchOutcome {
 	changeId?: string;
 	filesCount: number;
 	escalated: boolean;
+	blindReview?: { member: AgentKind; verdict: "accept" | "rework" | "block" | "skipped"; evidence: string; reworks: number };
 	applied?: boolean;
 	applyMessage?: string;
+}
+
+function createWorkflowGuideTool() {
+	return defineTool({
+		name: "get_workflow_guide",
+		description: `按需加载 Lemma 协作、盲审、恢复、联合集成、Git 推送或分级路由详细规范（Progressive Disclosure）。可选主题：${WORKFLOW_GUIDE_CATALOG}`,
+		parameters: obj({
+			topic: oneOf(["handoff", "recovery", "review", "integration", "git", "routing"], {
+				description: "指南主题名称",
+			}),
+		}),
+		replay: "safe",
+		execute: async (args: { topic: string }) => ({
+			output: [{ type: "text" as const, text: getWorkflowGuide(args.topic) }],
+		}),
+	});
 }
 
 export function createLocalAgentsExtension(
@@ -846,7 +867,7 @@ export function createLocalAgentsExtension(
 	const memberTools = new Map<AgentKind, Extension>();
 	for (const a of agents) {
 		const api = config.agents[a.kind].api;
-		if (a.available && api) memberTools.set(a.kind, createMemberTools(a.kind, api, { workspace: config.agents[a.kind].workspace ?? "code", changes, project }));
+		if (a.available && api) memberTools.set(a.kind, createMemberTools(a.kind, api, { workspace: config.agents[a.kind].workspace ?? "code", changes, project, sandbox: config.isolation.sandbox }));
 	}
 	const deps: DispatchDeps = { config, changes, project, hub, memberTools, ...(proxy ? { proxy } : {}) };
 	const integrationHooks: IntegrationHooks = {};
@@ -867,6 +888,7 @@ export function createLocalAgentsExtension(
 	const tools = [
 		...integrations.tools,
 		createReadResultTool(),
+		createWorkflowGuideTool(),
 		createTaskReviewTool(project, config, changes),
 		createTaskRecoveryTool(project, config, changes),
 		createRepoGitTool({ config, changes, getHarness: () => hub.harness, onChanged: () => hub.changed() }),
@@ -943,51 +965,21 @@ export function createLocalAgentsExtension(
 						roster,
 						"",
 						...(roles ? ["角色分工（规划任务时给每项定角色，派工时按角色找成员；首选不可用时用后面的）：", roles, ""] : []),
-						"工作方式：",
-						"1. 先理解用户目标。简单问题直接回答，不必派活，也不必建分工表。",
-						"1a. 总控自带只读代码感知工具（list_files / outline_file / find_symbol / search_code / git_diff）：仓库问答、定位符号、排查报错直接 1 跳完成，不必派成员。需要改代码、并行工作或独立核查才派成员；在陌生/大型仓库上总控只做 1–3 次快速定位即拆解或派工，勿空转耗尽执行成员预算；只读分析/审查派工传 readonly:true 免建 worktree。",
-						"2. 项目级、多步骤的任务：先用 plan_tasks 拆解，每项写清楚验收标准、角色、依赖；验收标准须原样保留所有导出名、精确函数/回调参数个数与签名、返回值字段与抛错条件（不得擅自合并或猜写签名），然后按依赖顺序派工，互不依赖的任务同时派。",
-						"3. 派工时传 task_id：成员会同时拿到项目目标、这项任务和分工全貌，知道自己在全局里的位置。",
-						"4. 选模型：按任务难度传 model。简单、机械的活用［经济］，日常开发用［标准］，复杂设计、跨模块改动、疑难问题才用［强力］。不确定就不传，用默认（角色配置里写了模型的优先用它）。",
-						"5. 成员完成后任务会变成「待验收」：用 review_task 对最新 result_id 检查、accept、rework 或 block，并写明证据。预设 checks 仅对成员文本汇报计算（不检查代码文件），不通过不能完成；编码任务请勿把函数签名或代码片段放进 checks（容易误拦已通过测试的代码），改用 acceptance 配合独立复核/测试验收。首次派工后标准锁定，不能降低标准绕过失败。",
-						"5a. 跨成员交接使用 ask_* 的 inputs，按 result_id、offset、limit（默认且单段上限 8000）交付原文片段；若交付超过 8000 字且有后续偏移，必须在 inputs 中追加多段切片（如 offset:8000）或先用 read_result 读完需求契约全文，严禁只交接前一段让下游靠猜测实现。有依赖的任务必须等前置任务验收完成才能派工。业务工具 POST 失败时可能已在远端生效，先核对状态，不自动重试。",
-						"5b. 优先复用同一任务已验收结果及可信证据；结构化交接优先 inputs.field，只送必要字段。资料过期、来源冲突或任务要求独立核查时才重查，并说明原因；不要用未经核验的缓存替代独立审查。",
-						"5c. 受阻或被取消后，用 recover_task inspect 查清失败依据；resume 续接原成员、supply 补资料、reassign 换人。按返回的 dispatch 参数调用对应 ask_*，只修失败部分；不重跑已验收前置任务，不降低验收标准。恢复同一任务不要重复 plan_tasks。",
-						"5d. ready_tasks 返回系统计算的就绪队列与等待原因（出现停滞或重复返工死循环时会附带 stalls 监控告警）。明确授权自动执行时，plan_tasks 为对应任务声明 automation:{member,model?,maxReworks?}；依赖验收通过后 Durable 自动交接结果并派工。未声明不自动执行，不要再对自动执行中的任务重复 ask_*；batch 互不重叠的同类改造可用 plan_tasks.shards 一键分片。跨分支契约变更或对齐通知可用 post_board_message 广播给相关任务；超长项目在里程碑节点可用 save_handoff 固化接力简报。",
-						"5e. 要求独立复核或高严格度验收时，plan_tasks 支持 mode:\"fast\"|\"standard\"|\"strict\"、reviewer:{member,model?,blind?} 与 challenger:{member,model?}。成员必须不同于执行者，acceptance 须完整写明功能、参数校验与边界条件（strict 强制盲审与严格依据）。challenger 会在最终验收前以只读反例测试攻击边界漏洞；代码盲审不传执行者自述，通过才完成，返工仅在已授权次数内续接原成员，不可绕过标 done。",
-						"5f. 多个成员代码分支直接调 integrate_changes(changes:[完整改动编号], wait:true) 原生挂起等待合流与联合检查（一次往返拿最终结果，不必再单独调 read_integration）；若主目录或来源更新导致过期，传 rerun_id + wait:true 重验；若出现合并冲突（conflict）或跨模块检查失败（failed），用 repair_integration(..., wait:true) 在独立修复副本解决并重跑全部检查。自动依赖任务包含多分支时由 Durable 先集成，通过才派下游。集成只改独立副本，最终应用必须用户终端 /apply 或 request_apply 弹窗确认，模型无权代替确认。",
-						"5g. 自适应快慢路径与路径契约（scope）：只读问答由总控 1 跳直查或传 readonly:true 免隔离派工；单文件低风险小改动走单跳快路（ask_* 传 fast_path:true，不建分工表、不走盲审集成，完成后直接 request_apply 弹窗确认，若实际修改超过 2 个文件系统自动升级保留分支）；核心逻辑启用独立复核/代码盲审（automation + reviewer:{member,blind:true}）；多模块并行或高风险开发走完整契约并行集成（先在 plan_tasks 冻结并对齐精确导出名、签名、返回值字段与抛错契约，分别下发给实现与测试子任务并锁定各自 scope:{allow,forbid} → 同轮并行派工 → 下游一次 integrate_changes(..., wait:true) 联合集成；注意并行阶段测试分支仅见初始桩代码，应提示测试成员按接口契约写测试并用 node --check 收尾，勿在孤立分支调试未实现桩或越界修改实现文件）。",
-						"6. 需要在之前的上下文里继续时，传入上次返回的 session_id。同一个成员可以同时开多个会话（多个新派工），各自独立；但同一个会话同一时间只能有一个派工。",
-						"6a. 成员结果默认只带限长预览；全文按 result_id 持久保存。缺少证据时用 read_result 分页读取，不能把截断预览当全文。续接只发送变更和必要证据，避免重复复制整段历史。",
-						"6b. ask_* 默认自动省略原成员会话里未变化的项目背景与相同交接片段；改了目标/约束会重发。怀疑原会话缺失或用户要求完整核对时用 context_mode=full；不能把少传字符当作真实 token/费用节省结论。",
+						"工作方式（核心规则 · 默认单循环/轻量优先，低频细节用 get_workflow_guide 按需加载）：",
+						"1. 简单问题直接回答、不必建分工表，或先用只读感知工具（repo_map / list_files / outline_file / find_symbol / search_code / git_diff）1 跳回答；陌生大仓最多做 1–3 次快速定位即拆解或派工，勿空转耗预算；只读分析派工传 readonly:true。",
+						"2. 单文件低风险小改优先 fast_path:true（不建表）；多步骤或高风险任务用 plan_tasks 拆解，acceptance 原样保留所有导出名、精确函数/回调签名与抛错规则（编码任务留空 checks），按需锁定 scope:{allow,forbid}、automation 与 reviewer:{blind:true}。",
+						"3. 派工传 task_id、续接传 session_id，长任务或并行任务用 background:true 搭配 wait_jobs / cancel_job；跨成员交接仅引用已验收结果（inputs 或 read_result，禁猜未读片段）；多分支代码直接调 integrate_changes(..., wait:true) 联合验证（冲突用 repair_integration），最终合入必须由用户 /apply 或主动调 request_apply 确认。",
+						"4. 受阻/资料过期/返工调 recover_task(inspect/resume/supply/reassign)，不重跑已验收前置或降标；未通过检查禁止标 done。",
+						`5. 按需指南（Progressive Disclosure）：遇到具体高级流程时调 get_workflow_guide(topic) 获取细则，可选：${WORKFLOW_GUIDE_CATALOG}。`,
 						...(config.lead.enabled
-							? [
-									`6b. 子调度（${LEAD_TOOL}）：目标很大、能分成几块相对独立的子目标时（比如前端 / 后端 / 数据），把每块整个交给一个子调度：给出子目标、范围和验收标准，它会自己拆任务、派成员、验收后汇报给你。几个子调度可以在同一轮里并行。小任务直接派成员，不要用子调度。子调度汇报后，你仍要对照验收标准核对。`,
-								]
+							? [`6. 子调度（${LEAD_TOOL}）：仅大型可独立拆分目标时并行下发，小任务直接派成员。`]
 							: []),
-						"7. 完成实际派工后，再用中文汇报：有任务编号时按编号说明成员、模型、结果、改动与未完成事项；没有派工的普通对话不套执行汇报模板。",
-						...(config.autonomy.enabled && hasCodeMembers ? [
-							`代码工作区成员启用配置验收与有限修复，最多修复 ${config.autonomy.maxRepairAttempts} 次。领域成员不执行代码检查或自动代码修复，需要按任务的业务验收标准核对证据。收到“停止重试”时不要再派相同任务。`,
-							"不要反复转发完整历史；续接用 session_id，跨成员交接传必要资料，代码改动才使用 based_on。未通过的检查不能通过改测试标准或标 done 绕过。",
-						] : []),
-						"",
-						"同步和异步：",
-						"- 不传 background 时，派工会等成员做完才返回；同一轮里的几个派工并行执行，但要等最慢的那个。",
-						"- 耗时长、互不依赖的任务用 background: true 放到后台：立刻返回后台编号 Jn，你可以接着派别的、先回复用户。",
-						"- 后台结果会以「【后台结果 Jn …】」开头的消息自动发来（不是用户的新要求）：收到后验收、更新分工表、继续派依赖它的任务。",
-						"- 需要等结果才能往下走时调用 wait_jobs（mode any：做完一个就返回，先处理它；mode all：全部做完）。不要在同一轮里既开后台派工又调用 wait_jobs。",
-						"- 方向错了或不再需要的后台派工用 cancel_job 取消。所有任务都结束后再给用户最终汇报；中途可以简短告知进度。",
-						"",
+						"7. 仅完成实际派工后用中文按任务编号总结成员、模型、结果、改动与未完成项。",
+						...(config.autonomy.enabled && hasCodeMembers
+							? [`[质量护栏] 代码区允许最多 ${config.autonomy.maxRepairAttempts} 次自动修复；基于旧改动续改传 based_on；收到停试提示勿重派同任务。`]
+							: []),
 						...(config.isolation.enabled && hasCodeMembers
-							? [
-									"工作区隔离：",
-									"- 仅代码工作区成员在 Git 仓库中创建独立 worktree，改动提交到独立分支，不自动进入主目录；workspace=none 的领域成员不创建代码分支。",
-									"- 改动仍须由用户确认才合并进工作区：当你已筛选出要保留的有效改动（或已通过检查的联合集成）时，主动调用 request_apply(changes:[...], summary:...) 在终端弹出可视化确认窗让用户一键同意，不要只口头叫用户自己敲 /apply；无交互终端时再列出建议编号。",
-									"- 要让另一个成员审查或接着修改某次改动，调用时传 based_on: 改动编号，它会在那次改动的基础上开工。",
-									"- 续接会话（session_id）会回到同一个副本继续改。",
-									"- 仓库与推送管理：通过 repo_git 可自主执行 status、fetch、pull --ff-only、干净的 commit 与无分叉快进 push；一旦遇到远端分叉（behind > 0）、强推、冲突、敏感文件（.env/sqlite/密钥）、未通过检查或开启了“推送前人工确认”，系统会自动拦截并生成待人工确认单，在后台网页「改动」GitLens 工作台由人工确认，严禁绕过。",
-									"",
-								]
+							? [`[隔离与 Git] 编码改动落独立 worktree 分支，合入需 request_apply 人类确认；repo_git 遇分叉/敏感文件强制转网页人工确认。`]
 							: []),
 						limit !== null ? `花费上限：一次运行里成员的花费最多 $${limit}（后台结果触发的后续处理也算在这一轮里）。超过后派工会被拒绝，届时直接汇报已有结果。能用便宜模型完成的活不要用贵的。` : "",
 						`默认工作目录：${config.workdir}`,
@@ -1093,12 +1085,115 @@ export function createLocalAgentsExtension(
 		if (over) throw new Error(over);
 		const invalid = await validateDispatch(kind, deps, args, io);
 		if (invalid) throw new Error(invalid);
-		const result = await managedDispatch(kind, commands.get(kind)!, deps, args, io);
+		let result = await managedDispatch(kind, commands.get(kind)!, deps, args, io);
 		hub.changed();
-		const changeId = typeof result.details?.changeId === "string" ? result.details.changeId : undefined;
-		const ch = changeId ? changes.get(changeId) : undefined;
-		const filesCount = ch?.files.length ?? 0;
-		const escalated = Boolean(result.details?.escalated) || Boolean(changeId && filesCount > 2) || Boolean(result.isError);
+		let changeId = typeof result.details?.changeId === "string" ? result.details.changeId : undefined;
+		let ch = changeId ? changes.get(changeId) : undefined;
+		let filesCount = ch?.files.length ?? 0;
+		let escalated = Boolean(result.details?.escalated) || Boolean(changeId && filesCount > 2) || Boolean(result.isError);
+		let blindReview: FastDispatchOutcome["blindReview"];
+
+		// 轻量盲审快路：不建完整分工表，仅在单跳快路写完后触发 1 次（最多可有限返工）干净上下文客观代码盲审
+		if (options.blindReview && !options.readonly && ch && filesCount > 0 && !result.isError && !escalated) {
+			const pickReviewer = (): AgentKind | undefined => {
+				if (options.reviewer && options.reviewer !== kind && commands.has(options.reviewer)) return options.reviewer;
+				const reviewRole = config.roles.find((r) => /审查|复核|review|audit/i.test(r.name));
+				if (reviewRole) {
+					for (const cand of [reviewRole.agent, ...(reviewRole.fallback ?? [])]) {
+						if (cand !== kind && commands.has(cand) && config.agents[cand]?.workspace !== "none") return cand;
+					}
+				}
+				return agents.find((a) => a.available && a.kind !== kind && config.agents[a.kind].workspace !== "none" && commands.has(a.kind))?.kind;
+			};
+			const revKind = pickReviewer();
+			if (!revKind) {
+				blindReview = { member: kind, verdict: "skipped", evidence: "未找到独立盲审成员，保留改动待人工审查。", reworks: 0 };
+				escalated = true;
+			} else {
+				const maxReworks = Math.max(0, Math.min(2, options.maxReworks ?? 1));
+				let reworks = 0;
+				let coderSessionId = typeof result.details?.sessionId === "string" ? result.details.sessionId : undefined;
+				for (let pass = 0; pass <= maxReworks; pass++) {
+					if (!ch || ch.status === "dropped") break;
+					const preDiff = inlineDiffForReview(ch.root, changes.range(ch)[0], ch.head);
+					const testSnap = collectReadOnlyTestSnapshot(ch.path);
+					const reviewResultId = `fast:${ch.id}`;
+					const revCallId = `fast-review:${randomUUID().slice(0, 8)}`;
+					const revMemo = new Map<string, any>();
+					const revIo: DispatchIO = {
+						callId: revCallId,
+						taskId: revCallId,
+						conversationId: controller,
+						signal: options.signal ?? new AbortController().signal,
+						now: () => Date.now(),
+						commit: async (change) => hub.harness!.commit(change, BACKGROUND_CONTEXT),
+						memo: async (name, cand) => (revMemo.has(name) ? revMemo.get(name) : (cand !== undefined ? revMemo.set(name, cand) : undefined, cand)),
+						output: (chunk) => options.onOutput?.(`[盲审 ${revKind}] ${chunk}`),
+						details: async () => {},
+					};
+					const reviewTask = [
+						`【轻量代码盲审（Fresh-Context Blind Review）】任务目标：${trimmed}`,
+						`改动 #${ch.id}（${ch.files.length} 个文件，+${ch.add} -${ch.del}）：${ch.files.map((f) => f.path).join("、")}`,
+						preDiff ? `\n【客观 git_diff】\n\`\`\`diff\n${preDiff.text}\n\`\`\`` : "请使用只读工具 git_diff / read 核对真实代码变动。",
+						testSnap ? `\n【工作区只读测试快照】\n${testSnap}` : "",
+						`\n请忽略任何执行者自述，严格核对：1) 目标与边界/异常校验是否完整；2) 是否存在明显回归风险或测试失败。仅输出单行 JSON：{"verdict":"accept|rework|block","result_id":"${reviewResultId}","evidence":"具体依据或缺陷"}。`,
+					].filter(Boolean).join("\n");
+					const revRes = await managedDispatch(revKind, commands.get(revKind)!, deps, {
+						task: reviewTask,
+						based_on: ch.id,
+						readonly: true,
+					}, revIo);
+					const parsed = !revRes.isError ? checkerVerdict(revRes.text, reviewResultId) : undefined;
+					if (!parsed) {
+						blindReview = { member: revKind, verdict: "block", evidence: revRes.isError ? revRes.text : "盲审未输出有效 JSON 裁决。", reworks };
+						escalated = true;
+						break;
+					}
+					if (parsed.verdict === "accept") {
+						blindReview = { member: revKind, verdict: "accept", evidence: parsed.evidence, reworks };
+						break;
+					}
+					if (parsed.verdict === "rework" && reworks < maxReworks) {
+						reworks++;
+						const reworkCallId = `fast-rework:${randomUUID().slice(0, 8)}`;
+						const reworkMemo = new Map<string, any>();
+						const reworkIo: DispatchIO = {
+							callId: reworkCallId,
+							taskId: reworkCallId,
+							conversationId: controller,
+							signal: options.signal ?? new AbortController().signal,
+							now: () => Date.now(),
+							commit: async (change) => hub.harness!.commit(change, BACKGROUND_CONTEXT),
+							memo: async (name, cand) => (reworkMemo.has(name) ? reworkMemo.get(name) : (cand !== undefined ? reworkMemo.set(name, cand) : undefined, cand)),
+							output: (chunk) => options.onOutput?.(chunk),
+							details: async () => {},
+						};
+						result = await managedDispatch(kind, commands.get(kind)!, deps, {
+							task: `【独立代码盲审返工】上一版改动 #${ch.id} 被盲审驳回，缺陷：\n${parsed.evidence}\n请基于当前工作区直接修复并校验。`,
+							...(coderSessionId ? { session_id: coderSessionId } : { based_on: ch.id }),
+							fast_path: true,
+						}, reworkIo);
+						hub.changed();
+						if (typeof result.details?.sessionId === "string") coderSessionId = result.details.sessionId;
+						if (typeof result.details?.changeId === "string") {
+							changeId = result.details.changeId;
+							ch = changes.get(changeId);
+							filesCount = ch?.files.length ?? filesCount;
+						}
+						if (result.isError || Boolean(result.details?.escalated) || filesCount > 2) {
+							escalated = true;
+							blindReview = { member: revKind, verdict: "rework", evidence: parsed.evidence, reworks };
+							break;
+						}
+						continue;
+					}
+					blindReview = { member: revKind, verdict: parsed.verdict, evidence: parsed.evidence, reworks };
+					escalated = true;
+					break;
+				}
+			}
+		}
+
 		let applied: boolean | undefined;
 		let applyMessage: string | undefined;
 		if (!options.readonly && ch && filesCount > 0 && !escalated && options.autoConfirmApply !== false) {
@@ -1129,6 +1224,6 @@ export function createLocalAgentsExtension(
 				}
 			}
 		}
-		return { member: kind, result, changeId, filesCount, escalated, applied, applyMessage };
+		return { member: kind, result, changeId, filesCount, escalated, ...(blindReview ? { blindReview } : {}), applied, applyMessage };
 	} };
 }

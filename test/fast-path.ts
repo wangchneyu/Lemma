@@ -7,7 +7,8 @@ import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@ear
 import { openApp } from "../src/app.ts";
 import { memberProvider } from "../src/api-member.ts";
 import { snapshot } from "../src/git.ts";
-import { check, fauxOrchestrator, testConfig } from "./helpers.ts";
+import { check, fauxOrchestrator, testConfig, toolResults } from "./helpers.ts";
+import { getWorkflowGuide, WORKFLOW_GUIDES, type WorkflowGuideTopic } from "../src/workflow-guides.ts";
 
 const context = BACKGROUND_CONTEXT;
 const toolNames = (ctx: any): string[] =>
@@ -41,13 +42,26 @@ const orch = fauxOrchestrator();
 const app = await openApp(config, orch, context);
 const ds = fauxProvider({ provider: memberProvider("deepseek"), models: [{ id: "faux-ds" }] });
 orch.models.setProvider(ds.provider);
+config.agents.codex.models = [{ id: "faux-codex", tier: "standard", note: "盲审" }];
+config.agents.codex.defaultModel = "faux-codex";
+config.agents.codex.enabled = true;
+const cx = fauxProvider({ provider: memberProvider("codex"), models: [{ id: "faux-codex" }] });
+orch.models.setProvider(cx.provider);
 
 try {
 	// 3. 总调度具备 5 个只读代码感知工具（无 write/edit/bash），0 派工直接回答仓库问题
 	let orchTools: string[] = [];
+	let seenSystemText = "";
 	orch.faux.setResponses([
 		(ctx: any) => {
 			orchTools = toolNames(ctx);
+			seenSystemText = (ctx.messages ?? [])
+				.filter((m: any) => m.role === "system")
+				.map((m: any) => {
+					const { toolsAdded: _ta, ...rest } = m;
+					return JSON.stringify(rest);
+				})
+				.join("\n");
 			return fauxAssistantMessage([fauxToolCall("outline_file", { path: "app.ts" }, { id: "ro-1" })], { stopReason: "toolUse" });
 		},
 		() => fauxAssistantMessage(fauxText("app.ts 定义了 version 和 greet 函数（只读直查完成）。")),
@@ -110,6 +124,106 @@ try {
 	check(fast2.filesCount === 3 && fast2.escalated === true, "fastDispatch 改动超过 2 个文件时自动升级（escalated=true）");
 	check(confirmPrompts === 1 && fast2.applied === undefined, "自动升级后不跳过审查直接弹合并，改动安全保留在独立分支");
 	check(fast2.result.text.includes("快路自动升级"), "返回文本包含明确的快路自动升级提示");
+
+	// 7. Progressive Disclosure：瘦身后系统提示 + get_workflow_guide 按需加载 6 大主题
+	let loadedGuideText = "";
+	orch.faux.setResponses([
+		() => fauxAssistantMessage([fauxToolCall("get_workflow_guide", { topic: "review" }, { id: "gd-1" })], { stopReason: "toolUse" }),
+		(ctx: any) => {
+			loadedGuideText = String(toolResults(ctx).at(-1)?.text ?? "");
+			return fauxAssistantMessage(fauxText("已按需获取盲审细则。"));
+		},
+	]);
+	await (await app.root.submit({ type: "input", content: "查一下盲审和对抗测试怎么配" }, context)).wait(context);
+	check(seenSystemText.includes("get_workflow_guide") && !seenSystemText.includes("5g.") && seenSystemText.length < 5500, `总控常驻系统提示文本已瘦身至 ${seenSystemText.length} 字符（Progressive Disclosure）`);
+	check(loadedGuideText.includes("代码盲审") && loadedGuideText.includes("challenger"), "get_workflow_guide 按需加载完整盲审细则");
+	for (const topic of Object.keys(WORKFLOW_GUIDES) as WorkflowGuideTopic[]) {
+		const g = getWorkflowGuide(topic);
+		check(g.includes(WORKFLOW_GUIDES[topic].title), `工作流指南主题 ${topic} 可正常按需提取`);
+	}
+
+	// 8. 轻量盲审快路（fastDispatch blindReview: true）：独立干净上下文防迎合 + 返工收敛 + block 阻断合并
+	// 注：准备具备 coder(deepseek) + reviewer(codex) 的轻量配置
+	const revCfg = testConfig(repo);
+	revCfg.agents.deepseek = config.agents.deepseek;
+	revCfg.agents.codex = {
+		enabled: true,
+		name: "Codex",
+		description: "盲审成员",
+		workspace: "code",
+		extraArgs: [],
+		models: [{ id: "faux-codex", tier: "standard" }],
+		defaultModel: "faux-codex",
+		timeoutMinutes: 1,
+		maxOutputChars: 8000,
+		api: { type: "openai-compatible", baseUrl: "http://fixture.invalid", apiKeyEnv: ["OPENAI_API_KEY"], tools: ["read"], bash: "off", bashAllow: [], maxTurns: 4, maxTokens: 4096 },
+	};
+	process.env.OPENAI_API_KEY = "test-placeholder-not-a-real-key";
+	const revApp = await openApp(revCfg, orch, context);
+	orch.models.setProvider(ds.provider);
+	orch.models.setProvider(cx.provider);
+	let revApplyPrompts = 0;
+	revApp.confirmApply = async (req) => {
+		revApplyPrompts++;
+		return { approvedIds: req.items.map((x) => x.id) };
+	};
+	try {
+		const coderProseMarker = "CODER_SECRET_PROSE_NEVER_SHOWN_TO_BLIND_REVIEWER";
+		let reviewerSawProse = false;
+		let reviewerSawDiff = false;
+		ds.setResponses([
+			() => fauxAssistantMessage([fauxToolCall("write", { path: "app.ts", content: "export const version = 3;\n" }, { id: "br-c1" })], { stopReason: "toolUse" }),
+			() => fauxAssistantMessage(fauxText(`初稿完成（${coderProseMarker}）。`)),
+			() => fauxAssistantMessage([fauxToolCall("write", { path: "app.ts", content: "export const version = 4;\nexport function greet(name: string) { return `hi ${name}`; }\n" }, { id: "br-c2" })], { stopReason: "toolUse" }),
+			() => fauxAssistantMessage(fauxText("已补回 greet 并升级 version=4。")),
+		]);
+		cx.setResponses([
+			(ctx: any) => {
+				const allText = (ctx.messages ?? []).map((m: any) => typeof m.content === "string" ? m.content : (m.content ?? []).map((b: any) => b.text ?? "").join("")).join("\n");
+				if (allText.includes(coderProseMarker)) reviewerSawProse = true;
+				if (allText.includes("git_diff")) reviewerSawDiff = true;
+				const cidMatch = allText.match(/"result_id":"(fast:[^"]+)"/);
+				return fauxAssistantMessage(fauxText(JSON.stringify({ verdict: "rework", result_id: cidMatch?.[1] ?? "fast:0", evidence: "遗漏了 greet 导出函数" })));
+			},
+			(ctx: any) => {
+				const allText = (ctx.messages ?? []).map((m: any) => typeof m.content === "string" ? m.content : (m.content ?? []).map((b: any) => b.text ?? "").join("")).join("\n");
+				const cidMatch = allText.match(/"result_id":"(fast:[^"]+)"/);
+				return fauxAssistantMessage(fauxText(JSON.stringify({ verdict: "accept", result_id: cidMatch?.[1] ?? "fast:0", evidence: "version=4 与 greet 已完整保留" })));
+			},
+		]);
+		const brOk = await revApp.fastDispatch(revApp.root.id, "更新 app.ts version 到 4", {
+			member: "deepseek",
+			blindReview: true,
+			reviewer: "codex",
+			maxReworks: 1,
+		});
+		check(!reviewerSawProse && reviewerSawDiff, "轻量盲审快路仅传客观 git_diff，绝不透传执行者自述（消除迎合偏见）");
+		check(brOk.blindReview?.verdict === "accept" && brOk.blindReview.reworks === 1, `轻量盲审快路支持驳回返工 1 次后复审通过 (got: ${JSON.stringify(brOk.blindReview)}, result=${brOk.result.text.slice(0, 120)})`);
+		check(revApplyPrompts === 1 && brOk.applied === true && readFileSync(join(repo, "app.ts"), "utf8").includes("version = 4"), "轻量盲审通过后直接弹出 confirmApply 并合入最终修复版本");
+
+		// 盲审 block 时绝不触发自动合并确认
+		ds.setResponses([
+			() => fauxAssistantMessage([fauxToolCall("write", { path: "app.ts", content: "export const version = -1;\n" }, { id: "br-b1" })], { stopReason: "toolUse" }),
+			() => fauxAssistantMessage(fauxText("改成了 -1。")),
+		]);
+		cx.setResponses([
+			(ctx: any) => {
+				const allText = (ctx.messages ?? []).map((m: any) => typeof m.content === "string" ? m.content : (m.content ?? []).map((b: any) => b.text ?? "").join("")).join("\n");
+				const cidMatch = allText.match(/"result_id":"(fast:[^"]+)"/);
+				return fauxAssistantMessage(fauxText(JSON.stringify({ verdict: "block", result_id: cidMatch?.[1] ?? "fast:0", evidence: "非法负数版本号" })));
+			},
+		]);
+		const brBlock = await revApp.fastDispatch(revApp.root.id, "改 version", {
+			member: "deepseek",
+			blindReview: true,
+			reviewer: "codex",
+			maxReworks: 0,
+		});
+		check(brBlock.blindReview?.verdict === "block" && brBlock.escalated === true && revApplyPrompts === 1 && brBlock.applied === undefined, "轻量盲审判定 block 时自动升级拦截，禁止跳过直接弹出合并");
+	} finally {
+		await revApp.harness.close(context);
+		delete process.env.OPENAI_API_KEY;
+	}
 
 	console.log("\n自适应快慢路径测试全部通过 ✅");
 } finally {

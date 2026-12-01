@@ -15,7 +15,7 @@ import { startAdmin, type AdminServer } from "./admin.ts";
 import { startProxyServer, type ProxyServerHandle } from "./proxy.ts";
 import { Board, boardTasks, STATUS_LABEL, type BoardState } from "./board.ts";
 import { applyChange, cleanChanges, dropChange, pendingChanges } from "./change-ops.ts";
-import { initRules, scanConventions, syncRules } from "./conventions.ts";
+import { initRules, promoteLessonsToRules, scanConventions, syncRules } from "./conventions.ts";
 import { openApp } from "./app.ts";
 import { loadConfig, sameConfigRepoRoot, type AppConfig } from "./config.ts";
 import { memberSettingsCommand, MEMBER_HELP, type SettingQuestion } from "./member-settings.ts";
@@ -26,7 +26,7 @@ import { createOrchestratorModel, orchestratorKeyWarning, type OrchestratorModel
 import { controllerModels, nativeModelCatalog, selectControllerModel, restoreControllerModel } from "./model-selection.ts";
 import { colors as c, follow, setOutputSink, writeLine as log } from "./printer.ts";
 import { AgentSessions, RunBudget } from "./dispatch.ts";
-import { Learning } from "./learning.ts";
+import { distillReviewLessons, Learning } from "./learning.ts";
 import { addRepoMemory, clearRepoMemory, loadRepoMemory, removeRepoMemory, type RepoMemoryKind } from "./repo-memory.ts";
 import { Results, resultPage } from "./results.ts";
 import { Operations, operationList, resolveOperation } from "./operations.ts";
@@ -37,7 +37,17 @@ import { AgentTerminal, type ApplyPromptDecision, type ApplyPromptRequest } from
 import { conversationWelcome } from "./terminal-layout.ts";
 import { readyTasks, taskReadiness } from "./task-readiness.ts";
 import { detectWorkflowStalls } from "./task-workflow.ts";
-import { buildIssueAutonomousPrompt, buildMorningBrief, createDraftPr, fetchGithubIssue, formatIssueGoal, type GithubIssue } from "./issue-workflow.ts";
+import {
+	buildIssueAutonomousPrompt,
+	buildMorningBrief,
+	buildPrSyncPrompt,
+	createDraftPr,
+	fetchGithubIssue,
+	fetchPrFeedback,
+	formatIssueGoal,
+	pushPrBranchFix,
+	type GithubIssue,
+} from "./issue-workflow.ts";
 import { Integrations, integrationSummary } from "./integrations.ts";
 import { listNativeConversations, watchTerminalState } from "./terminal-state.ts";
 import { SessionCatalog } from "./sessions.ts";
@@ -664,16 +674,19 @@ async function command(line: string): Promise<boolean> {
 	if (/^\/fast(?:\s|$)/.test(line)) {
 		const rest = line.slice(5).trim();
 		if (!rest) {
-			log(c.dim("用法：/fast [成员ID|readonly] <单文件任务说明>（跳过总调度首尾往返，直通首选编码成员；改动≤2文件时直接弹出合并确认，超出自动升级保留分支）"));
+			log(c.dim("用法：/fast [--review] [成员ID|readonly] <单文件任务说明>（跳过总调度首尾往返，直通首选编码成员；加 --review 在交付前触发 1 次干净上下文盲审）"));
 			return true;
 		}
 		if (terminalConversation && String(terminalConversation.id) !== String(root.id)) throw new Error("请先 /main 返回总控再使用 /fast。");
-		const firstSpace = rest.search(/\s/);
-		const firstToken = firstSpace === -1 ? rest : rest.slice(0, firstSpace);
-		const afterFirst = firstSpace === -1 ? "" : rest.slice(firstSpace).trim();
+		const tokens = rest.split(/\s+/);
+		const blindReview = tokens.includes("--review");
+		const cleanRest = tokens.filter((t) => t !== "--review").join(" ").trim();
+		const firstSpace = cleanRest.search(/\s/);
+		const firstToken = firstSpace === -1 ? cleanRest : cleanRest.slice(0, firstSpace);
+		const afterFirst = firstSpace === -1 ? "" : cleanRest.slice(firstSpace).trim();
 		let member: string | undefined;
 		let readonly = false;
-		let taskText = rest;
+		let taskText = cleanRest;
 		if (firstToken === "readonly" && afterFirst) {
 			readonly = true;
 			taskText = afterFirst;
@@ -681,15 +694,22 @@ async function command(line: string): Promise<boolean> {
 			member = firstToken;
 			taskText = afterFirst;
 		}
-		log(c.dim(`⚡ 单跳快路启动${readonly ? "（只读免隔离）" : ""}${member ? ` · 成员 ${member}` : ""}…`));
+		log(c.dim(`⚡ 单跳快路启动${readonly ? "（只读免隔离）" : blindReview ? "（含轻量独立盲审）" : ""}${member ? ` · 成员 ${member}` : ""}…`));
 		const outcome = await app.fastDispatch(root.id, taskText, {
 			member,
 			readonly,
+			blindReview: blindReview && !readonly,
 			onOutput: (chunk) => {
 				for (const ln of chunk.split(/\r?\n/)) if (ln.trim()) log(c.dim(`  ${ln}`));
 			},
 		});
 		log(outcome.result.isError ? c.red(outcome.result.text) : outcome.result.text);
+		if (outcome.blindReview) {
+			const br = outcome.blindReview;
+			log(br.verdict === "accept"
+				? c.green(`✓ 轻量盲审通过（${br.member}，返工 ${br.reworks} 次）：${br.evidence}`)
+				: c.yellow(`⚠ 轻量盲审结论 ${br.verdict}（${br.member}，返工 ${br.reworks} 次）：${br.evidence}`));
+		}
 		if (outcome.applyMessage) log(outcome.applied ? c.green(`✓ ${outcome.applyMessage}`) : c.yellow(outcome.applyMessage));
 		else if (outcome.escalated && outcome.changeId) log(c.yellow(`⚠ 快路改动已自动升级保留在独立分支 #${outcome.changeId}，建议 /diff ${outcome.changeId} 审查后再 /apply。`));
 		return true;
@@ -845,8 +865,20 @@ async function command(line: string): Promise<boolean> {
 		if (page.nextOffset !== null) log(`下一页：/result ${id} ${field ? `${field} ` : ""}${page.nextOffset}`);
 		return true;
 	}
-	if (line === "/learn" || line === "/repair") {
+	if (line === "/learn" || line.startsWith("/learn ") || line === "/repair") {
 		const learning = await harness.snapshot(Learning, context);
+		if (line.startsWith("/learn promote")) {
+			const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
+			const candidates = distillReviewLessons({ lessons: learning?.lessons, board: boardDoc });
+			const promoted = promoteLessonsToRules(config.workdir, candidates);
+			log(promoted.added.length ? c.green(promoted.message) : c.dim(promoted.message));
+			for (const entry of promoted.added) log(c.cyan(`  ${entry}`));
+			if (line.includes("--sync") && promoted.added.length) {
+				const synced = syncRules(config.workdir);
+				log(synced.ok ? c.green(synced.message) : c.yellow(synced.message));
+			}
+			return true;
+		}
 		log(`自动验收与修复：${config.autonomy.enabled ? "开启" : "关闭"} · 最多 ${config.autonomy.maxRepairAttempts} 次 · 检查 ${config.autonomy.checks.map((c) => c.name).join("、") || "未配置"}`);
 		for (const event of learning?.events.slice(-8) ?? []) log(`${event.agent} 修复 ${event.attempt} · ${event.status} · ${event.task}`);
 		for (const lesson of learning?.lessons.slice(-5) ?? []) log(`已验证记录：${lesson.task} · ${lesson.checks.join("、")} · ${lesson.repairs} 次修复 · 改动 ${lesson.changeId ?? "未知"}${lesson.resolution ? `\n  ${lesson.resolution.slice(0, 200)}` : ""}`);
@@ -1025,7 +1057,48 @@ async function command(line: string): Promise<boolean> {
 		return true;
 	}
 	if (head === "/pr") {
-		const parts = arg ? arg.split(/\s+/) : [];
+		const parts = arg ? arg.split(/\s+/).filter(Boolean) : [];
+		if (parts[0] === "sync") {
+			const rest = parts.slice(1);
+			const dryRun = rest.includes("--dry-run");
+			const pushIdx = rest.indexOf("--push");
+			const pushEq = rest.find((p) => p.startsWith("--push="))?.slice(7);
+			const pushId = pushEq || (pushIdx >= 0 && rest[pushIdx + 1] && !rest[pushIdx + 1]!.startsWith("-") ? rest[pushIdx + 1] : undefined);
+			const prArg = rest.find((p, i) => !p.startsWith("--") && i !== (pushIdx >= 0 ? pushIdx + 1 : -1));
+			if (!prArg) {
+				log(c.yellow("用法：/pr sync <PR编号或URL> [--dry-run] [--push <改动ID>]"));
+				return true;
+			}
+			log(c.cyan(`正在读取 GitHub PR ${prArg} 的 Review 意见与 CI 日志…`));
+			try {
+				const feedback = await fetchPrFeedback(prArg, { cwd: config.workdir });
+				log(c.green(`✓ PR #${feedback.number}（${feedback.title} · ${feedback.headRefName || "-"} → ${feedback.baseRefName}）：Review ${feedback.reviews.length} 条 · 评论 ${feedback.comments.length} 条 · 失败 CI ${feedback.failedChecks.length} 项`));
+				if (pushId) {
+					const target = app.changes.get(pushId);
+					if (!target) {
+						log(c.red(`找不到改动 #${pushId}`));
+						return true;
+					}
+					const pushed = pushPrBranchFix({
+						change: target,
+						headBranch: feedback.headRefName,
+						prNumber: feedback.number,
+						dryRun,
+					});
+					log(pushed.ok ? c.green(pushed.message) : c.red(pushed.message));
+					return true;
+				}
+				const prompt = buildPrSyncPrompt(feedback);
+				if (dryRun) {
+					log(c.cyan(`\n[dry-run PR Sync 指令预览]\n${prompt}`));
+					return true;
+				}
+				await ask(prompt);
+			} catch (err) {
+				log(c.red(`读取 PR 反馈失败：${err instanceof Error ? err.message : String(err)}`));
+			}
+			return true;
+		}
 		const dryRun = parts.includes("--dry-run");
 		const idArg = parts.find((p) => !p.startsWith("--"));
 		const all = app.changes.list();
@@ -1033,7 +1106,7 @@ async function command(line: string): Promise<boolean> {
 			? app.changes.get(idArg)
 			: (all.findLast((ch) => ch.integration?.status === "passed" && ch.status !== "dropped") ?? all.findLast((ch) => ch.status === "pending" && ch.files.length > 0));
 		if (!target) {
-			log(c.yellow("找不到可用的代码改动分支；请指定改动编号，例如 /pr <改动ID> [--dry-run]"));
+			log(c.yellow("找不到可用的代码改动分支；请指定改动编号，例如 /pr <改动ID> [--dry-run] 或 /pr sync <PR编号>"));
 			return true;
 		}
 		const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
@@ -1426,8 +1499,12 @@ const issueEq = argv.find((a) => a.startsWith("--issue="))?.slice(8);
 const issueFlagIdx = argv.indexOf("--issue");
 const issueValIdx = issueFlagIdx >= 0 && argv[issueFlagIdx + 1] && !argv[issueFlagIdx + 1]!.startsWith("-") ? issueFlagIdx + 1 : -1;
 const issueArg = issueEq || (issueValIdx >= 0 ? argv[issueValIdx] : undefined);
+const prSyncEq = argv.find((a) => a.startsWith("--pr-sync="))?.slice(10);
+const prSyncFlagIdx = argv.indexOf("--pr-sync");
+const prSyncValIdx = prSyncFlagIdx >= 0 && argv[prSyncFlagIdx + 1] && !argv[prSyncFlagIdx + 1]!.startsWith("-") ? prSyncFlagIdx + 1 : -1;
+const prSyncArg = prSyncEq || (prSyncValIdx >= 0 ? argv[prSyncValIdx] : undefined);
 const oneShot = argv
-	.filter((a, idx) => !a.startsWith("--") && idx !== resumeValIdx && idx !== issueValIdx)
+	.filter((a, idx) => !a.startsWith("--") && idx !== resumeValIdx && idx !== issueValIdx && idx !== prSyncValIdx)
 	.join(" ")
 	.trim();
 if (issueArg) {
@@ -1471,6 +1548,31 @@ if (issueArg) {
 		await shutdown(settled.status === "done" ? 0 : 1);
 	} catch (err) {
 		log(c.red(`Issue 无人值守运行失败：${err instanceof Error ? err.message : String(err)}`));
+		await shutdown(1);
+	}
+} else if (prSyncArg) {
+	await ensureProxyServer();
+	stopFollowing = await follow(root, context);
+	harness.resume();
+	await printBanner();
+	try {
+		log(c.cyan(`\n正在拉取 GitHub PR ${prSyncArg} 的 Review 意见与失败 CI 日志…`));
+		const feedback = await fetchPrFeedback(prSyncArg, { cwd: config.workdir });
+		log(c.green(`✓ 已获取 PR #${feedback.number}（${feedback.title} · ${feedback.headRefName || "-"}）：Review ${feedback.reviews.length} 条 · 评论 ${feedback.comments.length} 条 · 失败 CI ${feedback.failedChecks.length} 项`));
+		const prompt = buildPrSyncPrompt(feedback);
+		const settled = await ask(prompt);
+		await untilSettled();
+		if (flags.has("--push-fix") && feedback.headRefName) {
+			const all = app.changes.list();
+			const primary = all.findLast((ch) => ch.integration?.status === "passed" && ch.status !== "dropped") ?? all.findLast((ch) => ch.status === "pending" && ch.files.length > 0);
+			if (primary) {
+				const pushed = pushPrBranchFix({ change: primary, headBranch: feedback.headRefName, prNumber: feedback.number });
+				log(pushed.ok ? c.green(pushed.message) : c.red(pushed.message));
+			}
+		}
+		await shutdown(settled.status === "done" ? 0 : 1);
+	} catch (err) {
+		log(c.red(`PR 反馈同步运行失败：${err instanceof Error ? err.message : String(err)}`));
 		await shutdown(1);
 	}
 } else if (oneShot) {

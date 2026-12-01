@@ -135,7 +135,7 @@ export function checkerVerdict(text: string, resultId: string): CheckerVerdict |
 	return undefined;
 }
 
-function inlineDiffForReview(root: string, from: string, to: string, maxChars = 12_000): { text: string; truncated: boolean } | undefined {
+export function inlineDiffForReview(root: string, from: string, to: string, maxChars = 12_000): { text: string; truncated: boolean } | undefined {
 	try {
 		const out = execFileSync("git", ["-C", root, "diff", "--no-color", "--no-renames", "--unified=3", from, to], {
 			encoding: "utf8",

@@ -13,7 +13,8 @@ import { obj, opt, str } from "@earendil-works/pi-schema";
 import { createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import type { ParsedResult, TokenUsage } from "./agents.ts";
 import { appendBoardMessage, Board, boardMessagesForTask, type BoardState, type ProjectFiles } from "./board.ts";
-import type { AgentConfig, AgentKind, ApiMemberConfig, AppConfig } from "./config.ts";
+import type { AgentConfig, AgentKind, ApiMemberConfig, AppConfig, DockerSandboxConfig } from "./config.ts";
+import { runInDockerSandbox } from "./sandbox.ts";
 import type { DispatchIO } from "./dispatch.ts";
 import type { JobHub } from "./jobs.ts";
 import { readCredential } from "./credentials.ts";
@@ -242,7 +243,7 @@ function withPostEditDiagnostics(tool: any): any {
 }
 
 /** Tool grants are explicit for custom members; legacy coding members retain their existing default set. */
-export function createMemberTools(kind: AgentKind, api: ApiMemberConfig, options?: { workspace?: "code" | "none"; changes?: ChangeStore; project?: ProjectFiles }): Extension {
+export function createMemberTools(kind: AgentKind, api: ApiMemberConfig, options?: { workspace?: "code" | "none"; changes?: ChangeStore; project?: ProjectFiles; sandbox?: DockerSandboxConfig }): Extension {
 	const granted = new Set(memberToolNames(api));
 	const coding = options?.workspace === "code";
 	const tools: any[] = [...createBusinessTools(kind, api.httpTools), ...createMcpTools(api.mcpServers)];
@@ -293,14 +294,43 @@ export function createMemberTools(kind: AgentKind, api: ApiMemberConfig, options
 		);
 	}
 	if (granted.has("bash") && api.bash !== "off") {
-		tools.push(
-			createBashTool({
-				prepare: (execution) => {
-					const refusal = bashRefusal(execution.command, api);
-					if (refusal) throw new Error(refusal);
-				},
-			}),
-		);
+		if (coding && options?.sandbox?.enabled) {
+			tools.push(
+				defineTool({
+					name: "bash",
+					description: "在隔离 Docker 沙盒容器中运行白名单测试或构建命令（工作目录挂载为 /workspace）。",
+					parameters: obj({
+						command: str({ description: "要执行的单行白名单命令" }),
+					}),
+					replay: "safe",
+					execute: async (args: { command: string }, toolApi, ctx) => {
+						const refusal = bashRefusal(args.command, api);
+						if (refusal) return { output: [{ type: "text" as const, text: refusal }], isError: true };
+						const agent = (await toolApi.snapshot(AgentDoc, toolApi.conversationId, ctx)) as { cwd?: string } | undefined;
+						if (!agent?.cwd) return { output: [{ type: "text" as const, text: "没有确定的工作目录，不能运行沙盒命令。" }], isError: true };
+						const res = runInDockerSandbox({
+							cwd: agent.cwd,
+							command: args.command,
+							sandbox: options.sandbox,
+						});
+						const combined = [res.stdout, res.stderr].filter(Boolean).join("\n").trim();
+						return {
+							output: [{ type: "text" as const, text: combined || (res.ok ? "(沙盒命令执行成功，无输出)" : `沙盒命令退出码 ${res.exitCode}`) }],
+							...(res.ok ? {} : { isError: true }),
+						};
+					},
+				}),
+			);
+		} else {
+			tools.push(
+				createBashTool({
+					prepare: (execution) => {
+						const refusal = bashRefusal(execution.command, api);
+						if (refusal) throw new Error(refusal);
+					},
+				}),
+			);
+		}
 	}
 	return defineExtension({
 		name: `pi-agent-member-${kind}`,
@@ -384,9 +414,9 @@ export function memberInstructions(kind: AgentKind, api: ApiMemberConfig, workdi
 		domain ?? "", agent?.instructions ?? "",
 		`你是 Lemma 团队里的成员 ${label}（${kind}），由总调度派活。你在当前工作目录里完成交给你的任务。`,
 		canWrite
-			? "- 用 list_files 浏览目录、outline_file 查看文件结构大纲、find_symbol 定位符号定义与引用、search_code 搜索关键字、git_diff 查看当前改动差异、check_diagnostics 做只读语法/类型检查、read 读取文件；用 edit 精确修改，用 write 新建或整体重写文件。路径相对当前工作目录，只能读写工作目录里的文件（若任务定义了 scope 路径契约，只允许修改授权路径内的文件）；临时文件也放在工作目录里，用完删掉。"
+			? "- 用 repo_map 生成按依赖排序的全仓/子目录符号结构图、list_files 浏览目录、outline_file 查看文件结构大纲、find_symbol 定位符号定义与引用、search_code 搜索关键字、git_diff 查看当前改动差异、check_diagnostics 做只读语法/类型检查、read 读取文件；用 edit 精确修改，用 write 新建或整体重写文件。路径相对当前工作目录，只能读写工作目录里的文件（若任务定义了 scope 路径契约，只允许修改授权路径内的文件）；临时文件也放在工作目录里，用完删掉。"
 			: granted.has("read")
-				? "- 当前为只读代码会话：可用 list_files 浏览目录、outline_file 查看结构大纲、find_symbol 定位符号定义与引用、search_code 搜索代码、git_diff 查看相对于基线的改动差异、check_diagnostics 做只读语法/类型检查、read 读取文件。所有路径相对当前工作目录，不能修改任何文件。"
+				? "- 当前为只读代码会话：可用 repo_map 获取跨模块符号结构图、list_files 浏览目录、outline_file 查看结构大纲、find_symbol 定位符号定义与引用、search_code 搜索代码、git_diff 查看相对于基线的改动差异、check_diagnostics 做只读语法/类型检查、read 读取文件。所有路径相对当前工作目录，不能修改任何文件。"
 				: "- 当前会话未开放文件工具，请仅基于提供的任务与交接证据分析。",
 		readonly || api.bash === "off"
 			? "- 你没有 bash，不能运行命令。"

@@ -9,6 +9,7 @@ import { AgentDoc, defineTool, type ToolRegistration } from "@earendil-works/pi-
 import { bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { ChangeStore } from "./changes.ts";
 import { git } from "./git.ts";
+import { buildRepoMap } from "./repo-map.ts";
 
 const IGNORED_DIRS = new Set([".git", "node_modules", ".venv", "venv", ".pi-agent", "worktrees"]);
 const MAX_FILE_BYTES = 1_048_576; // 1 MB
@@ -337,7 +338,31 @@ export function createCodeReadTools(
 		},
 	});
 
-	return [listFiles, searchCode, gitDiff, outlineFile, findSymbol, checkDiagnostics];
+	const repoMap = defineTool({
+		name: "repo_map",
+		description: "只读生成当前工作区跨语言结构化代码地图（按依赖入度与 focus 目录排序的 TS/JS/Python/Go/Rust 文件与导出符号签名），在预算内快速看清全仓骨架与模块关联。",
+		parameters: obj({
+			focus: opt(str({ description: "可选：聚焦的子目录或相对路径（如 src/web）" })),
+			max_tokens: opt(int({ description: "输出 Token 预算上限（默认 1800，范围 200-8000）" })),
+		}),
+		replay: "safe",
+		execute: async (args, api, context) => {
+			const agent = (await api.snapshot(AgentDoc, api.conversationId, context)) as { cwd?: string } | undefined;
+			if (!agent?.cwd) return { output: [{ type: "text" as const, text: "没有确定的工作目录，不能生成代码地图。" }], isError: true };
+			try {
+				const res = buildRepoMap(agent.cwd, {
+					focus: args.focus,
+					maxTokens: args.max_tokens,
+					checkPath,
+				});
+				return { output: [{ type: "text" as const, text: res.text }] };
+			} catch (err: any) {
+				return { output: [{ type: "text" as const, text: err?.message ?? String(err) }], isError: true };
+			}
+		},
+	});
+
+	return [listFiles, searchCode, gitDiff, outlineFile, findSymbol, checkDiagnostics, repoMap];
 }
 
 export type DiagnosticCheckSpec = { lang: "ts" | "go" | "rust" | "python"; label: string; command: string; args: string[] };

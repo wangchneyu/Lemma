@@ -327,3 +327,75 @@ export function syncRules(project: string): { ok: boolean; message: string; resu
 	}
 	return { ok: true, message: `已同步共同规则（${hash}）`, results };
 }
+
+const DISTILLED_SECTION_HEADING = "## 自动沉淀审查规则";
+
+function normalizeRuleKey(line: string): string {
+	return line
+		.replace(/^-\s*/, "")
+		.replace(/\[[^\]]+\]\s*/g, "")
+		.replace(/[\s，。；：、“”"'`()（）]+/g, "")
+		.toLowerCase();
+}
+
+/**
+ * 将经过验证的盲审/对抗测试/自动修复经验条目去重后追加到 .pi-agent/RULES.md 的
+ * `## 自动沉淀审查规则` 小节中，不覆盖或修改用户既有的手写规范段落。
+ */
+export function promoteLessonsToRules(
+	project: string,
+	candidates: { sourceKey?: string; category?: string; rule: string }[],
+): { ok: boolean; path: string; added: string[]; skipped: number; message: string } {
+	const rulesPath = join(project, ".pi-agent", "RULES.md");
+	if (!existsSync(rulesPath)) {
+		mkdirSync(dirname(rulesPath), { recursive: true });
+		writeFileSync(rulesPath, RULES_TEMPLATE, "utf8");
+	}
+	const existingRaw = readFileSync(rulesPath, "utf8");
+	const existingKeys = new Set(
+		existingRaw
+			.split(/\r?\n/)
+			.map((l) => l.trim())
+			.filter((l) => l.startsWith("- "))
+			.map(normalizeRuleKey),
+	);
+
+	const added: string[] = [];
+	let skipped = 0;
+	for (const item of candidates) {
+		const body = item.rule.replace(/\s+/g, " ").trim();
+		if (!body) continue;
+		const line = `- ${item.category ? `[${item.category}] ` : ""}${body}`;
+		const key = normalizeRuleKey(line);
+		if (!key || existingKeys.has(key)) {
+			skipped++;
+			continue;
+		}
+		existingKeys.add(key);
+		added.push(line);
+	}
+
+	if (!added.length) {
+		return {
+			ok: true,
+			path: rulesPath,
+			added: [],
+			skipped,
+			message: candidates.length ? `检查了 ${candidates.length} 条经验，均已存在于 RULES.md（跳过 ${skipped} 条重复）。` : "暂无新的已验证盲审/修复经验可沉淀。",
+		};
+	}
+
+	const trimmed = existingRaw.replace(/\s+$/, "");
+	const hasHeading = trimmed.includes(DISTILLED_SECTION_HEADING);
+	const next = hasHeading
+		? `${trimmed}\n${added.join("\n")}\n`
+		: `${trimmed}\n\n${DISTILLED_SECTION_HEADING}\n${added.join("\n")}\n`;
+	writeFileSync(rulesPath, next, "utf8");
+	return {
+		ok: true,
+		path: rulesPath,
+		added,
+		skipped,
+		message: `已沉淀 ${added.length} 条验证规则到 ${rulesPath}${skipped ? `（去重跳过 ${skipped} 条）` : ""}。`,
+	};
+}

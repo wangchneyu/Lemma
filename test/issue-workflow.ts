@@ -13,11 +13,15 @@ import {
 	buildEvidencePrDraft,
 	buildIssueAutonomousPrompt,
 	buildMorningBrief,
+	buildPrSyncPrompt,
 	createDraftPr,
 	fetchGithubIssue,
+	fetchPrFeedback,
 	formatIssueGoal,
 	parseGithubRepoFromRemote,
 	parseIssueRef,
+	parsePrRef,
+	pushPrBranchFix,
 } from "../src/issue-workflow.ts";
 import { check, fauxOrchestrator, testConfig } from "./helpers.ts";
 
@@ -57,6 +61,33 @@ if (args[0] === "pr" && args[1] === "create") {
 		process.exit(2);
 	}
 	console.log("https://github.com/acme/demo/pull/99");
+	process.exit(0);
+}
+if (args[0] === "pr" && args[1] === "view") {
+	console.log(JSON.stringify({
+		number: 99,
+		title: "[Lemma] Fix #42: retry timeout",
+		url: "https://github.com/acme/demo/pull/99",
+		state: "OPEN",
+		headRefName: "pi/coder-pr001",
+		baseRefName: "main",
+		body: "Initial draft PR",
+		reviews: [{ author: { login: "reviewer1" }, state: "CHANGES_REQUESTED", body: "Please guard negative timeout values." }],
+		comments: [{ author: { login: "maintainer" }, body: "Also add unit test for already-aborted signal." }],
+		statusCheckRollup: [
+			{ name: "test / unit", conclusion: "FAILURE", detailsUrl: "https://github.com/acme/demo/actions/runs/778899/job/1" },
+		],
+	}));
+	process.exit(0);
+}
+if (args[0] === "api" && String(args[1]).includes("/pulls/99/comments")) {
+	console.log(JSON.stringify([
+		{ user: { login: "reviewer1" }, path: "src.js", line: 12, body: "Throw RangeError when timeout < 0." },
+	]));
+	process.exit(0);
+}
+if (args[0] === "run" && args[1] === "view" && args[2] === "778899") {
+	console.log("AssertionError: expected RangeError on negative timeout at src.js:12");
 	process.exit(0);
 }
 process.exit(1);
@@ -278,6 +309,70 @@ try {
 		assert.equal(dryPrJson.dryRun, true);
 		assert(dryPrJson.body.includes("Closes #42"));
 		check(true, "Admin /api/morning-brief、/api/state、/api/changes/:id/draft-pr 端到端闭环通过");
+
+		// 4. Phase 3：Post-PR Lifecycle（PR 反馈摄取、失败 CI 日志提取、修复指令生成、非强推同步 PR 分支与防主干校验）
+		const prParsedUrl = parsePrRef("https://github.com/acme/demo/pull/99");
+		assert.equal(prParsedUrl.number, 99);
+		const prFeedback = await fetchPrFeedback("acme/demo#99", { ghBin: mockGhBin });
+		assert.equal(prFeedback.headRefName, "pi/coder-pr001");
+		assert(prFeedback.reviews.some((r) => r.path === "src.js" && r.line === 12), "提取行内 Review 文件与行号");
+		assert(prFeedback.comments.some((c) => c.author === "maintainer"), "提取 PR 讨论评论");
+		assert.equal(prFeedback.failedChecks[0]?.runId, "778899");
+		assert(prFeedback.failedChecks[0]?.logExcerpt?.includes("AssertionError: expected RangeError"), "自动抓取失败 CI 日志片段");
+
+		const syncPrompt = buildPrSyncPrompt(prFeedback);
+		assert(syncPrompt.includes("src.js:12") && syncPrompt.includes("AssertionError") && syncPrompt.includes("禁止强推"), "构造完整 PR 同步修复 Prompt");
+
+		const blockedSyncMain = pushPrBranchFix({
+			change: fakeChange,
+			headBranch: "main",
+			prNumber: 99,
+		});
+		assert.equal(blockedSyncMain.ok, false);
+		assert(blockedSyncMain.message.includes("受保护"), "严禁将 PR 修复推送至 main");
+
+		// 提交一次增量修复到隔离分支并同步推送到远端 PR 分支 pi/coder-pr001
+		gitRun(repoDir, "checkout", "-q", "pi/coder-pr001");
+		writeFileSync(join(repoDir, "src.js"), "export const v = 3;\n");
+		gitRun(repoDir, "add", "src.js");
+		gitRun(repoDir, "commit", "-qm", "address pr review comments");
+		const fixedSha = gitRun(repoDir, "rev-parse", "HEAD");
+		gitRun(repoDir, "checkout", "-q", "main");
+
+		const syncedPush = pushPrBranchFix({
+			change: { ...fakeChange, head: fixedSha },
+			headBranch: prFeedback.headRefName,
+			prNumber: 99,
+		});
+		assert.equal(syncedPush.ok, true, syncedPush.message);
+		assert.equal(
+			execFileSync("git", ["--git-dir", bareRemote, "rev-parse", "refs/heads/pi/coder-pr001"], { encoding: "utf8" }).trim(),
+			fixedSha,
+			"远端 PR 分支已快进同步修复提交",
+		);
+		assert.equal(
+			execFileSync("git", ["--git-dir", bareRemote, "rev-parse", "refs/heads/main"], { encoding: "utf8" }).trim(),
+			baseSha,
+			"PR 同步推送绝不触碰 main 分支",
+		);
+
+		const syncDryResp = await fetch(`${admin.url}/api/pr/sync`, {
+			method: "POST",
+			headers: { "content-type": "application/json", origin: admin.url },
+			body: JSON.stringify({ pr: "99", changeId: "pr001", headBranch: "pi/coder-pr001", push: true, dryRun: true }),
+		});
+		assert.equal(syncDryResp.status, 200);
+		const syncDryJson = (await syncDryResp.json()) as any;
+		assert.equal(syncDryJson.ok, true);
+		assert.equal(syncDryJson.dryRun, true);
+
+		const syncMainBlockResp = await fetch(`${admin.url}/api/pr/sync`, {
+			method: "POST",
+			headers: { "content-type": "application/json", origin: admin.url },
+			body: JSON.stringify({ pr: "99", changeId: "pr001", headBranch: "main", push: true }),
+		});
+		assert.equal(syncMainBlockResp.status, 409);
+		check(true, "Post-PR Review/CI 反馈闭环与非强推同步分支测试全部通过");
 	} finally {
 		await admin.close();
 		await app.harness.close(ctx);
