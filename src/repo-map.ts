@@ -191,9 +191,11 @@ function walkSourceFiles(cwd: string, startDir: string, rules: GitignoreRule[]):
 	return collected;
 }
 
-const TS_TOP_RE = /^\s*(?:export\s+(?:default\s+)?(?:declare\s+)?)?(?:abstract\s+)?(?:async\s+)?(?:function\*?\s+[A-Za-z0-9_$]+|class\s+[A-Za-z0-9_$]+|interface\s+[A-Za-z0-9_$]+|type\s+[A-Za-z0-9_$]+\s*(?:<[^>]*>)?\s*=|enum\s+[A-Za-z0-9_$]+|(?:const|let)\s+[A-Za-z0-9_$]+\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)\s*=>|\{|defineTool))/;
-const TS_EXPORT_SIMPLE_RE = /^\s*export\s+(?:const|let|var)\s+[A-Za-z0-9_$]+/;
-const TS_METHOD_RE = /^(?:\t| {2,4})(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*(?!if\b|for\b|while\b|switch\b|catch\b|return\b|else\b|try\b)[A-Za-z_$][A-Za-z0-9_$]*\s*(?:<[^>]*>)?\s*\([^;]*\)\s*(?::\s*[^{=]+)?\{/;
+const TEST_PATH_RE = /(?:^|\/)(?:test|tests|__tests__|spec|specs|fixtures|mocks|scripts)\/|\.(?:test|spec)\.[a-z]+$/i;
+const TS_CLASS_OR_IFACE_OPEN_RE = /^(?:export\s+(?:default\s+)?(?:declare\s+)?)?(?:abstract\s+)?(?:class|interface)\s+[A-Za-z0-9_$]+.*\{/;
+const TS_TOP_RE = /^(?:export\s+(?:default\s+)?(?:declare\s+)?)?(?:abstract\s+)?(?:async\s+)?(?:function\*?\s+[A-Za-z0-9_$]+|class\s+[A-Za-z0-9_$]+|interface\s+[A-Za-z0-9_$]+|type\s+[A-Za-z0-9_$]+\s*(?:<[^>]*>)?\s*=|enum\s+[A-Za-z0-9_$]+|(?:const|let)\s+[A-Za-z0-9_$]+\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)\s*=>|\{|defineTool))/;
+const TS_EXPORT_SIMPLE_RE = /^export\s+(?:const|let|var)\s+[A-Za-z0-9_$]+/;
+const TS_METHOD_RE = /^(?:\t| {2,4})(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*(?!if\b|for\b|while\b|switch\b|catch\b|return\b|else\b|try\b)[A-Za-z_$][A-Za-z0-9_$]*\s*(?:<[^>]*>)?\s*\([^;]*\)\s*(?::\s*[^{=;]+)?(?:\{|;)/;
 const PY_DEF_RE = /^(?:async\s+)?(?:def|class)\s+[A-Za-z0-9_]+/;
 const PY_METHOD_RE = /^(?: {2,4}|\t)(?:async\s+)?def\s+[A-Za-z0-9_]+\s*\(/;
 const GO_DECL_RE = /^(?:func\s+(?:\([^)]+\)\s*)?[A-Za-z0-9_]+|type\s+[A-Za-z0-9_]+\s+(?:struct|interface|func|\w+))/;
@@ -207,37 +209,48 @@ function compactSignature(raw: string): string {
 	else if (s.endsWith("{")) s = s.slice(0, -1).trim();
 	const eqArrow = s.indexOf("=> {");
 	if (eqArrow > 12) s = `${s.slice(0, eqArrow + 2)} …`;
-	if (s.length > 96) s = `${s.slice(0, 93)}…`;
+	if (s.length > 80) s = `${s.slice(0, 77)}…`;
 	return s;
 }
 
 function extractSymbols(lines: string[], lang: Lang): string[] {
-	const out: string[] = [];
+	const exported: string[] = [];
+	const local: string[] = [];
 	const seen = new Set<string>();
-	const pushSym = (raw: string, indent = false) => {
+	const pushSym = (raw: string, indent: boolean, isExport: boolean) => {
 		const sig = `${indent ? "  " : ""}${compactSignature(raw)}`;
 		if (!sig || seen.has(sig)) return;
 		seen.add(sig);
-		out.push(sig);
+		(isExport ? exported : local).push(sig);
 	};
 
+	let inClassOrInterface = false;
 	for (const line of lines) {
-		if (out.length >= 28) break;
+		if (exported.length + local.length >= 40) break;
 		const trimmed = line.trim();
 		if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("/*") || trimmed.startsWith("*")) continue;
 		if (lang === "ts" || lang === "js") {
-			if (TS_TOP_RE.test(line) || TS_EXPORT_SIMPLE_RE.test(line)) pushSym(line, false);
-			else if (TS_METHOD_RE.test(line)) pushSym(line, true);
+			if (/^\}/.test(line)) {
+				inClassOrInterface = false;
+				continue;
+			}
+			const isExport = line.startsWith("export ");
+			if (TS_TOP_RE.test(line) || TS_EXPORT_SIMPLE_RE.test(line)) {
+				pushSym(line, false, isExport);
+				inClassOrInterface = TS_CLASS_OR_IFACE_OPEN_RE.test(line) && !trimmed.endsWith("}");
+			} else if (inClassOrInterface && TS_METHOD_RE.test(line)) {
+				pushSym(line, true, true);
+			}
 		} else if (lang === "python") {
-			if (PY_DEF_RE.test(line)) pushSym(line.replace(/:\s*$/, ""), false);
-			else if (PY_METHOD_RE.test(line)) pushSym(line.replace(/:\s*$/, ""), true);
+			if (PY_DEF_RE.test(line)) pushSym(line.replace(/:\s*$/, ""), false, true);
+			else if (PY_METHOD_RE.test(line)) pushSym(line.replace(/:\s*$/, ""), true, true);
 		} else if (lang === "go") {
-			if (GO_DECL_RE.test(line)) pushSym(line, false);
+			if (GO_DECL_RE.test(line)) pushSym(line, false, /^(?:func|type)\s+[A-Z]/.test(line));
 		} else if (lang === "rust") {
-			if (RS_DECL_RE.test(line)) pushSym(line, false);
+			if (RS_DECL_RE.test(line)) pushSym(line, false, line.startsWith("pub"));
 		}
 	}
-	return out;
+	return [...exported, ...local].slice(0, 28);
 }
 
 function extractRawImports(content: string, lang: Lang): string[] {
@@ -448,10 +461,11 @@ export function buildRepoMap(cwd: string, options?: RepoMapOptions): RepoMapResu
 		entry.resolvedImports = [...dedup];
 	}
 
+	const focusTargetsTest = Boolean(focusRel && TEST_PATH_RE.test(focusRel));
 	const summaries: RepoMapFileSummary[] = parsed
 		.filter((entry) => {
 			if (!focusRel || focusRel === ".") return true;
-			return entry.rel === focusRel || entry.rel.startsWith(`${focusRel}/`) || entry.resolvedImports.some((imp) => imp === focusRel || imp.startsWith(`${focusRel}/`));
+			return entry.rel === focusRel || entry.rel.startsWith(`${focusRel}/`);
 		})
 		.map((entry) => {
 			const deg = inDegree.get(entry.rel) ?? 0;
@@ -459,7 +473,8 @@ export function buildRepoMap(cwd: string, options?: RepoMapOptions): RepoMapResu
 			const base = basename(entry.rel);
 			const isEntryFile = /^(index|main|app|server|mod|lib|__init__)\./i.test(base) ? 1.5 : 0;
 			const symScore = Math.min(entry.symbols.length, 10) * 0.35;
-			const score = isFocusMatch * 20 + deg * 3 + isEntryFile + symScore;
+			const rawScore = isFocusMatch * 20 + deg * 3 + isEntryFile + symScore;
+			const score = !focusTargetsTest && TEST_PATH_RE.test(entry.rel) ? rawScore * 0.25 : rawScore;
 			return {
 				path: entry.rel,
 				lang: entry.lang,
@@ -489,7 +504,7 @@ export function buildRepoMap(cwd: string, options?: RepoMapOptions): RepoMapResu
 		if (f.imports.length > 0) meta.push(`依赖:${f.imports.slice(0, 3).map((p) => basename(p)).join(",")}${f.imports.length > 3 ? "…" : ""}`);
 		const metaStr = meta.length ? ` [${meta.join(" | ")}]` : "";
 		const titleLine = `${f.path} (${f.lines}行)${metaStr}`;
-		const maxSymsForTier = i < 8 ? 16 : i < 25 ? 8 : 4;
+		const maxSymsForTier = i < 6 ? 10 : i < 18 ? 6 : 3;
 		const syms = f.symbols.slice(0, maxSymsForTier);
 		let block = titleLine;
 		if (syms.length > 0) {

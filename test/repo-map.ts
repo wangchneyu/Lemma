@@ -44,10 +44,22 @@ try {
 			"  }",
 			"}",
 			"export function createEngine(cfg: EngineConfig): CoreEngine {",
+			"  const innerClosure = () => cfg.retries;",
+			"  if (innerClosure() < 0) return new CoreEngine();",
 			"  return new CoreEngine();",
 			"}",
 		].join("\n"),
 	);
+
+	// 创建被多个测试引用但属于 test/ 的辅助文件，验证未指定 focus 时不抢占核心 src/ 文件排位
+	mkdirSync(join(tmpRoot, "test"), { recursive: true });
+	writeFileSync(join(tmpRoot, "test", "helper.ts"), "export function testFixture() { return 1; }\n");
+	for (let i = 0; i < 4; i++) {
+		writeFileSync(
+			join(tmpRoot, "test", `case_${i}.test.ts`),
+			`import { testFixture } from "./helper.ts";\nimport { createEngine } from "../src/core/engine.ts";\nexport function runCase${i}() { return testFixture() + (createEngine({ retries: 1 }) ? 1 : 0); }\n`,
+		);
+	}
 
 	// 两个业务文件导入 src/core/engine.ts
 	writeFileSync(
@@ -98,6 +110,10 @@ try {
 		fullMap.text.includes("export interface EngineConfig") && fullMap.text.includes("export class CoreEngine") && fullMap.text.includes("runTask(id: string): boolean"),
 		"TS 类/接口/方法/导出函数签名均被正确提取",
 	);
+	check(!fullMap.text.includes("innerClosure"), "RepoMap 不提取函数内部局部闭包声明，保持符号高信噪比");
+	check(fullMap.files[0]?.path === "src/core/engine.ts", "未指定 focus 时 test/ 辅助文件降权，不抢占 src/ 核心骨架首页排位");
+	const srcOnly = buildRepoMap(tmpRoot, { focus: "src" });
+	check(!srcOnly.files.some((f) => f.path.startsWith("test/")), "focus=src 严格排除引用了 src 的 test/ 测试文件");
 	check(fullMap.text.includes("export function runAlpha"), "JS 导出函数被提取");
 	check(fullMap.text.includes("class WorkerPool") && fullMap.text.includes("def build_pool(size: int)"), "Python 类与函数签名被提取");
 	check(fullMap.text.includes("type Router struct") && fullMap.text.includes("func StartServer(r *Router) error"), "Go struct 与 func 签名被提取");
