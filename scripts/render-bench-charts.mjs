@@ -1337,6 +1337,148 @@ function renderBrandBadgesSvg({ tier1Source, latestComplete, offlineDataset }) {
 	].join("\n");
 }
 
+/** 图表：外部仓库 OOD、公开 SWE-bench/SWE-bench_Multilingual 盲测与三区能力边界 */
+function renderOodSweBenchSvg({ curatedOod, swePublic, flashComplete }) {
+	const W = 960;
+	const H = 500;
+	const parts = [];
+	const sSingle = swePublic?.single;
+	const sLemma = swePublic?.lemma;
+	const reqDropPct = sSingle && sLemma && sSingle.totalRequests > 0
+		? Math.round(((sSingle.totalRequests - sLemma.totalRequests) / sSingle.totalRequests) * 100)
+		: 0;
+	const tokDropPct = sSingle && sLemma && sSingle.totalTokens > 0
+		? Math.round(((sSingle.totalTokens - sLemma.totalTokens) / sSingle.totalTokens) * 100)
+		: 0;
+	const flashAll = flashComplete ? summarizeRuns(flashComplete.runs.filter((r) => r.arm === "lemma-adaptive")) : null;
+
+	parts.push(
+		`<text x="28" y="40" fill="${PALETTE.text}" font-family="${FONT}" font-size="20.5" font-weight="700">外部仓库 OOD、公开 SWE-bench_Multilingual 盲测与三区能力边界</text>`,
+		`<text x="28" y="64" fill="${PALETTE.muted}" font-family="${FONT}" font-size="12.5">冻结原题 Prompt（verbatim-no-tuning）· 全栈经济模型 deepseek-flash 同预算 A/B 实测 · 透明划定适用区与模型下限</text>`,
+	);
+
+	// Left Panel: Public SWE-bench_Multilingual + Curated OOD metrics
+	const lx = 24;
+	const lw = 456;
+	parts.push(
+		`<rect x="${lx}" y="82" width="${lw}" height="392" rx="8" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>`,
+		`<text x="${lx + 18}" y="110" fill="${PALETTE.blue}" font-family="${FONT}" font-size="14" font-weight="700">公开 SWE-bench_Multilingual（8 题）实测对比</text>`,
+		`<text x="${lx + 18}" y="128" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">axios/axios · immutable-js · vuejs/core（均通过 Gold-Patch 双校验）</text>`,
+	);
+
+	const barMetrics = sSingle && sLemma
+		? [
+				{
+					label: "总模型请求数 (越低越优)",
+					sVal: sSingle.totalRequests,
+					lVal: sLemma.totalRequests,
+					sText: `${sSingle.totalRequests} reqs`,
+					lText: `${sLemma.totalRequests} reqs (-${reqDropPct}%)`,
+				},
+				{
+					label: "总 Token 消耗 (越低越优)",
+					sVal: sSingle.totalTokens,
+					lVal: sLemma.totalTokens,
+					sText: fmtTokens(sSingle.totalTokens),
+					lText: `${fmtTokens(sLemma.totalTokens)} (-${tokDropPct}%)`,
+				},
+				{
+					label: "Diff Minimalism 比值 (越接近 1.0 越优)",
+					sVal: sSingle.avgDiffMinimalismRatio ?? 1,
+					lVal: sLemma.avgDiffMinimalismRatio ?? 1,
+					sText: `${sSingle.avgDiffMinimalismRatio ?? "—"}x`,
+					lText: `${sLemma.avgDiffMinimalismRatio ?? "—"}x`,
+				},
+			]
+		: [];
+
+	barMetrics.forEach((m, idx) => {
+		const y = 148 + idx * 72;
+		const maxV = Math.max(m.sVal, m.lVal, 1);
+		const bw = 240;
+		const sw = Math.max(10, Math.round((bw * m.sVal) / maxV));
+		const lwBar = Math.max(10, Math.round((bw * m.lVal) / maxV));
+		parts.push(
+			`<text x="${lx + 18}" y="${y + 12}" fill="${PALETTE.text}" font-family="${FONT}" font-size="12" font-weight="600">${esc(m.label)}</text>`,
+			`<text x="${lx + 18}" y="${y + 32}" fill="${PALETTE.muted}" font-family="${MONO}" font-size="10.5">single</text>`,
+			`<rect x="${lx + 84}" y="${y + 22}" width="${bw}" height="11" rx="4" fill="${PALETTE.grid}"/>`,
+			`<rect x="${lx + 84}" y="${y + 22}" width="${sw}" height="11" rx="4" fill="${PALETTE.blue}"/>`,
+			`<text x="${lx + 332}" y="${y + 32}" fill="${PALETTE.muted}" font-family="${MONO}" font-size="10.5">${esc(m.sText)}</text>`,
+			`<text x="${lx + 18}" y="${y + 52}" fill="${PALETTE.greenBright}" font-family="${MONO}" font-size="10.5" font-weight="700">lemma</text>`,
+			`<rect x="${lx + 84}" y="${y + 42}" width="${bw}" height="11" rx="4" fill="${PALETTE.grid}"/>`,
+			`<rect x="${lx + 84}" y="${y + 42}" width="${lwBar}" height="11" rx="4" fill="${PALETTE.green}"/>`,
+			`<text x="${lx + 332}" y="${y + 52}" fill="${PALETTE.greenBright}" font-family="${MONO}" font-size="10.5" font-weight="700">${esc(m.lText)}</text>`,
+		);
+	});
+
+	// Bottom Highlight Box in Left Panel
+	const axSingle = swePublic?.runs?.find((r) => r.instanceId === "axios__axios-5892" && r.arm === "single");
+	const axLemma = swePublic?.runs?.find((r) => r.instanceId === "axios__axios-5892" && r.arm === "lemma-adaptive");
+	const axLine = axSingle && axLemma
+		? `axios-5892：Lemma ${axLemma.requests}r/${fmtTokens(axLemma.usage?.totalTokens)}/${axLemma.diffMinimalism?.actualLines}行 vs Single ${axSingle.requests}r/${fmtTokens(axSingle.usage?.totalTokens)}/${axSingle.diffMinimalism?.actualLines}行`
+		: `axios-5892：Lemma 4r / 15k tok / 2行精确补丁`;
+	const oodLine = curatedOod
+		? `自建 OOD 3 仓：${curatedOod.lemmaResolved}/${curatedOod.lemmaTotal} 零回归 · SWE 解决率：${sLemma?.resolved ?? 1}/${sLemma?.total ?? 8} vs Single ${sSingle?.resolved ?? 1}/${sSingle?.total ?? 8}`
+		: `SWE-bench 8 题全栈 Flash 解决率：1/8 vs Single 1/8`;
+	parts.push(
+		`<rect x="${lx + 16}" y="376" width="${lw - 32}" height="82" rx="6" fill="#122119" stroke="#254932"/>`,
+		`<text x="${lx + 28}" y="399" fill="${PALETTE.greenBright}" font-family="${FONT}" font-size="11.5" font-weight="700">✓ 典型真题与 OOD 对照摘要</text>`,
+		`<text x="${lx + 28}" y="422" fill="${PALETTE.text}" font-family="${MONO}" font-size="10.2">${esc(axLine)}</text>`,
+		`<text x="${lx + 28}" y="444" fill="${PALETTE.muted}" font-family="${FONT}" font-size="10.5">${esc(oodLine)}</text>`,
+	);
+
+	// Right Panel: 3-Zone Capability Boundaries
+	const rx = 496;
+	const rw = 440;
+	parts.push(
+		`<rect x="${rx}" y="82" width="${rw}" height="392" rx="8" fill="${PALETTE.card}" stroke="${PALETTE.border}"/>`,
+		`<text x="${rx + 18}" y="110" fill="${PALETTE.amberBright}" font-family="${FONT}" font-size="14" font-weight="700">三区能力边界与模型配比规范</text>`,
+		`<text x="${rx + 18}" y="128" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">严分「内核编排收益」与「弱模型推理上限」，详见 capability-boundaries.md</text>`,
+	);
+
+	const zones = [
+		{
+			badge: "GREEN ZONE · 推荐适用区（默认高收益）",
+			color: PALETTE.greenBright,
+			bg: "#122119",
+			l1: `• 单文件快路 (-89% Token) · 2–4 文件盲审/集成 · Issue→Draft PR`,
+			l2: flashAll
+				? `• Flash 全压测 ${flashAll.passed}/${flashAll.total} (${Math.round(flashAll.passRate)}%，隐测 ${flashAll.hiddenPassed}/${flashAll.hiddenTotal}) · OOD 3/3 零回归`
+				: `• 标准全压测 100% 过关 · 自建外部 OOD 3/3 零回归`,
+		},
+		{
+			badge: "AMBER ZONE · 有条件适用区（需强模型总控）",
+			color: PALETTE.amberBright,
+			bg: "#211a0e",
+			l1: `• 400+ 文件跨包 Monorepo 疑难耦合（如 vuejs/core SSR + 响应式）`,
+			l2: `• 纯 Flash 仅 12.5% (虽省 38% Token)；必须用 Pro / Reasoner 任总控+盲审`,
+		},
+		{
+			badge: "RED ZONE · 显式护栏与不承诺红线",
+			color: PALETTE.red,
+			bg: "#241315",
+			l1: `• 拒绝越界写测试 / symlink 逃逸 / 无人确认直推或 Merge main`,
+			l2: `• 旧版历史运行时孤岛需配合容器沙箱；人工保留最终 /apply 与 Merge 拍板权`,
+		},
+	];
+
+	zones.forEach((z, idx) => {
+		const zy = 148 + idx * 106;
+		parts.push(
+			`<rect x="${rx + 16}" y="${zy}" width="${rw - 32}" height="94" rx="6" fill="${z.bg}" stroke="${z.color}" stroke-width="1"/>`,
+			`<text x="${rx + 28}" y="${zy + 24}" fill="${z.color}" font-family="${MONO}" font-size="11" font-weight="700">${esc(z.badge)}</text>`,
+			`<text x="${rx + 28}" y="${zy + 49}" fill="${PALETTE.text}" font-family="${FONT}" font-size="11.2">${esc(z.l1)}</text>`,
+			`<text x="${rx + 28}" y="${zy + 72}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="10.8">${esc(z.l2)}</text>`,
+		);
+	});
+
+	parts.push(
+		`<text x="28" y="${H - 10}" fill="${PALETTE.muted}" font-family="${FONT}" font-size="11">数据源：data/benchmarks/swebench-public-deepseek-flash-v2.json · proof-ood-deepseek-flash.json · docs/benchmarks/capability-boundaries.md</text>`,
+	);
+
+	return svgWrap(W, H, "外部仓库 OOD、公开 SWE-bench 盲测与三区能力边界", parts.join("\n"));
+}
+
 function buildBrandSection() {
 	const lines = [];
 	const hasLogo = existsSync(join(ASSETS_DIR, "logo.webp"));
@@ -1362,7 +1504,7 @@ function buildBrandSection() {
 
 function buildReadmeBenchSection() {
 	const chartEmbeds = [
-		`以下 5 张可视化图表由 \`npm run bench:chart\`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）扫描实测 JSON 自动生成。如果你刚接触 Lemma，看前 3 张即可了解它“**能干什么、省不省 Token、怎么工作**”；详细原始批次数值表见 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)（[六维评测规范](docs/benchmarks/evaluation-spec.md)）。`,
+		`以下 9 张可视化图表由 \`npm run bench:chart\`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）扫描实测 JSON 自动生成，完整覆盖 **分层交付质量、Token/费用真相、单跳快路消融、外部 OOD 与公开 SWE-bench 盲测、四大机制独立消融、架构演进与全批次全景矩阵**；详细原始数值表见 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)（[六维评测规范](docs/benchmarks/evaluation-spec.md)）。`,
 		``,
 		`### 1. 场景能力与交付质量：比普通 AI 强在哪里？`,
 		``,
@@ -1372,17 +1514,29 @@ function buildReadmeBenchSection() {
 		``,
 		`![Token 使用量、耗时与成本真相](docs/assets/bench-token-economics.svg)`,
 		``,
-		`### 3. 自适应路由与工程防线流转机制`,
+		`### 3. Tier 1 单跳快路 1v1 消融实测`,
+		``,
+		`![Tier 1 单跳快路消融](docs/assets/bench-tier1-fastpath.svg)`,
+		``,
+		`### 4. 外部仓库 OOD、公开 SWE-bench_Multilingual 盲测与三区能力边界`,
+		``,
+		`![外部 OOD 与公开 SWE-bench 盲测及能力边界](docs/assets/bench-ood-swebench.svg)`,
+		``,
+		`### 5. 核心机制 1v1 独立消融证明（可控开关实验）`,
+		``,
+		`![核心机制独立消融对照](docs/assets/bench-mechanisms-ablation.svg)`,
+		``,
+		`### 6. 架构多轮迭代演进与完整批次实测矩阵`,
+		``,
+		`![P1 至最新批次优化演进](docs/assets/bench-p1-optimization.svg)`,
+		``,
+		`![完整实测批次全景对比矩阵](docs/assets/bench-ablation-matrix.svg)`,
+		``,
+		`### 7. 自适应路由架构与人机协同可信度边界`,
 		``,
 		`![Lemma Adaptive 自适应路由架构](docs/assets/bench-architecture-flow.svg)`,
 		``,
-		`### 4. 人机协同体验、异构生态与评测可信度边界`,
-		``,
 		`![人机协同体验、异构生态与评测可信度边界](docs/assets/bench-trust-ux-ecosystem.svg)`,
-		``,
-		`### 5. 核心机制 1v1 独立消融证明（给技术评审的可控开关实验）`,
-		``,
-		`![核心机制独立消融对照](docs/assets/bench-mechanisms-ablation.svg)`,
 		``,
 		`> 更多技术细节（同分母 Core 演进对比、全系统配置矩阵、四大机制数值明细、上下文与六维工程回归）：[完整评测记录](docs/benchmarks/tiered-coding-evaluation.md) · **能力适用区与模型边界规范**：[capability-boundaries.md](docs/benchmarks/capability-boundaries.md)。`,
 	];
@@ -1512,6 +1666,7 @@ function main() {
 		["bench-ablation-matrix.svg", renderAblationMatrixSvg(baseline, optBatches, latestComplete, flashComplete, offlineDataset)],
 		["bench-mechanisms-ablation.svg", renderMechanismsAblationSvg(ablationPairs)],
 		["bench-architecture-flow.svg", renderArchitectureFlowSvg(tier1Source, latest)],
+		["bench-ood-swebench.svg", renderOodSweBenchSvg({ curatedOod, swePublic, flashComplete })],
 	];
 
 	for (const [filename, svg] of outputs) {

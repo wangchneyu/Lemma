@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="500" viewBox="0 0 960 500" role="img" aria-label="外部仓库 OOD、公开 SWE-bench 盲测与三区能力边界">
+<rect width="960" height="500" rx="12" fill="#0d1117"/>
+<rect x="1" y="1" width="958" height="498" rx="11" fill="none" stroke="#30363d" stroke-width="1.5"/>
+<text x="28" y="40" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="20.5" font-weight="700">外部仓库 OOD、公开 SWE-bench_Multilingual 盲测与三区能力边界</text>
+<text x="28" y="64" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">冻结原题 Prompt（verbatim-no-tuning）· 全栈经济模型 deepseek-flash 同预算 A/B 实测 · 透明划定适用区与模型下限</text>
+<rect x="24" y="82" width="456" height="392" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="42" y="110" fill="#58a6ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700">公开 SWE-bench_Multilingual（8 题）实测对比</text>
+<text x="42" y="128" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">axios/axios · immutable-js · vuejs/core（均通过 Gold-Patch 双校验）</text>
+<text x="42" y="160" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600">总模型请求数 (越低越优)</text>
+<text x="42" y="180" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">single</text>
+<rect x="108" y="170" width="240" height="11" rx="4" fill="#21262d"/>
+<rect x="108" y="170" width="240" height="11" rx="4" fill="#58a6ff"/>
+<text x="356" y="180" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">187 reqs</text>
+<text x="42" y="200" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700">lemma</text>
+<rect x="108" y="190" width="240" height="11" rx="4" fill="#21262d"/>
+<rect x="108" y="190" width="186" height="11" rx="4" fill="#2ea043"/>
+<text x="356" y="200" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700">145 reqs (-22%)</text>
+<text x="42" y="232" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600">总 Token 消耗 (越低越优)</text>
+<text x="42" y="252" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">single</text>
+<rect x="108" y="242" width="240" height="11" rx="4" fill="#21262d"/>
+<rect x="108" y="242" width="240" height="11" rx="4" fill="#58a6ff"/>
+<text x="356" y="252" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">3.84M</text>
+<text x="42" y="272" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700">lemma</text>
+<rect x="108" y="262" width="240" height="11" rx="4" fill="#21262d"/>
+<rect x="108" y="262" width="148" height="11" rx="4" fill="#2ea043"/>
+<text x="356" y="272" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700">2.37M (-38%)</text>
+<text x="42" y="304" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600">Diff Minimalism 比值 (越接近 1.0 越优)</text>
+<text x="42" y="324" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">single</text>
+<rect x="108" y="314" width="240" height="11" rx="4" fill="#21262d"/>
+<rect x="108" y="314" width="240" height="11" rx="4" fill="#58a6ff"/>
+<text x="356" y="324" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">5.485x</text>
+<text x="42" y="344" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700">lemma</text>
+<rect x="108" y="334" width="240" height="11" rx="4" fill="#21262d"/>
+<rect x="108" y="334" width="175" height="11" rx="4" fill="#2ea043"/>
+<text x="356" y="344" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700">4.001x</text>
+<rect x="40" y="376" width="424" height="82" rx="6" fill="#122119" stroke="#254932"/>
+<text x="52" y="399" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="700">✓ 典型真题与 OOD 对照摘要</text>
+<text x="52" y="422" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.2">axios-5892：Lemma 4r/15k/2行 vs Single 13r/92k/13行</text>
+<text x="52" y="444" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">自建 OOD 3 仓：3/3 零回归 · SWE 解决率：1/8 vs Single 1/8</text>
+<rect x="496" y="82" width="440" height="392" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="514" y="110" fill="#e3b341" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700">三区能力边界与模型配比规范</text>
+<text x="514" y="128" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">严分「内核编排收益」与「弱模型推理上限」，详见 capability-boundaries.md</text>
+<rect x="512" y="148" width="408" height="94" rx="6" fill="#122119" stroke="#3fb950" stroke-width="1"/>
+<text x="524" y="172" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700">GREEN ZONE · 推荐适用区（默认高收益）</text>
+<text x="524" y="197" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.2">• 单文件快路 (-89% Token) · 2–4 文件盲审/集成 · Issue→Draft PR</text>
+<text x="524" y="220" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.8">• Flash 全压测 13/13 (100%，隐测 24/24) · OOD 3/3 零回归</text>
+<rect x="512" y="254" width="408" height="94" rx="6" fill="#211a0e" stroke="#e3b341" stroke-width="1"/>
+<text x="524" y="278" fill="#e3b341" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700">AMBER ZONE · 有条件适用区（需强模型总控）</text>
+<text x="524" y="303" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.2">• 400+ 文件跨包 Monorepo 疑难耦合（如 vuejs/core SSR + 响应式）</text>
+<text x="524" y="326" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.8">• 纯 Flash 仅 12.5% (虽省 38% Token)；必须用 Pro / Reasoner 任总控+盲审</text>
+<rect x="512" y="360" width="408" height="94" rx="6" fill="#241315" stroke="#f85149" stroke-width="1"/>
+<text x="524" y="384" fill="#f85149" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700">RED ZONE · 显式护栏与不承诺红线</text>
+<text x="524" y="409" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.2">• 拒绝越界写测试 / symlink 逃逸 / 无人确认直推或 Merge main</text>
+<text x="524" y="432" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.8">• 旧版历史运行时孤岛需配合容器沙箱；人工保留最终 /apply 与 Merge 拍板权</text>
+<text x="28" y="490" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">数据源：data/benchmarks/swebench-public-deepseek-flash-v2.json · proof-ood-deepseek-flash.json · docs/benchmarks/capability-boundaries.md</text>
+</svg>

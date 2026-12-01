@@ -134,7 +134,7 @@ cd pi-agent && npm install && npm start
 ## 可视化分析
 
 <!-- BENCH_START -->
-以下 5 张可视化图表由 `npm run bench:chart`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）扫描实测 JSON 自动生成。如果你刚接触 Lemma，看前 3 张即可了解它“**能干什么、省不省 Token、怎么工作**”；详细原始批次数值表见 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)（[六维评测规范](docs/benchmarks/evaluation-spec.md)）。
+以下 9 张可视化图表由 `npm run bench:chart`（[render-bench-charts.mjs](scripts/render-bench-charts.mjs)）扫描实测 JSON 自动生成，完整覆盖 **分层交付质量、Token/费用真相、单跳快路消融、外部 OOD 与公开 SWE-bench 盲测、四大机制独立消融、架构演进与全批次全景矩阵**；详细原始数值表见 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)（[六维评测规范](docs/benchmarks/evaluation-spec.md)）。
 
 ### 1. 场景能力与交付质量：比普通 AI 强在哪里？
 
@@ -144,17 +144,29 @@ cd pi-agent && npm install && npm start
 
 ![Token 使用量、耗时与成本真相](docs/assets/bench-token-economics.svg)
 
-### 3. 自适应路由与工程防线流转机制
+### 3. Tier 1 单跳快路 1v1 消融实测
+
+![Tier 1 单跳快路消融](docs/assets/bench-tier1-fastpath.svg)
+
+### 4. 外部仓库 OOD、公开 SWE-bench_Multilingual 盲测与三区能力边界
+
+![外部 OOD 与公开 SWE-bench 盲测及能力边界](docs/assets/bench-ood-swebench.svg)
+
+### 5. 核心机制 1v1 独立消融证明（可控开关实验）
+
+![核心机制独立消融对照](docs/assets/bench-mechanisms-ablation.svg)
+
+### 6. 架构多轮迭代演进与完整批次实测矩阵
+
+![P1 至最新批次优化演进](docs/assets/bench-p1-optimization.svg)
+
+![完整实测批次全景对比矩阵](docs/assets/bench-ablation-matrix.svg)
+
+### 7. 自适应路由架构与人机协同可信度边界
 
 ![Lemma Adaptive 自适应路由架构](docs/assets/bench-architecture-flow.svg)
 
-### 4. 人机协同体验、异构生态与评测可信度边界
-
 ![人机协同体验、异构生态与评测可信度边界](docs/assets/bench-trust-ux-ecosystem.svg)
-
-### 5. 核心机制 1v1 独立消融证明（给技术评审的可控开关实验）
-
-![核心机制独立消融对照](docs/assets/bench-mechanisms-ablation.svg)
 
 > 更多技术细节（同分母 Core 演进对比、全系统配置矩阵、四大机制数值明细、上下文与六维工程回归）：[完整评测记录](docs/benchmarks/tiered-coding-evaluation.md) · **能力适用区与模型边界规范**：[capability-boundaries.md](docs/benchmarks/capability-boundaries.md)。
 <!-- BENCH_END -->
