@@ -44,6 +44,7 @@ import { readyTasks } from "./task-readiness.ts";
 import { checkerVerdict, collectReadOnlyTestSnapshot, createTaskWorkflow, detectWorkflowStalls, inlineDiffForReview } from "./task-workflow.ts";
 import { createIntegrations, type IntegrationHooks } from "./integrations.ts";
 import { getWorkflowGuide, WORKFLOW_GUIDE_CATALOG } from "./workflow-guides.ts";
+import { profilePromptLine } from "./profiles.ts";
 import { appendUxEvent } from "./ux-telemetry.ts";
 
 export { AgentSessions, estimateCost, RunBudget } from "./dispatch.ts";
@@ -981,6 +982,7 @@ export function createLocalAgentsExtension(
 						...(config.isolation.enabled && hasCodeMembers
 							? [`[隔离与 Git] 编码改动落独立 worktree 分支，合入需 request_apply 人类确认；repo_git 遇分叉/敏感文件强制转网页人工确认。`]
 							: []),
+						...(profilePromptLine(config.profile) ? [profilePromptLine(config.profile)!] : []),
 						limit !== null ? `花费上限：一次运行里成员的花费最多 $${limit}（后台结果触发的后续处理也算在这一轮里）。超过后派工会被拒绝，届时直接汇报已有结果。能用便宜模型完成的活不要用贵的。` : "",
 						`默认工作目录：${config.workdir}`,
 					]

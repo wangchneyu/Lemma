@@ -421,7 +421,7 @@ function renderTier1FastpathSvg(tier1Source) {
 /** 图表 2：分层架构闭环优化同口径对比图（Single 基线 vs 早期 P1 vs 最新完整 Lemma，严格 Core 9 题同分母） */
 function renderOptimizationEvolutionSvg(baseline, optBatches, latestComplete) {
 	const W = 920;
-	const H = 468;
+	const H = 488;
 	const latestStageDs = latestComplete ?? (optBatches.length ? optBatches[optBatches.length - 1] : baseline);
 	const stages = [
 		{ label: `Single 单Agent基线`, ds: baseline, arm: "single", color: PALETTE.amber },
@@ -441,18 +441,18 @@ function renderOptimizationEvolutionSvg(baseline, optBatches, latestComplete) {
 		`<text x="28" y="66" fill="${PALETTE.muted}" font-family="${FONT}" font-size="13">严格对齐相同 9 道核心题同分母对比：Tier 3 多模块协同集成实现 0% → 100% 跨越</text>`,
 	);
 
-	// Legend
+	// Legend（独立成行置于副标题下方，避免与长标题左右重叠）
 	stages.forEach((st, i) => {
-		const lx = 390 + i * 172;
+		const lx = 28 + i * 225;
 		parts.push(
-			`<rect x="${lx}" y="30" width="12" height="12" rx="3" fill="${st.color}"/>`,
-			`<text x="${lx + 18}" y="41" fill="${PALETTE.text}" font-family="${FONT}" font-size="11">${esc(st.label)}</text>`,
+			`<rect x="${lx}" y="80" width="12" height="12" rx="3" fill="${st.color}"/>`,
+			`<text x="${lx + 18}" y="91" fill="${PALETTE.text}" font-family="${FONT}" font-size="11">${esc(st.label)}</text>`,
 		);
 	});
 
 	// Plot card
 	const cardX = 24;
-	const cardY = 86;
+	const cardY = 106;
 	const cardW = W - 48;
 	const cardH = 318;
 	const plotTop = cardY + 38;

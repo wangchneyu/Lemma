@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { validateBusinessTools, type HttpBusinessTool } from "./business-tools.ts";
 import { validateMcpGrants, type McpGrant } from "./mcp-tools.ts";
+import { isWorkflowProfileId, type WorkflowProfileId } from "./profiles.ts";
 
 /** claude / codex / gemini 是本机 CLI；deepseek 是 Pi 原生的 API 成员（Pi Durable 子对话 + 内置读写工具） */
 export type BuiltinAgentKind = "claude" | "codex" | "gemini" | "deepseek";
@@ -239,6 +240,8 @@ export interface ProxyConfig {
 }
 
 export interface AppConfig {
+	/** 场景化研发档位：economy（省钱日常）、strict（严审上线）、overnight（夜间无人值守） */
+	profile?: WorkflowProfileId;
 	execution?: { maxConcurrent?: number; perMember?: number; perService?: number };
 	/** Domain/controller guidance, shared by the terminal and web application. */
 	collaboration?: { instructions: string };
@@ -470,6 +473,9 @@ export function normalizeConfig(raw: Partial<AppConfig>, path = "pi-agent.config
 		roles: raw.roles ?? (Object.values(agents).some((member) => member.enabled && member.workspace !== "none") ? DEFAULTS.roles : []),
 		web: { ...DEFAULTS.web, ...(raw.web ?? {}) },
 	};
+	if (config.profile !== undefined && !isWorkflowProfileId(config.profile)) {
+		throw new Error(`profile 必须为 economy、strict 或 overnight（收到：${String(config.profile)}）。`);
+	}
 	if (config.collaboration && typeof config.collaboration.instructions !== "string") throw new Error("collaboration.instructions 需要为字符串。");
 	if (config.isolation.sandbox?.network !== undefined && config.isolation.sandbox.network !== "none" && config.isolation.sandbox.network !== "bridge") {
 		throw new Error("isolation.sandbox.network 仅支持 none 或 bridge。");

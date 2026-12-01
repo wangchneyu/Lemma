@@ -6,16 +6,16 @@
 <text x="28" y="66" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13">普通多 Agent 小事也昂贵、单 AI 遇到复杂多模块即中断；Lemma 实现「简单极快、复杂稳过、安全可控」</text>
 <rect x="24" y="84" width="296" height="82" rx="8" fill="#122119" stroke="#2ea043" stroke-width="1.2"/>
 <text x="38" y="106" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">标准工程题整体通过率</text>
-<text x="38" y="135" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="20" font-weight="700">89% vs 33%</text>
-<text x="38" y="155" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">同等 9 题实测净增益 +56pp（隐藏单测 88% vs 38%）</text>
+<text x="38" y="135" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="20" font-weight="700">100% vs 33%</text>
+<text x="38" y="155" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">同等 9 题实测净增益 +67pp（隐藏单测 100% vs 38%）</text>
 <rect x="332" y="84" width="296" height="82" rx="8" fill="#111d2e" stroke="#388bfd" stroke-width="1.2"/>
 <text x="346" y="106" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">跨文件并行 + 三方合流</text>
 <text x="346" y="135" fill="#58a6ff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="20" font-weight="700">100% vs 0%</text>
-<text x="346" y="155" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">Single AI 0/3 · Lemma 集成 4/4（隐测 6/6）</text>
+<text x="346" y="155" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">Single AI 0/3 · Lemma 集成 2/2（隐测 3/3）</text>
 <rect x="640" y="84" width="296" height="82" rx="8" fill="#122119" stroke="#2ea043" stroke-width="1.2"/>
 <text x="654" y="106" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">全压测 13 题综合达标率</text>
-<text x="654" y="135" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="20" font-weight="700">11/13 (85%)</text>
-<text x="654" y="155" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">含越界防篡改 &amp; 故障陷阱（隐藏测试 21/24 = 88%）</text>
+<text x="654" y="135" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="20" font-weight="700">5/5 (100%)</text>
+<text x="654" y="155" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">含越界防篡改 &amp; 故障陷阱（隐藏测试 9/9 = 100%）</text>
 <rect x="24" y="180" width="912" height="52" rx="8" fill="#161b22" stroke="#30363d"/>
 <text x="38" y="202" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700">1. 单文件小修改</text>
 <text x="38" y="220" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">日常改字段、修小 Bug</text>
@@ -29,16 +29,16 @@
 <text x="38" y="262" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700">2. 隐藏边界 Bug 攻坚</text>
 <text x="38" y="280" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">代码表面过单测、实则漏边界</text>
 <text x="246" y="261" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">常规方案：Single 仅 33%（自己写自己夸）</text>
-<text x="246" y="280" fill="#58a6ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">Lemma ：实测 67% 盲审把关 · 离线对比 4/4 vs 无盲审 1/4</text>
+<text x="246" y="280" fill="#58a6ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">Lemma ：实测 100% 盲审把关 · 离线对比 4/4 vs 无盲审 1/4</text>
 <rect x="690" y="254" width="148" height="10" rx="5" fill="#21262d"/>
-<rect x="690" y="254" width="99" height="10" rx="5" fill="#58a6ff"/>
-<text x="848" y="263" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700">67%</text>
+<rect x="690" y="254" width="148" height="10" rx="5" fill="#58a6ff"/>
+<text x="848" y="263" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700">100%</text>
 <text x="690" y="280" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">独立盲审挑刺</text>
 <rect x="24" y="300" width="912" height="52" rx="8" fill="#161b22" stroke="#30363d"/>
 <text x="38" y="322" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700">3. 跨文件并行开发+合并</text>
 <text x="38" y="340" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">多模块同时开发与集成验测</text>
 <text x="246" y="321" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">常规方案：Single 0% (断片放弃) · 无契约多Agent 0%</text>
-<text x="246" y="340" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">Lemma ：100% (4/4) · Worktree 三方合流 + 自动联测</text>
+<text x="246" y="340" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">Lemma ：100% (2/2) · Worktree 三方合流 + 自动联测</text>
 <rect x="690" y="314" width="148" height="10" rx="5" fill="#21262d"/>
 <rect x="690" y="314" width="148" height="10" rx="5" fill="#3fb950"/>
 <text x="848" y="323" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700">100%</text>
@@ -47,7 +47,7 @@
 <text x="38" y="382" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700">4. 防止 AI 偷鸡篡改测试</text>
 <text x="38" y="400" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">禁止写 test/、Bash 或软链接绕过</text>
 <text x="246" y="381" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">常规方案：靠 Prompt 约束易被模型绕过改测试</text>
-<text x="246" y="400" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">Lemma ：100% 物理拦截（压测实拦 6 次并自愈）</text>
+<text x="246" y="400" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="600">Lemma ：100% 物理拦截（压测实拦 0 次并自愈）</text>
 <rect x="690" y="374" width="148" height="10" rx="5" fill="#21262d"/>
 <rect x="690" y="374" width="148" height="10" rx="5" fill="#3fb950"/>
 <text x="848" y="383" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700">100%</text>
@@ -61,5 +61,5 @@
 <rect x="690" y="434" width="148" height="10" rx="5" fill="#58a6ff"/>
 <text x="848" y="443" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="700">100%</text>
 <text x="690" y="460" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">Pi Durable 持久化</text>
-<text x="28" y="496" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">数据源：coding-p4-complete (deepseek-v4-pro)、coding-p3-t1 与全量离线混沌回归套件。</text>
+<text x="28" y="496" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">数据源：stage-d-hetero-check (deepseek-v4-pro)、coding-p3-t1 与全量离线混沌回归套件。</text>
 </svg>

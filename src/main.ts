@@ -38,6 +38,7 @@ import { conversationWelcome } from "./terminal-layout.ts";
 import { readyTasks, taskReadiness } from "./task-readiness.ts";
 import { detectWorkflowStalls } from "./task-workflow.ts";
 import {
+	buildBatchMorningBrief,
 	buildIssueAutonomousPrompt,
 	buildMorningBrief,
 	buildPrSyncPrompt,
@@ -45,7 +46,9 @@ import {
 	fetchGithubIssue,
 	fetchPrFeedback,
 	formatIssueGoal,
+	parseBatchIssueRefs,
 	pushPrBranchFix,
+	runIssueBatchQueue,
 	type GithubIssue,
 } from "./issue-workflow.ts";
 import { Integrations, integrationSummary } from "./integrations.ts";
@@ -53,6 +56,8 @@ import { listNativeConversations, watchTerminalState } from "./terminal-state.ts
 import { SessionCatalog } from "./sessions.ts";
 import { findRepoRoot, initProjectConfig, ProjectCatalog, projectIdForPath, resolveStartupWorkspace } from "./projects.ts";
 import { liveDigest, storedDigest } from "./digest.ts";
+import { formatDoctorReport, runDoctorCheck } from "./doctor.ts";
+import { applyWorkflowProfile, isWorkflowProfileId, WORKFLOW_PROFILES } from "./profiles.ts";
 
 const APP_VERSION = (() => {
 	try { return String(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version ?? "1.1.4"); }
@@ -85,7 +90,18 @@ const resumeValIdx = resumeFlagIdx >= 0 && argv[resumeFlagIdx + 1] && !argv[resu
 const resumeArg = resumeEq || (resumeValIdx >= 0 ? argv[resumeValIdx] : undefined);
 let sessionId = resumeArg ?? argv.find((a) => a.startsWith("--session="))?.slice(10) ?? sessionCatalog.selected();
 if (sessionId !== "default" && !sessionCatalog.list().some((s) => s.id === sessionId)) sessionCatalog.create(sessionId);
+const profileEq = argv.find((a) => a.startsWith("--profile="))?.slice(10);
+const profileFlagIdx = argv.indexOf("--profile");
+const profileValIdx = profileFlagIdx >= 0 && argv[profileFlagIdx + 1] && !argv[profileFlagIdx + 1]!.startsWith("-") ? profileFlagIdx + 1 : -1;
+const profileArg = profileEq || (profileValIdx >= 0 ? argv[profileValIdx] : undefined);
 let config = sessionCatalog.config(sessionId);
+if (profileArg) {
+	if (!isWorkflowProfileId(profileArg)) {
+		console.error(`无效的 --profile=${profileArg}（支持：economy、strict、overnight）。`);
+		process.exit(1);
+	}
+	config = applyWorkflowProfile(config, profileArg);
+}
 let orchestrator = overrides?.createOrchestrator ? overrides.createOrchestrator(config) : createOrchestratorModel(config.orchestrator, `${config.storage}.models.json`);
 let app = await openApp(config, orchestrator, context).catch((error: Error) => {
 	console.error(`启动失败：${error.message}`);
@@ -1019,10 +1035,59 @@ async function command(line: string): Promise<boolean> {
 	}
 	if (head === "/issue") {
 		if (!arg) {
-			log(c.yellow("用法：/issue <GitHub Issue URL | owner/repo#42 | #42> [--no-strict]"));
+			log(c.yellow("用法：/issue <GitHub Issue URL | owner/repo#42 | #42> [--no-strict] | /issue batch <ref1> <ref2> ... [--draft-pr]"));
 			return true;
 		}
-		const parts = arg.split(/\s+/);
+		const parts = arg.split(/\s+/).filter(Boolean);
+		if (parts[0] === "batch") {
+			const strict = !parts.includes("--no-strict");
+			const draftPr = parts.includes("--draft-pr");
+			const refs = parseBatchIssueRefs(parts.slice(1).join(" "));
+			if (!refs.length) {
+				log(c.yellow("请至少指定 1 个 Issue 编号或链接，例如：/issue batch 12 15 --draft-pr"));
+				return true;
+			}
+			log(c.cyan(`开始批量夜间闭环队列（共 ${refs.length} 项：${refs.join("、")}）…`));
+			const results = await runIssueBatchQueue({
+				refs,
+				runSingle: async (issueRef, idx, total) => {
+					log(c.cyan(`\n[${idx + 1}/${total}] 正在拉取与执行 Issue ${issueRef}…`));
+					const issue = await fetchGithubIssue(issueRef, { cwd: config.workdir });
+					lastIngestedIssue = issue;
+					app.project.writeGoal(formatIssueGoal(issue), true);
+					const prompt = buildIssueAutonomousPrompt(issue, { strict });
+					const settled = await ask(prompt);
+					await untilSettled();
+					const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
+					const all = app.changes.list();
+					const primary = all.findLast((ch) => ch.integration?.status === "passed" && ch.status !== "dropped") ?? all.findLast((ch) => ch.status === "pending" && ch.files.length > 0);
+					const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
+					let prUrl: string | undefined;
+					if (draftPr && primary) {
+						const prRes = createDraftPr({ change: primary, board: boardDoc, issue, costUsd: ledger?.totalUsd });
+						if (prRes.ok) prUrl = prRes.prUrl;
+					}
+					const blindReworks = Object.values(boardDoc?.tasks ?? {}).reduce(
+						(sum, t) => sum + (t.checksByMember?.filter((chk) => chk.status === "rework").length ?? 0),
+						0,
+					);
+					return {
+						issue,
+						status: settled.status === "done" ? "passed" : "failed",
+						changeId: primary?.id,
+						branch: primary?.branch,
+						prUrl,
+						blindReworks,
+						message: settled.status === "done" ? "闭环完成" : `结束状态：${settled.status}`,
+					};
+				},
+			});
+			const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
+			const brief = buildBatchMorningBrief({ results, costUsd: ledger?.totalUsd });
+			const { path } = app.project.writeMorningBrief(brief);
+			log(c.green(`\n批量队列执行结束（${results.filter((r) => r.status === "passed").length}/${results.length} 成功），已生成汇总晨间简报：${path}`));
+			return true;
+		}
 		const ref = parts[0]!;
 		const strict = !parts.includes("--no-strict");
 		try {
@@ -1125,6 +1190,31 @@ async function command(line: string): Promise<boolean> {
 		} else {
 			log(c.green(prRes.message));
 		}
+		return true;
+	}
+	if (head === "/doctor") {
+		const report = runDoctorCheck(config);
+		log(formatDoctorReport(report));
+		return true;
+	}
+	if (head === "/profile") {
+		const target = arg.trim();
+		if (!target) {
+			const cur = config.profile ?? "economy";
+			log(c.cyan(`当前研发档位：${WORKFLOW_PROFILES[cur].label}（${cur}）`));
+			for (const spec of Object.values(WORKFLOW_PROFILES)) {
+				const mark = spec.id === cur ? c.green("● ") : "  ";
+				log(`${mark}${c.cyan(spec.id)} — ${spec.label}：${spec.summary}`);
+			}
+			log(c.dim("切换用法：/profile economy | strict | overnight"));
+			return true;
+		}
+		if (!isWorkflowProfileId(target)) {
+			log(c.red(`无效档位：${target}（可选：economy、strict、overnight）`));
+			return true;
+		}
+		applyWorkflowProfile(config, target);
+		log(c.green(`已切换至 ${WORKFLOW_PROFILES[target].label}（${target}）：${WORKFLOW_PROFILES[target].summary}`));
 		return true;
 	}
 	switch (line) {
@@ -1499,15 +1589,72 @@ const issueEq = argv.find((a) => a.startsWith("--issue="))?.slice(8);
 const issueFlagIdx = argv.indexOf("--issue");
 const issueValIdx = issueFlagIdx >= 0 && argv[issueFlagIdx + 1] && !argv[issueFlagIdx + 1]!.startsWith("-") ? issueFlagIdx + 1 : -1;
 const issueArg = issueEq || (issueValIdx >= 0 ? argv[issueValIdx] : undefined);
+const issuesEq = argv.find((a) => a.startsWith("--issues="))?.slice(9);
+const issuesFlagIdx = argv.indexOf("--issues");
+const issuesValIdx = issuesFlagIdx >= 0 && argv[issuesFlagIdx + 1] && !argv[issuesFlagIdx + 1]!.startsWith("-") ? issuesFlagIdx + 1 : -1;
+const issuesArg = issuesEq || (issuesValIdx >= 0 ? argv[issuesValIdx] : undefined);
 const prSyncEq = argv.find((a) => a.startsWith("--pr-sync="))?.slice(10);
 const prSyncFlagIdx = argv.indexOf("--pr-sync");
 const prSyncValIdx = prSyncFlagIdx >= 0 && argv[prSyncFlagIdx + 1] && !argv[prSyncFlagIdx + 1]!.startsWith("-") ? prSyncFlagIdx + 1 : -1;
 const prSyncArg = prSyncEq || (prSyncValIdx >= 0 ? argv[prSyncValIdx] : undefined);
 const oneShot = argv
-	.filter((a, idx) => !a.startsWith("--") && idx !== resumeValIdx && idx !== issueValIdx && idx !== prSyncValIdx)
+	.filter((a, idx) => !a.startsWith("--") && idx !== resumeValIdx && idx !== issueValIdx && idx !== issuesValIdx && idx !== prSyncValIdx && idx !== profileValIdx)
 	.join(" ")
 	.trim();
-if (issueArg) {
+if (issuesArg) {
+	await ensureProxyServer();
+	stopFollowing = await follow(root, context);
+	harness.resume();
+	await printBanner();
+	const refs = parseBatchIssueRefs(issuesArg);
+	if (!refs.length) {
+		log(c.red(`未解析到有效 Issue 编号：${issuesArg}`));
+		await shutdown(1);
+	} else {
+		const strict = !flags.has("--no-strict");
+		const draftPr = flags.has("--draft-pr");
+		log(c.cyan(`\n启动批量无人值守队列（共 ${refs.length} 个 Issue：${refs.join("、")}）…`));
+		const results = await runIssueBatchQueue({
+			refs,
+			runSingle: async (ref, idx, total) => {
+				log(c.cyan(`\n[${idx + 1}/${total}] 导入 Issue ${ref}…`));
+				const issue = await fetchGithubIssue(ref, { cwd: config.workdir });
+				lastIngestedIssue = issue;
+				app.project.writeGoal(formatIssueGoal(issue), true);
+				const prompt = buildIssueAutonomousPrompt(issue, { strict });
+				const settled = await ask(prompt);
+				await untilSettled();
+				const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
+				const all = app.changes.list();
+				const primary = all.findLast((ch) => ch.integration?.status === "passed" && ch.status !== "dropped") ?? all.findLast((ch) => ch.status === "pending" && ch.files.length > 0);
+				const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
+				let prUrl: string | undefined;
+				if (draftPr && primary) {
+					const prRes = createDraftPr({ change: primary, board: boardDoc, issue, costUsd: ledger?.totalUsd });
+					if (prRes.ok) prUrl = prRes.prUrl;
+				}
+				const blindReworks = Object.values(boardDoc?.tasks ?? {}).reduce(
+					(sum, t) => sum + (t.checksByMember?.filter((chk) => chk.status === "rework").length ?? 0),
+					0,
+				);
+				return {
+					issue,
+					status: settled.status === "done" ? "passed" : "failed",
+					changeId: primary?.id,
+					branch: primary?.branch,
+					prUrl,
+					blindReworks,
+					message: settled.status === "done" ? "闭环完成" : `结束状态：${settled.status}`,
+				};
+			},
+		});
+		const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
+		const brief = buildBatchMorningBrief({ results, costUsd: ledger?.totalUsd });
+		const { path } = app.project.writeMorningBrief(brief);
+		log(c.cyan(`\n已生成批量晨间简报：${path}`));
+		await shutdown(results.some((r) => r.status === "failed") ? 1 : 0);
+	}
+} else if (issueArg) {
 	await ensureProxyServer();
 	stopFollowing = await follow(root, context);
 	harness.resume();

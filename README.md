@@ -61,6 +61,9 @@ cd your-project && lemma
 
 ```bash
 npx lemma-agent                    # 免安装直接运行
+lemma doctor                       # 一键体检 Git / gh / Docker / 成员密钥 / Repo Map 与混编建议
+lemma --profile=strict             # 切换场景档位：economy（省钱）/ strict（严审）/ overnight（无人值守）
+lemma --issues=12,15 --draft-pr    # 夜间无人值守批量执行多个 Issue 并生成汇总晨间简报
 lemma --resume <sessionId>         # 恢复指定历史会话（退出 TUI 后也会打印恢复命令）
 lemma projects                     # 查看本机已纳管项目清单
 lemma --project=<编号|名称|路径>    # 直达指定项目（--no-web 关网页 · --plain 纯文本）
@@ -78,10 +81,10 @@ cd pi-agent && npm install && npm start
 
 | 类别 | 常用命令与快捷键 |
 |---|---|
-| 引导与网关 | `/onboarding`（底部交互引导：多 Key 轮转池 / 云端托管 / 跨协议桥接） `/setup` `/model`（`Ctrl+L`） |
-| 会话与记忆 | `/clear`（新空上下文会话，旧会话保留在 `/resume`） `/resume`（`Ctrl+K` 搜索/切回会话） `/new` `/sessions` `/session new\|use\|rename` `/memory [list\|add\|forget\|clear]` `/learn` |
-| 任务与协作 | `/fast [成员ID\|readonly] <任务>` `/tasks` `/ready` `/jobs` `/jobs cancel <ID\|all>` `/workflow pause\|resume` `/task inspect\|resume\|supply\|reassign\|cancel` `/goal` |
-| 改动与集成 | `/changes` `/diff <ID>` `/apply [ID\|all]`（底部交互确认，不自动 commit）/ `/drop <ID>` `/clean` `/integrate create\|list\|show\|rerun\|repair\|cancel` |
+| 引导与诊断 | `/onboarding`（多 Key 轮转池 / 云端托管 / 跨协议桥接） `/doctor` `/profile [economy\|strict\|overnight]` `/setup` `/model`（`Ctrl+L`） |
+| 会话与记忆 | `/clear` `/resume`（`Ctrl+K`） `/new` `/sessions` `/session new\|use\|rename` `/memory [list\|add\|forget\|clear]` `/learn [promote [--sync]]` |
+| 任务与协作 | `/fast [--review] [成员ID\|readonly] <任务>` `/issue <ref> \| batch <refs...>` `/tasks` `/ready` `/jobs` `/task inspect\|resume\|supply\|reassign\|cancel` `/goal` |
+| 改动与 PR | `/changes` `/diff <ID>` `/apply [ID\|all]` `/pr [<ID> \| sync <PR#>]` `/drop <ID>` `/clean` `/integrate create\|list\|show\|rerun\|repair\|cancel` |
 | 成员与规范 | `/agents` `/agent add\|edit\|enable\|disable\|model\|key` `/tool` `/mcp` `/rules [init\|sync]` `/limits edit` |
 | 快捷操作 | `Enter` 发送 · `Ctrl+J` 换行 · 滚轮/`PgUp`/`PgDn` 翻阅 · `Alt+End` 回最新 · `Ctrl+K` 会话 · `Ctrl+L` 模型 · `Alt+C` 关系树 · `Ctrl+T` 任务面板 · `Ctrl+E` 展开输出 · `Alt+T` 思考块 · `/exit` 干净退屏 |
 
@@ -90,8 +93,9 @@ cd pi-agent && npm install && npm start
 网页与终端共享同一套 Harness 状态（仅监听 `127.0.0.1` 并校验 Host/Origin，不可跨站控制）：
 
 - **总览与项目**：总览页实时展示**本地代理网关观测**（TTFT/TPS 中位、缓存命中率、通道健康与 429 冷却倒计时、脱敏审计与本机发现账号）和 CLI 运行子状态（等待输入/需登录/触发限流）；项目页含四格控制台、自适应分工看板、目标与角色分工。
-- **Git 工作台 (`#/changes`)**：GitLens 风格多仓库地铁提交图谱、Diff 代码行 `+` **行级批注一键打回修改**、**Commit / PR / `gh` 一键草稿**、联合集成检查与受控推送人工闸门。
+- **Git 工作台 (`#/changes`)**：GitLens 风格多仓库地铁提交图谱、Diff 代码行 `+` **行级批注一键打回修改**、**质量证据链徽章**（盲审通过/打回、对抗通过、Monitor 升档、集成状态）、**Draft PR / 同步 PR 反馈 / 沉淀经验到 RULES.md**、以及受控推送人工闸门。
 - **可观测与设置**：任务图谱 (`#/dag`)、协作时间线 (`#/topology`)、运行记录、派工明细、成员会话、用量、成员、Agent 规范扫描，以及含首次引导弹窗的配置面板。
+- **可选容器沙盒 & 大仓代码地图**：支持 `isolation.sandbox`（Docker 无特权断网容器执行测试）、跨语言依赖图 `repo_map` + TS/JS 词法去噪检索（`find_symbol`），以及 `pnpm/npm/Cargo/go.work` Monorepo 子包定向诊断（`check_diagnostics`）。
 
 ## 本地统一模型代理网关（可选）
 
@@ -127,9 +131,10 @@ cd pi-agent && npm install && npm start
 
 | 场景 | 推荐配比 | 预期表现与说明 |
 |---|---|---|
-| **日常敏捷开发 / 严格控预算** | 全栈 `deepseek-flash` | 单文件快路 **2 req / 5s**、标准压测 **13/13 (100%，隐测 24/24)**、自建 OOD **3/3 (100%)**；大型跨包 Monorepo 建议按[能力边界规范](docs/benchmarks/capability-boundaries.md)升级强模型总控 |
-| **核心架构 / 跨分支重型开发** | `v4-pro` 主控与盲审 + `flash` 编码 | 多模块并行集成 **100%** 全通、标准工程题 **89%**（完整全集 **85%**，单题均值 **$0.095**） |
-| **已有 Claude / Codex / Gemini 订阅** | 本机 CLI 混编（角色可配回退链） | 直接复用本地 CLI 工具链，受 `beforeTool` 路径锁、盲审与人类 `/apply` 审批同等保护 |
+| **日常敏捷开发 / 严格控预算（`/profile economy`）** | `deepseek-flash` / `deepseek-chat` | 单文件快路 **2 req / 4–5s**、P7 全集 **13/13 (100%，隐测 24/24)**、自建 OOD **3/3 (100%)**；大型跨包 Monorepo 建议按[能力边界规范](docs/benchmarks/capability-boundaries.md)升级强模型总控 |
+| **核心架构 / 跨分支严审（`/profile strict`）** | `v4-pro` / `Claude` 主控与盲审 + `flash`/`chat` 编码 | Stage D（`v4-pro` 异构实测，5 题 9 隐测）：**5/5 (100%，路由 100%，Tier 3 集成 2/2)**；小范围 100 行内任务推荐走 `--profile=economy` 快路避免对简单题支付高模型编排税 |
+| **夜间异步批量交付（`/profile overnight`）** | `--issues=12,15 --draft-pr` | 队列按序隔离执行多个 Issue、自动生成汇总 `MORNING-BRIEF.md` 与带盲审/对抗证据链的 Draft PR，支持 `/pr sync` 拉取 Review & 失败 CI 日志修复 |
+| **已有 Claude / Codex / Gemini 订阅** | 本机 CLI 混编（支持 `lemma doctor` 自检） | 直接复用本地 CLI 工具链，受 `beforeTool` 路径锁、盲审、可选 Docker 断网沙盒与人类 `/apply` 审批同等保护 |
 
 ## 可视化分析
 

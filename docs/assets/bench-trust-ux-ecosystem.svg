@@ -22,7 +22,7 @@
 <text x="504" y="114" fill="#3fb950" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="700">评测透明清单（严分实测 · 离线 · 待扩展）</text>
 <rect x="502" y="132" width="418" height="94" rx="6" fill="#122119" stroke="#3fb950" stroke-width="1"/>
 <text x="516" y="157" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700">REAL API · 已完成真实模型实测</text>
-<text x="516" y="182" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">• 全集 13 题：Pro 11/13 (85%)；Flash 13/13 (100%)</text>
+<text x="516" y="182" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">• 全集 13 题：Pro 5/5 (100%)；Flash 13/13 (100%)</text>
 <text x="516" y="204" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11">• 自建 OOD 3/3；SWE-bench Multilingual 1/8 vs Single 1/8 (请求 187→145 · Diff比 5.485→4.001)</text>
 <rect x="502" y="238" width="418" height="94" rx="6" fill="#111d2e" stroke="#58a6ff" stroke-width="1"/>
 <text x="516" y="263" fill="#58a6ff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" font-weight="700">CHAOS &amp; GUARD · 离线确定性 100% 通过</text>

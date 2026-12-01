@@ -20,6 +20,8 @@ import {
 	fetchPrFeedback,
 	formatIssueGoal,
 	pushPrBranchFix,
+	summarizeChangeQuality,
+	type ChangeQualitySummary,
 	type GithubIssue,
 } from "./issue-workflow.ts";
 import {
@@ -51,6 +53,8 @@ import { prepareRecovery, type RecoveryRequest } from "./task-recovery.ts";
 import { AgentSessions, RunBudget } from "./tools.ts";
 import { UxTelemetry, appendUxEvent, computeUxMetrics } from "./ux-telemetry.ts";
 import { distillReviewLessons, Learning } from "./learning.ts";
+import { runDoctorCheck } from "./doctor.ts";
+import { applyWorkflowProfile, isWorkflowProfileId, WORKFLOW_PROFILES } from "./profiles.ts";
 import { addRepoMemory, loadRepoMemory, removeRepoMemory, type RepoMemoryKind } from "./repo-memory.ts";
 import { Integrations, integrationSummary } from "./integrations.ts";
 import { readyTasks } from "./task-readiness.ts";
@@ -791,6 +795,8 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 			configPath: options.configPath,
 			workdir: config.workdir,
 			storage: config.storage,
+			profile: config.profile ?? "economy",
+			profiles: Object.values(WORKFLOW_PROFILES),
 			conversation: { ...(options.session ?? { id: "default", title: "默认会话" }), controllerId: String(root.id) },
 			autonomy: { ...config.autonomy, learning: await harness.snapshot(Learning, context) },
 			repoMemoryCount: loadRepoMemory(config.workdir).entries.length,
@@ -855,6 +861,7 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				roles: config.roles,
 			},
 			changeCounts: changes.list().reduce<Record<string, number>>((m, ch) => ((m[ch.status] = (m[ch.status] ?? 0) + 1), m), {}),
+			changeQuality: Object.fromEntries(changes.list().map((ch) => [ch.id, summarizeChangeQuality(ch, boardDoc)])),
 			agents: agents.map((a) => {
 				const c = config.agents[a.kind];
 				return {
@@ -1045,6 +1052,29 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 			if (url.pathname === "/api/conversations" && req.method === "GET") {
 				return sendJson(res, 200, { current: options.session?.id ?? "default", conversations: options.conversations ? await options.conversations.list() : [] });
 			}
+			if (url.pathname === "/api/doctor" && req.method === "GET") {
+				return sendJson(res, 200, runDoctorCheck(config));
+			}
+			if (url.pathname === "/api/profile" && req.method === "POST") {
+				const body = await readControlBody(req, 4096);
+				const profileRaw = typeof body.profile === "string" ? body.profile.trim() : "";
+				if (!isWorkflowProfileId(profileRaw)) {
+					throw new HttpError(400, `无效的研发档位：${profileRaw || "空"}（支持 economy、strict、overnight）`);
+				}
+				applyWorkflowProfile(config, profileRaw);
+				if (options.settings && body.persist !== false) {
+					try {
+						await options.settings.assertIdle();
+						const draft = editSettings(options.settings.path);
+						const next = applyWorkflowProfile(draft.apply((raw) => { raw.profile = profileRaw; }), profileRaw);
+						await options.settings.commit(draft, next, false);
+					} catch {
+						// 运行中或非持久化入口下仅应用到当前内存配置
+					}
+				}
+				options.notify?.(`后台网页：已切换研发档位为 ${WORKFLOW_PROFILES[profileRaw].label}`);
+				return sendJson(res, 200, { ok: true, profile: profileRaw, spec: WORKFLOW_PROFILES[profileRaw] });
+			}
 			const conversationAction = url.pathname.match(/^\/api\/conversations\/([a-z0-9_-]+)\/(select|title)$/);
 			if ((url.pathname === "/api/conversations" || conversationAction) && req.method === "POST") {
 				if (!options.conversations) return sendJson(res, 503, { error: "当前运行入口未启用对话管理" });
@@ -1172,7 +1202,12 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				options.notify?.(`后台网页：已向后台派工 ${id} 发送交互响应（${action}）`);
 				return sendJson(res, 200, { ok: true, action });
 			}
-			if (url.pathname === "/api/changes" && req.method === "GET") return sendJson(res, 200, { changes: changes.list() });
+			if (url.pathname === "/api/changes" && req.method === "GET") {
+				const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
+				return sendJson(res, 200, {
+					changes: changes.list().map((ch) => ({ ...ch, quality: summarizeChangeQuality(ch, boardDoc) })),
+				});
+			}
 			if (url.pathname === "/api/git/repos" && req.method === "GET") {
 				const wb = await harness.snapshot(GitWorkbench, context);
 				return sendJson(res, 200, {

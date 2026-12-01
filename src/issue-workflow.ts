@@ -883,3 +883,172 @@ export function pushPrBranchFix(input: {
 		message: `已将改动 #${input.change.id} 非强推同步到 PR #${input.prNumber} 分支 ${remote}/${branch}。`,
 	};
 }
+
+export interface BatchIssueItemResult {
+	ref: string;
+	issue?: Pick<GithubIssue, "number" | "title" | "url">;
+	status: "passed" | "failed";
+	changeId?: string;
+	branch?: string;
+	prUrl?: string;
+	durationMs: number;
+	costUsd?: number;
+	blindReworks: number;
+	message?: string;
+}
+
+export interface ChangeQualitySummary {
+	changeId: string;
+	blindAccepted: number;
+	blindReworks: number;
+	blindBlocked: number;
+	challengerPassed: number;
+	challengerFailed: number;
+	escalatedCount: number;
+	integrationStatus?: string;
+	labels: string[];
+}
+
+/** 解析批量 Issue 列表（支持逗号/空格分隔并去重，自动过滤 `--` 开头的 CLI 选项） */
+export function parseBatchIssueRefs(raw: string): string[] {
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const token of raw.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean)) {
+		if (token.startsWith("--") || seen.has(token)) continue;
+		seen.add(token);
+		out.push(token);
+	}
+	return out;
+}
+
+/**
+ * 夜间批量 Issue 队列执行器：按序执行多条 Issue 研发闭环，
+ * 单条失败自动捕获隔离，不阻塞队列中后续 Issue 的推进与晨间汇总。
+ */
+export async function runIssueBatchQueue(input: {
+	refs: string[];
+	runSingle: (ref: string, index: number, total: number) => Promise<Omit<BatchIssueItemResult, "ref" | "durationMs">>;
+	onItemDone?: (item: BatchIssueItemResult, index: number, total: number) => void;
+}): Promise<BatchIssueItemResult[]> {
+	const results: BatchIssueItemResult[] = [];
+	const total = input.refs.length;
+	for (let i = 0; i < total; i++) {
+		const ref = input.refs[i]!;
+		const startedAt = Date.now();
+		let item: BatchIssueItemResult;
+		try {
+			const res = await input.runSingle(ref, i, total);
+			item = { ref, durationMs: Date.now() - startedAt, ...res };
+		} catch (err) {
+			item = {
+				ref,
+				status: "failed",
+				durationMs: Date.now() - startedAt,
+				blindReworks: 0,
+				message: err instanceof Error ? err.message : String(err),
+			};
+		}
+		results.push(item);
+		input.onItemDone?.(item, i, total);
+	}
+	return results;
+}
+
+/** 汇总多个 Batch Issue 的夜间执行成果、花费、Draft PR 与失败项为统一的 MORNING-BRIEF.md */
+export function buildBatchMorningBrief(input: {
+	results: BatchIssueItemResult[];
+	costUsd?: number;
+	generatedAt?: number;
+}): string {
+	const at = input.generatedAt ?? Date.now();
+	const passed = input.results.filter((r) => r.status === "passed").length;
+	const failed = input.results.length - passed;
+	const totalCost = input.costUsd ?? input.results.reduce((sum, r) => sum + (r.costUsd ?? 0), 0);
+
+	const lines: string[] = [
+		"# 批量夜间晨间简报（MORNING-BRIEF.md）",
+		"",
+		`> 生成于 ${new Date(at).toLocaleString("zh-CN", { hour12: false })} · 共处理 ${input.results.length} 个 Issue：成功 ${passed} 个、失败 ${failed} 个${totalCost > 0 ? ` · 累计估算花费 $${totalCost.toFixed(4)}` : ""}`,
+		"",
+		"## 队列汇总",
+		"",
+		"| Issue | 状态 | 改动分支 | 盲审返工 | 耗时 | 交付 / 说明 |",
+		"|---|---|---|---:|---:|---|",
+	];
+
+	for (const r of input.results) {
+		const title = r.issue ? `#${r.issue.number} ${r.issue.title.slice(0, 40)}` : r.ref;
+		const statusLabel = r.status === "passed" ? "PASS" : "FAIL";
+		const branchCell = r.changeId ? `#${r.changeId} (\`${r.branch ?? "-"}\`)` : "-";
+		const delivery = r.prUrl ? `[Draft PR](${r.prUrl})` : (r.message ?? "-").replace(/[\r\n|]+/g, " ").slice(0, 90);
+		lines.push(`| ${title} | ${statusLabel} | ${branchCell} | ${r.blindReworks} | ${(r.durationMs / 1000).toFixed(1)}s | ${delivery} |`);
+	}
+
+	const failures = input.results.filter((r) => r.status === "failed");
+	if (failures.length) {
+		lines.push("", "## 需要人工处理的失败项");
+		for (const f of failures) {
+			lines.push(`- **${f.ref}**${f.issue ? ` (${f.issue.title})` : ""}：${f.message ?? "执行未完成"}`);
+		}
+	}
+
+	lines.push(
+		"",
+		"## 下一步人工决策",
+		"- 在终端用 `/changes`、`/diff <ID>` 审阅或用 `/apply <ID>` 确认合入本地工作区；",
+		"- 已生成的 Draft PR 可直接在 GitHub Review 后决定 Merge（所有变动仅保留在隔离分支，未触碰主干）；",
+		"- 执行 `/learn promote --sync` 可将本轮盲审与自愈经验自动沉淀到 `.pi-agent/RULES.md`。",
+	);
+	return `${lines.join("\n").trimEnd()}\n`;
+}
+
+/** 从 TaskBoard 提取某个代码改动关联的盲审、对抗测试、Monitor 升档与联合集成质量徽章 */
+export function summarizeChangeQuality(change: ChangeRecord, board?: BoardState): ChangeQualitySummary {
+	const tasks = boardTasks(board).filter((t) => t.status !== "dropped");
+	const related = tasks.filter(
+		(t) =>
+			t.changes.includes(change.id) ||
+			(change.integration?.sources.some((s) => t.changes.includes(s.id)) ?? false),
+	);
+
+	let blindAccepted = 0;
+	let blindReworks = 0;
+	let blindBlocked = 0;
+	let challengerPassed = 0;
+	let challengerFailed = 0;
+	let escalatedCount = 0;
+
+	for (const t of related) {
+		for (const chk of t.checksByMember ?? []) {
+			if (chk.status === "accepted") blindAccepted++;
+			else if (chk.status === "rework") blindReworks++;
+			else if (chk.status === "blocked") blindBlocked++;
+		}
+		if (t.challenge) {
+			if (t.challenge.status === "passed") challengerPassed++;
+			else if (t.challenge.status === "rework" || t.challenge.status === "blocked" || t.challenge.status === "failed") challengerFailed++;
+		}
+		if (t.escalated) escalatedCount++;
+	}
+
+	const labels: string[] = [];
+	if (blindAccepted > 0) labels.push(`盲审通过 ${blindAccepted}`);
+	if (blindReworks > 0) labels.push(`盲审打回 ${blindReworks}`);
+	if (blindBlocked > 0) labels.push(`盲审拦截 ${blindBlocked}`);
+	if (challengerPassed > 0) labels.push(`对抗通过`);
+	if (escalatedCount > 0) labels.push(`Monitor 升档 ${escalatedCount}`);
+	if (change.integration?.status === "passed") labels.push("集成全绿");
+	else if (change.integration?.status === "failed" || change.integration?.status === "conflict") labels.push(`集成 ${change.integration.status}`);
+
+	return {
+		changeId: change.id,
+		blindAccepted,
+		blindReworks,
+		blindBlocked,
+		challengerPassed,
+		challengerFailed,
+		escalatedCount,
+		...(change.integration?.status ? { integrationStatus: change.integration.status } : {}),
+		labels,
+	};
+}

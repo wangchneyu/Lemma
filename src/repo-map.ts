@@ -2,6 +2,7 @@
 // 按入度中心度（被引次数）与 focus 目录加权排序，在严格 Token 预算内输出高信噪比全景结构。
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, posix, relative, resolve, sep } from "node:path";
+import { extractTsAstSummary } from "./ts-ast.ts";
 
 const DEFAULT_IGNORED_DIRS = new Set([
 	".git",
@@ -435,8 +436,16 @@ export function buildRepoMap(cwd: string, options?: RepoMapOptions): RepoMapResu
 			continue;
 		}
 		const lines = content.split(/\r?\n/);
-		const symbols = extractSymbols(lines, item.lang);
-		const rawImports = extractRawImports(content, item.lang);
+		let symbols: string[];
+		let rawImports: string[];
+		if (item.lang === "ts" || item.lang === "js") {
+			const ast = extractTsAstSummary(item.full, content);
+			symbols = ast.symbols;
+			rawImports = ast.imports;
+		} else {
+			symbols = extractSymbols(lines, item.lang);
+			rawImports = extractRawImports(content, item.lang);
+		}
 		parsed.push({
 			rel: item.rel,
 			lang: item.lang,

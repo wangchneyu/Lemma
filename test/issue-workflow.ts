@@ -10,6 +10,7 @@ import { openApp } from "../src/app.ts";
 import { Board, type BoardState } from "../src/board.ts";
 import type { ChangeRecord } from "../src/changes.ts";
 import {
+	buildBatchMorningBrief,
 	buildEvidencePrDraft,
 	buildIssueAutonomousPrompt,
 	buildMorningBrief,
@@ -18,10 +19,13 @@ import {
 	fetchGithubIssue,
 	fetchPrFeedback,
 	formatIssueGoal,
+	parseBatchIssueRefs,
 	parseGithubRepoFromRemote,
 	parseIssueRef,
 	parsePrRef,
 	pushPrBranchFix,
+	runIssueBatchQueue,
+	summarizeChangeQuality,
 } from "../src/issue-workflow.ts";
 import { check, fauxOrchestrator, testConfig } from "./helpers.ts";
 
@@ -373,6 +377,52 @@ try {
 		});
 		assert.equal(syncMainBlockResp.status, 409);
 		check(true, "Post-PR Review/CI 反馈闭环与非强推同步分支测试全部通过");
+
+		// 5. 阶段 B：批量 Issue 队列隔离执行 + 汇总晨间简报 + 改动质量证据链透出
+		const parsedBatch = parseBatchIssueRefs("12, #15 12 --draft-pr 18");
+		assert.deepEqual(parsedBatch, ["12", "#15", "18"]);
+
+		const batchResults = await runIssueBatchQueue({
+			refs: parsedBatch,
+			runSingle: async (ref) => {
+				if (ref === "#15") throw new Error("mock API timeout on #15");
+				return {
+					issue: { number: Number(ref.replace(/^#/, "")), title: `Issue ${ref}`, url: `https://github.com/acme/demo/issues/${ref.replace(/^#/, "")}` },
+					status: "passed",
+					changeId: `chg-${ref}`,
+					branch: `pi/coder-${ref}`,
+					prUrl: `https://github.com/acme/demo/pull/1${ref}`,
+					costUsd: 0.015,
+					blindReworks: ref === "18" ? 1 : 0,
+					message: "闭环完成",
+				};
+			},
+		});
+		assert.equal(batchResults.length, 3);
+		assert.equal(batchResults[0]?.status, "passed");
+		assert.equal(batchResults[1]?.status, "failed");
+		assert.equal(batchResults[2]?.status, "passed", "单个 Issue 失败不得阻塞队列后续 Issue");
+
+		const batchBrief = buildBatchMorningBrief({ results: batchResults });
+		assert(
+			batchBrief.includes("批量夜间晨间简报") &&
+				batchBrief.includes("成功 2 个、失败 1 个") &&
+				batchBrief.includes("mock API timeout on #15") &&
+				batchBrief.includes("[Draft PR](https://github.com/acme/demo/pull/118)"),
+			"buildBatchMorningBrief 准确输出表格、Draft PR 链接与失败项汇总",
+		);
+
+		const quality = summarizeChangeQuality(fakeChange, boardState);
+		assert.equal(quality.blindAccepted, 1);
+		assert.equal(quality.challengerPassed, 1);
+		assert.equal(quality.escalatedCount, 1);
+		assert(quality.labels.includes("对抗通过") && quality.labels.some((l) => l.includes("Monitor 升档")));
+
+		const stateWithQuality = (await (await fetch(`${admin.url}/api/state`)).json()) as any;
+		assert(stateWithQuality.changeQuality?.pr001?.labels?.length >= 3, "/api/state 下发 changeQuality 徽章数据");
+		const changesWithQuality = (await (await fetch(`${admin.url}/api/changes`)).json()) as any;
+		assert.equal(changesWithQuality.changes.find((x: any) => x.id === "pr001")?.quality?.escalatedCount, 1, "/api/changes 附带 quality 摘要");
+		check(true, "阶段 B（批量 Issue 队列 + 汇总晨间简报 + 质量证据链徽章透出）全部通过");
 	} finally {
 		await admin.close();
 		await app.harness.close(ctx);

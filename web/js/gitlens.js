@@ -609,11 +609,16 @@ export function createChangesView() {
 		const cmd = (verb) => `/${verb} ${c.id}`;
 		const comments = changeComments.get(c.id) ?? [];
 		const draft = changeDrafts.get(c.id);
+		const quality = store.state?.changeQuality?.[c.id] ?? c.quality;
+		const qualityHtml = quality?.labels?.length
+			? `<div class="gl-file-badges">${quality.labels.map((lbl) => `<span class="gl-badge">${esc(lbl)}</span>`).join("")}</div>`
+			: "";
 		return `<div class="change-msg gl-change-card">
 			<div class="gl-change-card-top">
 				<strong>Lemma 改动 #${esc(c.id)}</strong>
 				<span class="pill" data-s="${CHANGE_PILL[c.status]}">${CHANGE_LABEL[c.status] ?? c.status}</span>
 				<span class="mono muted">${esc(c.branch)}</span>
+				${qualityHtml}
 				${dispatch ? `<button type="button" class="linkish" data-open-dispatch="${esc(dispatch.key)}">查看派工</button>` : ""}
 			</div>
 			${c.message ? `<p>${esc(c.message)}</p>` : ""}
@@ -623,6 +628,7 @@ export function createChangesView() {
 				${c.status !== "dropped" ? `<button type="button" class="ghost-btn tiny" data-draft-change="${esc(c.id)}">Commit / PR 草稿</button>` : ""}
 				${c.branch && c.status !== "dropped" && c.files?.length ? `<button type="button" class="ghost-btn tiny" data-draft-pr-change="${esc(c.id)}">创建 Draft PR</button>` : ""}
 				${c.branch && c.status !== "dropped" && c.files?.length ? `<button type="button" class="ghost-btn tiny" data-sync-pr-change="${esc(c.id)}">同步 PR 反馈</button>` : ""}
+				<button type="button" class="ghost-btn tiny" data-promote-rules>沉淀经验到 RULES.md</button>
 				${c.branch && c.status !== "dropped" ? `<button type="button" class="ghost-btn tiny" data-push-branch="${esc(c.branch)}">推送分支到远端</button>` : ""}
 				${actionable ? `<button type="button" class="ghost-btn tiny" data-drop-change="${esc(c.id)}">丢弃改动</button>` : ""}
 				${actionable ? `<button type="button" class="copy-cmd mono" data-copy="${cmd("apply")}">${cmd("apply")}</button>` : ""}
@@ -1045,6 +1051,18 @@ export function createChangesView() {
 						toast(`PR 同步失败：${err.message}`);
 					} finally {
 						syncPrBtn.disabled = false;
+					}
+				}
+				const promoteBtn = target.closest("[data-promote-rules]");
+				if (promoteBtn) {
+					promoteBtn.disabled = true;
+					try {
+						const res = await post("/api/learn/promote", { sync: true });
+						toast(res.message || "已沉淀规则到 .pi-agent/RULES.md");
+					} catch (err) {
+						toast(`规则沉淀失败：${err.message}`);
+					} finally {
+						promoteBtn.disabled = false;
 					}
 				}
 			});

@@ -10,6 +10,9 @@ import { bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { ChangeStore } from "./changes.ts";
 import { git } from "./git.ts";
 import { buildRepoMap } from "./repo-map.ts";
+import { findTsSymbolMatches } from "./ts-ast.ts";
+
+const TS_JS_EXTS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 
 const IGNORED_DIRS = new Set([".git", "node_modules", ".venv", "venv", ".pi-agent", "worktrees"]);
 const MAX_FILE_BYTES = 1_048_576; // 1 MB
@@ -281,7 +284,20 @@ export function createCodeReadTools(
 					continue;
 				}
 				if (buf.includes(0)) continue;
-				const lines = buf.toString("utf8").split(/\r?\n/);
+				const content = buf.toString("utf8");
+				if (TS_JS_EXTS.has(extname(full).toLowerCase())) {
+					const astHits = findTsSymbolMatches(full, content, sym);
+					for (const hit of astHits) {
+						if (hit.isDef && mode === "reference") continue;
+						if (!hit.isDef && mode === "definition") continue;
+						const entry = `${rel}:${hit.line}: ${hit.text}`;
+						if (hit.isDef) defs.push(entry);
+						else refs.push(entry);
+						if (defs.length + refs.length >= maxItems) break;
+					}
+					continue;
+				}
+				const lines = content.split(/\r?\n/);
 				for (let i = 0; i < lines.length; i++) {
 					const line = lines[i]!;
 					if (!tokenRe.test(line)) continue;
@@ -304,26 +320,37 @@ export function createCodeReadTools(
 
 	const checkDiagnostics = defineTool({
 		name: "check_diagnostics",
-		description: "只读运行项目类型检查或编译诊断（自动识别 TS tsc --noEmit、Go go vet、Rust cargo check、Python pyright；传 path 时对单文件执行即时语法/JSON 校验），绝不修改工作区文件。",
+		description: "只读运行项目或 Monorepo 子包的类型检查/编译诊断（TS tsc --noEmit、Go go vet、Rust cargo check、Python pyright；传文件路径时做即时语法/JSON 校验，传子包目录时仅诊断该子包），绝不修改工作区文件。",
 		parameters: obj({
-			path: opt(str({ description: "可选：仅检查工作目录内某个单个文件（相对路径）" })),
+			path: opt(str({ description: "可选：工作目录内单个文件路径或 Monorepo 子包相对目录（如 packages/core）" })),
 		}),
 		replay: "safe",
 		execute: async (args, api, context) => {
 			const agent = (await api.snapshot(AgentDoc, api.conversationId, context)) as { cwd?: string } | undefined;
 			if (!agent?.cwd) return { output: [{ type: "text" as const, text: "没有确定的工作目录，不能执行诊断。" }], isError: true };
+			let subPkgRel: string | undefined;
 			if (args.path?.trim()) {
 				const resolved = resolveInside(agent.cwd, args.path, checkPath);
 				if (resolved.refusal) return { output: [{ type: "text" as const, text: resolved.refusal }], isError: true };
-				const syntaxErr = checkFileSyntax(agent.cwd, resolved.rel!);
-				return { output: [{ type: "text" as const, text: syntaxErr ? `${resolved.rel}：${syntaxErr}` : `${resolved.rel}：语法检查通过。` }] };
+				let isDir = false;
+				try {
+					isDir = statSync(resolved.target!).isDirectory();
+				} catch {
+					isDir = false;
+				}
+				if (isDir) {
+					subPkgRel = resolved.rel === "." ? undefined : resolved.rel;
+				} else {
+					const syntaxErr = checkFileSyntax(agent.cwd, resolved.rel!);
+					return { output: [{ type: "text" as const, text: syntaxErr ? `${resolved.rel}：${syntaxErr}` : `${resolved.rel}：语法检查通过。` }] };
+				}
 			}
-			const checks = detectDiagnosticChecks(agent.cwd);
-			if (!checks.length) return { output: [{ type: "text" as const, text: "未检测到已配置的语言诊断工具（tsconfig.json / go.mod / Cargo.toml / pyproject.toml）。" }] };
+			const checks = detectDiagnosticChecks(agent.cwd, subPkgRel);
+			if (!checks.length) return { output: [{ type: "text" as const, text: `未检测到已配置的语言诊断工具${subPkgRel ? `（${subPkgRel}）` : ""}（tsconfig.json / go.mod / Cargo.toml / pyproject.toml）。` }] };
 			const reports: string[] = [];
 			for (const chk of checks) {
 				try {
-					execFileSync(chk.command, chk.args, { cwd: agent.cwd, encoding: "utf8", maxBuffer: 256 * 1024, timeout: 15_000, windowsHide: true });
+					execFileSync(chk.command, chk.args, { cwd: chk.cwd ?? agent.cwd, encoding: "utf8", maxBuffer: 256 * 1024, timeout: 15_000, windowsHide: true });
 					reports.push(`[PASS] ${chk.label}`);
 				} catch (err: any) {
 					if (err?.code === "ENOENT") {
@@ -365,23 +392,124 @@ export function createCodeReadTools(
 	return [listFiles, searchCode, gitDiff, outlineFile, findSymbol, checkDiagnostics, repoMap];
 }
 
-export type DiagnosticCheckSpec = { lang: "ts" | "go" | "rust" | "python"; label: string; command: string; args: string[] };
+export type DiagnosticCheckSpec = { lang: "ts" | "go" | "rust" | "python"; label: string; command: string; args: string[]; cwd?: string };
 
-/** 检测工作区可用的只读编译器/类型检查命令（不含任何写入或构建产物生成） */
-export function detectDiagnosticChecks(cwd: string): DiagnosticCheckSpec[] {
+export interface MonorepoInfo {
+	kind: "pnpm" | "npm" | "cargo" | "go";
+	packages: string[];
+}
+
+function expandWorkspacePattern(root: string, rawPattern: string): string[] {
+	const pat = rawPattern.trim().replace(/^['"]|['"]$/g, "").replace(/\\/g, "/").replace(/\/+$/, "");
+	if (!pat || pat.startsWith("!") || pat.includes("..")) return [];
+	if (!pat.includes("*")) {
+		const target = join(root, pat);
+		try {
+			if (existsSync(target) && statSync(target).isDirectory()) return [normalizeRel(root, target)];
+		} catch {}
+		return [];
+	}
+	if (pat.endsWith("/*")) {
+		const baseDir = pat.slice(0, -2);
+		const absBase = join(root, baseDir);
+		try {
+			if (!existsSync(absBase) || !statSync(absBase).isDirectory()) return [];
+			return readdirSync(absBase, { withFileTypes: true })
+				.filter((e) => e.isDirectory() && !e.isSymbolicLink() && !IGNORED_DIRS.has(e.name))
+				.map((e) => (baseDir ? `${baseDir}/${e.name}` : e.name))
+				.sort();
+		} catch {
+			return [];
+		}
+	}
+	return [];
+}
+
+/** 识别 pnpm-workspace / package.json workspaces / Cargo [workspace] / go.work 子包结构（最多 20 个子包） */
+export function detectMonorepoInfo(cwd: string): MonorepoInfo | undefined {
+	const resolvedRoot = resolve(cwd);
+	const collect = (kind: MonorepoInfo["kind"], patterns: string[]): MonorepoInfo => {
+		const set = new Set<string>();
+		for (const pat of patterns) {
+			for (const p of expandWorkspacePattern(resolvedRoot, pat)) {
+				set.add(p);
+				if (set.size >= 20) break;
+			}
+			if (set.size >= 20) break;
+		}
+		return { kind, packages: [...set] };
+	};
+
+	const pnpmWs = join(resolvedRoot, "pnpm-workspace.yaml");
+	if (existsSync(pnpmWs)) {
+		try {
+			const yaml = readFileSync(pnpmWs, "utf8");
+			const patterns = [...yaml.matchAll(/^\s*-\s*["']?([^"'\r\n#]+)["']?\s*$/gm)].map((m) => m[1]!);
+			return collect("pnpm", patterns);
+		} catch {
+			return { kind: "pnpm", packages: [] };
+		}
+	}
+
+	const pkgPath = join(resolvedRoot, "package.json");
+	if (existsSync(pkgPath)) {
+		try {
+			const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { workspaces?: string[] | { packages?: string[] } };
+			const wsList = Array.isArray(pkg.workspaces) ? pkg.workspaces : Array.isArray(pkg.workspaces?.packages) ? pkg.workspaces.packages : undefined;
+			if (wsList?.length) return collect("npm", wsList);
+		} catch {}
+	}
+
+	const cargoPath = join(resolvedRoot, "Cargo.toml");
+	if (existsSync(cargoPath)) {
+		try {
+			const toml = readFileSync(cargoPath, "utf8");
+			if (/\[workspace\]/.test(toml)) {
+				const mem = toml.match(/members\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? "";
+				const patterns = [...mem.matchAll(/["']([^"']+)["']/g)].map((m) => m[1]!);
+				return collect("cargo", patterns);
+			}
+		} catch {}
+	}
+
+	const goWork = join(resolvedRoot, "go.work");
+	if (existsSync(goWork)) {
+		try {
+			const gw = readFileSync(goWork, "utf8");
+			const dirs = [...gw.matchAll(/^\s*(?:use\s+)?(\.\.?\/[^\s)]+|\.\/[^\s)]+|packages\/[^\s)]+|apps\/[^\s)]+)/gm)].map((m) => m[1]!.replace(/^\.\//, ""));
+			return collect("go", dirs);
+		} catch {
+			return { kind: "go", packages: [] };
+		}
+	}
+	return undefined;
+}
+
+/** 检测工作区（或指定 Monorepo 子包目录）可用的只读编译器/类型检查命令（不含任何写入或构建产物生成） */
+export function detectDiagnosticChecks(cwd: string, subPath?: string): DiagnosticCheckSpec[] {
 	const out: DiagnosticCheckSpec[] = [];
-	const localTsc = join(cwd, "node_modules", "typescript", "bin", "tsc");
-	if (existsSync(join(cwd, "tsconfig.json")) && existsSync(localTsc)) {
-		out.push({ lang: "ts", label: "tsc --noEmit", command: process.execPath, args: [localTsc, "--noEmit", "--pretty", "false"] });
+	const targetDir = subPath ? resolve(cwd, subPath) : cwd;
+	const prefix = subPath ? `${subPath} · ` : "";
+	const localTsc = existsSync(join(targetDir, "node_modules", "typescript", "bin", "tsc"))
+		? join(targetDir, "node_modules", "typescript", "bin", "tsc")
+		: join(cwd, "node_modules", "typescript", "bin", "tsc");
+	if (existsSync(join(targetDir, "tsconfig.json")) && existsSync(localTsc)) {
+		out.push({
+			lang: "ts",
+			label: `${prefix}tsc --noEmit`,
+			command: process.execPath,
+			args: [localTsc, "-p", join(targetDir, "tsconfig.json"), "--noEmit", "--pretty", "false"],
+			cwd,
+		});
 	}
-	if (existsSync(join(cwd, "go.mod"))) {
-		out.push({ lang: "go", label: "go vet ./...", command: "go", args: ["vet", "./..."] });
+	if (existsSync(join(targetDir, "go.mod"))) {
+		out.push({ lang: "go", label: `${prefix}go vet ./...`, command: "go", args: ["vet", "./..."], cwd: targetDir });
 	}
-	if (existsSync(join(cwd, "Cargo.toml"))) {
-		out.push({ lang: "rust", label: "cargo check", command: "cargo", args: ["check", "--message-format=short"] });
+	if (existsSync(join(targetDir, "Cargo.toml"))) {
+		out.push({ lang: "rust", label: `${prefix}cargo check`, command: "cargo", args: ["check", "--message-format=short"], cwd: targetDir });
 	}
-	if (existsSync(join(cwd, "pyproject.toml")) || existsSync(join(cwd, "pyrightconfig.json"))) {
-		out.push({ lang: "python", label: "pyright", command: "pyright", args: [] });
+	if (existsSync(join(targetDir, "pyproject.toml")) || existsSync(join(targetDir, "pyrightconfig.json"))) {
+		out.push({ lang: "python", label: `${prefix}pyright`, command: "pyright", args: [], cwd: targetDir });
 	}
 	return out;
 }
@@ -441,7 +569,15 @@ export function detectRepoToolingHint(cwd: string): string | undefined {
 				tags.push("Node/npm 仓库");
 			}
 		}
-		if (existsSync(join(cwd, "pnpm-workspace.yaml"))) tags.push("pnpm workspace");
+		const mono = detectMonorepoInfo(cwd);
+		if (mono) {
+			const wsTag = mono.kind === "pnpm" ? "pnpm workspace" : `${mono.kind} workspace`;
+			tags.push(
+				mono.packages.length
+					? `${wsTag} · monorepo[${mono.kind}] (${mono.packages.length} pkgs: ${mono.packages.slice(0, 4).join(", ")}${mono.packages.length > 4 ? "…" : ""}；可传 check_diagnostics(path) 局部检查)`
+					: `${wsTag} · monorepo[${mono.kind}]`,
+			);
+		}
 		if (existsSync(join(cwd, "tsconfig.json"))) tags.push("TypeScript");
 		if (existsSync(join(cwd, "pyproject.toml"))) tags.push("Python (pyproject)");
 		if (existsSync(join(cwd, "go.mod"))) tags.push("Go");

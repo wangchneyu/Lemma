@@ -23,6 +23,9 @@ if (argv.includes("--help") || argv.includes("-h")) {
 		"用法：",
 		"  lemma                         在当前项目目录启动 TUI 与本地后台网页 (http://127.0.0.1:8787)",
 		"  lemma \"你的任务\"              单次运行任务，完成后自动退出",
+		"  lemma doctor                  一键体检 Git / gh / Docker / 成员密钥 / 仓库工具链与混编建议",
+		"  lemma --profile=<档位>        启用场景预设：economy（省钱）、strict（严审）、overnight（无人值守）",
+		"  lemma --issues=12,15 --draft-pr 夜间无人值守批量执行多个 GitHub Issue 并汇总晨间简报",
 		"  lemma projects                列出本机纳管的全部历史项目与路径",
 		"  lemma --project=<编号|名|路径> 从任意目录直达已纳管项目并继续上次进度",
 		"  lemma --plain                 使用纯文本 REPL 模式代替 TUI",
@@ -48,6 +51,25 @@ if (argv[0] === "projects" || argv.includes("--projects")) {
 			console.log(`  [${idx + 1}] ${p.name}  (${p.path})`);
 		});
 	}
+	process.exit(0);
+}
+
+if (argv[0] === "doctor" || argv.includes("--doctor")) {
+	const { ProjectCatalog, resolveStartupWorkspace } = await import("../dist/projects.js");
+	const { applyWorkflowProfile, isWorkflowProfileId } = await import("../dist/profiles.js");
+	const { formatDoctorReport, runDoctorCheck } = await import("../dist/doctor.js");
+	const projectArg = argv.find((a) => a.startsWith("--project="))?.slice(10);
+	const startup = resolveStartupWorkspace({
+		envConfigPath: process.env.PI_AGENT_CONFIG,
+		projectArg,
+		catalog: new ProjectCatalog(),
+	});
+	const profileArg = argv.find((a) => a.startsWith("--profile="))?.slice(10);
+	if (profileArg && isWorkflowProfileId(profileArg)) {
+		applyWorkflowProfile(startup.baseConfig, profileArg);
+	}
+	const report = runDoctorCheck(startup.baseConfig);
+	console.log(formatDoctorReport(report));
 	process.exit(0);
 }
 
