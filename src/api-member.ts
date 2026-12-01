@@ -124,7 +124,7 @@ export function bashRefusal(command: string, api: ApiMemberConfig): string | und
 	const c = command.trim();
 	if (SHELL_OPERATORS.test(c)) {
 		if (/=>|\s(-e|--eval)\b/.test(c)) {
-			return "不允许用 ; && || | ` $() > < 串接命令、重定向，也不要在 bash 里运行含箭头函数(=>)的 node -e 内联脚本；请改用单条 node --check <文件>、node --test <测试文件> 或 check_diagnostics 工具，切勿重复执行同一条被拒绝的命令。";
+			return "不允许用 ; && || | ` $() > < 串接命令、重定向，也严禁在 bash 里运行含分号或箭头函数的 node -e / --eval 内联脚本；查看导出符号请直接调用 outline_file / find_symbol / read，校验语法用 node --check <文件> 或 check_diagnostics，跑测试用 node --test <测试文件>，切勿重复执行同一条被拒绝的命令！";
 		}
 		return "不允许用 ; && || | ` $() > < 串接命令或重定向，一次只运行一条简单命令（如 node --check <文件> 或 node --test <测试文件>），切勿重复执行同一条被拒绝的命令。";
 	}
@@ -422,7 +422,7 @@ export function memberInstructions(kind: AgentKind, api: ApiMemberConfig, workdi
 			? "- 你没有 bash，不能运行命令。"
 			: api.bash === "all"
 				? "- 可以用 bash 运行命令（测试、构建、查看）。"
-				: `- 可以用 bash 运行单行且不含分号(;)、管道(|)、&&、>、<、换行(\\n)的 ${api.bashAllow.join("、")} 命令（不要把多行脚本或含箭头函数 => 的 node -e 传入 bash，会被安全规则直接拒绝；校验语法请用 check_diagnostics 或 node --check <文件>，跑测试请用 node --test <测试文件>）。`,
+				: `- 可以用 bash 运行单行且不含分号(;)、管道(|)、&&、>、<、换行(\\n)的 ${api.bashAllow.join("、")} 命令（严禁使用 node -e / --eval 内联 JS 脚本，极易含分号或箭头函数被安全规则拒绝；查导出签名请直接调 outline_file / find_symbol / read，校验语法请用 check_diagnostics 或 node --check <文件>，跑测试请用 node --test <测试文件>）。`,
 		readonly ? "- 只读分析与审查，不要尝试修改文件。" : "- 只做任务范围内的改动（若任务定义了 scope 路径契约，严禁写入或修改禁止路径，否则会被拦截重试），不要顺手重构无关代码，不要提交 git（Lemma 会替你提交到独立分支）。\n- 极简高效执行：任务已附带【预读取目标/关联文件】时，禁止再调用 list_files 或重复 read 相同文件；尽量 1 轮直接 write/edit 全部目标修改，再用 1 条无分号/管道单命令（如 node --check 或指定 node --test）校验收尾，避免碎步式往返。",
 		"- 做完后用中文简要汇报：做了什么、改了哪些文件、测试结果、还有什么没做或有风险。",
 		...(rules ? ["", "项目的共同规则（.pi-agent/RULES.md）：", rules] : []),

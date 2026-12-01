@@ -247,9 +247,28 @@ export async function validateDispatch(kind: AgentKind, deps: DispatchDeps, args
 			if (recovery && ((!internalRepair && args.recovery_id !== recovery.id) || recovery.member !== kind)) return "任务已有恢复计划，请使用 recover_task 返回的成员和 recovery_id 执行。";
 			if (recovery?.callId && recovery.callId !== (io.attemptOf ?? io.callId)) return "该恢复计划已被派工占用，请等待收尾，不能重复启动。";
 			if (args.recovery_id && (!recovery || recovery.id !== args.recovery_id)) return "恢复计划不存在、已完成或已取消，请先 inspect 查看。";
-			if (recovery && !internalRepair && (args.session_id !== recovery.sessionId || args.based_on !== recovery.basedOn)) return "恢复计划的会话或工作副本不匹配，请沿用返回的 dispatch 参数。";
-			if (recovery && !internalRepair && (args.task !== recovery.originalTask || !!args.structured !== !!recovery.structured || JSON.stringify(args.inputs ?? []) !== JSON.stringify(recovery.originalInputs ?? []))) return "恢复计划的任务或交接输入被修改；请沿用 dispatch 参数，新增资料通过 supply 记录。";
-			if (recovery && !internalRepair && (args.cwd !== recovery.cwd || args.model !== recovery.model)) return "恢复计划的工作目录或模型不匹配，请沿用 dispatch 参数。";
+			const expectedDispatch = recovery
+				? JSON.stringify({
+						task_id: task.id,
+						recovery_id: recovery.id,
+						task: recovery.originalTask,
+						...(recovery.sessionId ? { session_id: recovery.sessionId } : {}),
+						...(recovery.basedOn ? { based_on: recovery.basedOn } : {}),
+						...(recovery.model ? { model: recovery.model } : {}),
+						...(recovery.cwd ? { cwd: recovery.cwd } : {}),
+						...(recovery.structured ? { structured: true } : {}),
+						...(recovery.originalInputs?.length ? { inputs: recovery.originalInputs } : {}),
+					})
+				: "";
+			if (recovery && !internalRepair && (args.session_id !== recovery.sessionId || args.based_on !== recovery.basedOn)) {
+				return `恢复计划的会话或工作副本不匹配，请原样照抄以下 dispatch 参数再派工：${expectedDispatch}`;
+			}
+			if (recovery && !internalRepair && (args.task !== recovery.originalTask || !!args.structured !== !!recovery.structured || JSON.stringify(args.inputs ?? []) !== JSON.stringify(recovery.originalInputs ?? []))) {
+				return `恢复计划的任务或交接输入被修改；新增资料须先用 recover_task(action:"supply") 记录，并原样照抄以下 dispatch 参数：${expectedDispatch}`;
+			}
+			if (recovery && !internalRepair && (args.cwd !== recovery.cwd || args.model !== recovery.model)) {
+				return `恢复计划的工作目录或模型不匹配，请原样照抄以下 dispatch 参数：${expectedDispatch}`;
+			}
 			if (task.activeDispatch && task.activeDispatch !== io.callId) return "该任务已有派工执行，不能用旧调用重新占用。";
 			if ((task.status === "dropped" || task.status === "done") && !task.dispatches.includes(io.callId)) return "该任务已完成或取消；要返工请先明确退回待办。";
 			if (task.status === "doing" && !task.dispatches.includes(io.callId)) return "该任务已有成员执行；请等现有派工结束或取消后再重派。";
