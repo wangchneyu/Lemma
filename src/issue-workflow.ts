@@ -248,7 +248,7 @@ export function buildIssueAutonomousPrompt(
 	const parts = [
 		`请围绕已导入的 GitHub Issue #${issue.number}（${issue.title}，${issue.url}）开展端到端无人值守研发闭环：`,
 		`1) 先用只读代码感知工具（list_files / search_code / outline_file / find_symbol）定位受影响模块；`,
-		`2) 用 plan_tasks 拆解清晰任务（设置精确 acceptance 与 scope:{allow,forbid}，编码任务留空 checks），按需启用 ${strict ? `mode:"strict" 与 ` : ""}automation + 独立代码盲审（reviewer:{blind:true}${opts.reviewer ? `，优先 ${opts.reviewer}` : ""}）${opts.challenger ? `与对抗测试（challenger:${opts.challenger}）` : ""}；`,
+		`2) 用 plan_tasks 按纵向功能/模块拆分清晰任务（设置精确 acceptance 与 scope:{allow,forbid}，编码任务留空 checks）：同一编码任务的 scope.allow 应同时包含业务源码与对应单元测试文件，严禁把单模块实现与基础单测硬拆为互斥任务，避免 100% 覆盖率门禁死锁；仅当子问题或模块真正独立时才并行拆分；按需启用 ${strict ? `mode:"strict" 与 ` : ""}automation + 独立代码盲审（reviewer:{blind:true}${opts.reviewer ? `，优先 ${opts.reviewer}` : ""}）${opts.challenger ? `与对抗测试（challenger:${opts.challenger}）` : ""}；`,
 		`3) 多模块任务并行派工并在验收后调用 integrate_changes(..., wait:true) 完成联合集成与测试验证（失败则 repair_integration）；`,
 		`4) 所有改动保持在隔离分支中，严禁直接合并主分支；完成后总结改动清单、测试与盲审结论、以及任何遗留风险，供人类审阅与生成 Draft PR。`,
 	];
@@ -921,9 +921,15 @@ export function parseBatchIssueRefs(raw: string): string[] {
 	return out;
 }
 
+/** 识别上游余额/配额耗尽错误，用于批量队列立即熔断 */
+export function isFatalBillingOrQuotaError(message: string | undefined): boolean {
+	if (!message) return false;
+	return /insufficient_balance_error|insufficient_quota|insufficient balance|payment required|\b402\b/i.test(message);
+}
+
 /**
  * 夜间批量 Issue 队列执行器：按序执行多条 Issue 研发闭环，
- * 单条失败自动捕获隔离，不阻塞队列中后续 Issue 的推进与晨间汇总。
+ * 单条失败自动捕获隔离；若遇到 402/配额耗尽等账单类硬中断，立即熔断剩余队列以免重复撞墙。
  */
 export async function runIssueBatchQueue(input: {
 	refs: string[];
@@ -950,6 +956,20 @@ export async function runIssueBatchQueue(input: {
 		}
 		results.push(item);
 		input.onItemDone?.(item, i, total);
+		if (item.status === "failed" && isFatalBillingOrQuotaError(item.message)) {
+			for (let j = i + 1; j < total; j++) {
+				const skippedItem: BatchIssueItemResult = {
+					ref: input.refs[j]!,
+					status: "failed",
+					durationMs: 0,
+					blindReworks: 0,
+					message: "已熔断暂停：上游余额/配额不足，充值或切换 Key 后可继续",
+				};
+				results.push(skippedItem);
+				input.onItemDone?.(skippedItem, j, total);
+			}
+			break;
+		}
 	}
 	return results;
 }
@@ -961,6 +981,7 @@ export async function runIssueBatchQueue(input: {
  */
 export function evaluateBatchIssueOutcome(input: {
 	settledStatus: string;
+	settledDetail?: string;
 	changes: ChangeRecord[];
 	beforeChangeUpdated: ReadonlyMap<string, number>;
 	board: BoardState | undefined;
@@ -992,7 +1013,8 @@ export function evaluateBatchIssueOutcome(input: {
 	);
 
 	if (input.settledStatus !== "done") {
-		return { status: "failed", primary, blindReworks, message: `结束状态：${input.settledStatus}` };
+		const suffix = input.settledDetail ? ` — ${input.settledDetail}` : "";
+		return { status: "failed", primary, blindReworks, message: `结束状态：${input.settledStatus}${suffix}` };
 	}
 	const badTasks = touchedTasks.filter((t) => t.status === "blocked");
 	if (badTasks.length > 0) {

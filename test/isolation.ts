@@ -158,12 +158,19 @@ await harness.close(context);
 	mkdirSync(join(cleanDir, ".pi-agent"), { recursive: true });
 	writeFileSync(join(cleanDir, ".pi-agent", "ASSIGN.md"), "# internal board\n");
 	writeFileSync(join(cleanDir, ".pi-agent", "GOAL.md"), "# goal\n");
+	mkdirSync(join(cleanDir, ".nyc_output"), { recursive: true });
+	writeFileSync(join(cleanDir, ".nyc_output", "run.json"), "{}\n");
+	mkdirSync(join(cleanDir, "coverage"), { recursive: true });
+	writeFileSync(join(cleanDir, "coverage", "index.html"), "<html/>\n");
 	const snapHead = await snapshot(cleanDir);
-	check(snapHead === headSha, "仅有 .pi-agent/ 未跟踪文件时 snapshot() 直接复用 HEAD");
+	check(snapHead === headSha, "仅有 .pi-agent / .nyc_output / coverage 未跟踪文件时 snapshot() 直接复用 HEAD");
 	writeFileSync(join(cleanDir, "index.js"), "export const x = 2;\n");
-	const commitSha = await commitAll(cleanDir, "code change without .pi-agent");
+	const commitSha = await commitAll(cleanDir, "code change without internal caches");
 	const committedFiles = runGit("diff-tree", "--no-commit-id", "--name-only", "-r", commitSha!).split(/\r?\n/);
-	check(committedFiles.includes("index.js") && !committedFiles.some((f) => f.startsWith(".pi-agent")), "commitAll() 自动排除 .pi-agent/ 目录，只提交业务改动");
+	check(
+		committedFiles.includes("index.js") && !committedFiles.some((f) => /^\.(pi-agent|nyc_output)|^coverage/.test(f)),
+		"commitAll() 自动排除 .pi-agent/、.nyc_output/ 与 coverage/，只提交业务改动",
+	);
 }
 
 console.log("\n工作区隔离测试通过 ✅");

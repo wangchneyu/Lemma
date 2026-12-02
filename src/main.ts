@@ -75,10 +75,14 @@ export async function startMain(overrides?: MainOverrides): Promise<void> {
 const context = BACKGROUND_CONTEXT;
 const argv = process.argv.slice(2);
 const flags = new Set(argv.filter((a) => a.startsWith("--")));
+const configEq = argv.find((a) => a.startsWith("--config="))?.slice(9);
+const configFlagIdx = argv.indexOf("--config");
+const configValIdx = configFlagIdx >= 0 && argv[configFlagIdx + 1] && !argv[configFlagIdx + 1]!.startsWith("-") ? configFlagIdx + 1 : -1;
+const configArg = configEq || (configValIdx >= 0 ? argv[configValIdx] : undefined);
 const projectArg = argv.find((a) => a.startsWith("--project="))?.slice(10);
 const projectCatalog = new ProjectCatalog();
 const startup = resolveStartupWorkspace({
-	envConfigPath: process.env.PI_AGENT_CONFIG,
+	envConfigPath: configArg || process.env.PI_AGENT_CONFIG,
 	projectArg,
 	catalog: projectCatalog,
 });
@@ -1065,6 +1069,7 @@ async function command(line: string): Promise<boolean> {
 					const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
 					const outcome = evaluateBatchIssueOutcome({
 						settledStatus: settled.status,
+						settledDetail: (settled as { detail?: string }).detail,
 						changes: app.changes.list(),
 						beforeChangeUpdated,
 						board: boardDoc,
@@ -1606,7 +1611,7 @@ const prSyncFlagIdx = argv.indexOf("--pr-sync");
 const prSyncValIdx = prSyncFlagIdx >= 0 && argv[prSyncFlagIdx + 1] && !argv[prSyncFlagIdx + 1]!.startsWith("-") ? prSyncFlagIdx + 1 : -1;
 const prSyncArg = prSyncEq || (prSyncValIdx >= 0 ? argv[prSyncValIdx] : undefined);
 const oneShot = argv
-	.filter((a, idx) => !a.startsWith("--") && idx !== resumeValIdx && idx !== issueValIdx && idx !== issuesValIdx && idx !== prSyncValIdx && idx !== profileValIdx)
+	.filter((a, idx) => !a.startsWith("--") && idx !== configValIdx && idx !== resumeValIdx && idx !== issueValIdx && idx !== issuesValIdx && idx !== prSyncValIdx && idx !== profileValIdx)
 	.join(" ")
 	.trim();
 if (issuesArg) {
@@ -1638,6 +1643,7 @@ if (issuesArg) {
 				const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
 				const outcome = evaluateBatchIssueOutcome({
 					settledStatus: settled.status,
+					settledDetail: (settled as { detail?: string }).detail,
 					changes: app.changes.list(),
 					beforeChangeUpdated,
 					board: boardDoc,

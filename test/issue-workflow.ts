@@ -463,7 +463,29 @@ try {
 		assert.equal(passedOutcome.status, "passed", "新增通过任务 + 新增通过改动应正确判为 passed");
 		assert.equal(passedOutcome.primary?.id, "new002");
 
-		check(true, "阶段 B（批量 Issue 队列 + 汇总晨间简报 + 质量证据链徽章透出）全部通过");
+		// 7. 纵向任务切片提示词 + 402/配额不足批量队列自动熔断
+		const slicePrompt = buildIssueAutonomousPrompt(ghIssue, { strict: true });
+		assert(slicePrompt.includes("纵向功能/模块") && slicePrompt.includes("严禁把单模块实现与基础单测硬拆为互斥任务"), "buildIssueAutonomousPrompt 明确要求源码与单测纵向同任务切片");
+
+		let invokedRefs: string[] = [];
+		const quotaHalted = await runIssueBatchQueue({
+			refs: ["101", "102", "103"],
+			runSingle: async (ref) => {
+				invokedRefs.push(ref);
+				return {
+					issue: { number: Number(ref), title: `Issue ${ref}`, url: `https://github.com/acme/demo/issues/${ref}` },
+					status: "failed",
+					blindReworks: 0,
+					message: "结束状态：model_error — 402: Insufficient Balance (insufficient_balance_error)",
+				};
+			},
+		});
+		assert.deepEqual(invokedRefs, ["101"], "遇到 402/余额不足必须立即熔断，不再调用后续 Issue");
+		assert.equal(quotaHalted.length, 3);
+		assert.equal(quotaHalted[1]?.status, "failed");
+		assert(quotaHalted[1]?.message?.includes("已熔断暂停"));
+
+		check(true, "阶段 B（批量 Issue 队列 + 402 熔断 + 纵向切片 + 质量证据链徽章透出）全部通过");
 	} finally {
 		await admin.close();
 		await app.harness.close(ctx);

@@ -10,6 +10,24 @@ process.emitWarning = (warning, ...args) => {
 };
 
 const argv = process.argv.slice(2);
+const valueFlags = new Set(["--config", "--project", "--profile", "--resume", "--session", "--issue", "--issues", "--pr-sync"]);
+const valueIndices = new Set();
+const readFlagValue = (flag) => {
+	const eq = argv.find((a) => a.startsWith(`${flag}=`))?.slice(flag.length + 1);
+	if (eq) return eq;
+	const idx = argv.indexOf(flag);
+	if (idx >= 0 && argv[idx + 1] && !argv[idx + 1].startsWith("-")) {
+		valueIndices.add(idx + 1);
+		return argv[idx + 1];
+	}
+	return undefined;
+};
+for (const flag of valueFlags) readFlagValue(flag);
+const configArg = readFlagValue("--config");
+const projectArg = readFlagValue("--project");
+const profileArg = readFlagValue("--profile");
+const positionals = argv.filter((a, idx) => !a.startsWith("-") && !valueIndices.has(idx));
+
 if (argv.includes("--version") || argv.includes("-v")) {
 	const pkg = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"));
 	console.log(`${pkg.name} v${pkg.version}`);
@@ -24,6 +42,7 @@ if (argv.includes("--help") || argv.includes("-h")) {
 		"  lemma                         在当前项目目录启动 TUI 与本地后台网页 (http://127.0.0.1:8787)",
 		"  lemma \"你的任务\"              单次运行任务，完成后自动退出",
 		"  lemma doctor                  一键体检 Git / gh / Docker / 成员密钥 / 仓库工具链与混编建议",
+		"  lemma --config=<路径>         显式指定配置文件路径（等价于 PI_AGENT_CONFIG 环境变量）",
 		"  lemma --profile=<档位>        启用场景预设：economy（省钱）、strict（严审）、overnight（无人值守）",
 		"  lemma --issues=12,15 --draft-pr 夜间无人值守批量执行多个 GitHub Issue 并汇总晨间简报",
 		"  lemma projects                列出本机纳管的全部历史项目与路径",
@@ -39,7 +58,7 @@ if (argv.includes("--help") || argv.includes("-h")) {
 	process.exit(0);
 }
 
-if (argv[0] === "projects" || argv.includes("--projects")) {
+if (positionals[0] === "projects" || argv.includes("--projects")) {
 	const { ProjectCatalog } = await import("../dist/projects.js");
 	const catalog = new ProjectCatalog();
 	const list = catalog.list();
@@ -54,17 +73,15 @@ if (argv[0] === "projects" || argv.includes("--projects")) {
 	process.exit(0);
 }
 
-if (argv[0] === "doctor" || argv.includes("--doctor")) {
+if (positionals[0] === "doctor" || argv.includes("--doctor")) {
 	const { ProjectCatalog, resolveStartupWorkspace } = await import("../dist/projects.js");
 	const { applyWorkflowProfile, isWorkflowProfileId } = await import("../dist/profiles.js");
 	const { formatDoctorReport, runDoctorCheck } = await import("../dist/doctor.js");
-	const projectArg = argv.find((a) => a.startsWith("--project="))?.slice(10);
 	const startup = resolveStartupWorkspace({
-		envConfigPath: process.env.PI_AGENT_CONFIG,
+		envConfigPath: configArg || process.env.PI_AGENT_CONFIG,
 		projectArg,
 		catalog: new ProjectCatalog(),
 	});
-	const profileArg = argv.find((a) => a.startsWith("--profile="))?.slice(10);
 	if (profileArg && isWorkflowProfileId(profileArg)) {
 		applyWorkflowProfile(startup.baseConfig, profileArg);
 	}
@@ -73,7 +90,7 @@ if (argv[0] === "doctor" || argv.includes("--doctor")) {
 	process.exit(0);
 }
 
-const hasPositional = argv.some((a) => !a.startsWith("--"));
+const hasPositional = positionals.length > 0;
 if (!hasPositional && !argv.includes("--tui") && !argv.includes("--plain")) {
 	process.argv.push("--tui");
 }

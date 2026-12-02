@@ -38,11 +38,11 @@ export async function repoRoot(cwd: string): Promise<string | undefined> {
 	return top.stdout.trim();
 }
 
-/** 提交或拍快照时一律排除 Lemma 本地运行目录，避免把 ASSIGN.md/GOAL.md 等污染进代码分支 */
-const INTERNAL_EXCLUDES = [".pi-agent"];
+/** 提交或拍快照时一律排除 Lemma 本地运行目录与测试覆盖率临时目录 */
+const INTERNAL_EXCLUDES = [".pi-agent", ".nyc_output", "coverage"];
 
 function isInternalPorcelainLine(line: string): boolean {
-	return /^.. "?\.pi-agent(?:\/|\\|"|$)/.test(line);
+	return /^.. "?(?:\.pi-agent|\.nyc_output|coverage)(?:\/|\\|"|$)/.test(line);
 }
 
 /** 在独立临时索引中拍工作区快照，包含未跟踪且未忽略的新文件，不改用户索引或分支。 */
