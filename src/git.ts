@@ -140,11 +140,27 @@ async function pruneSubmoduleWorktrees(root: string): Promise<void> {
 /**
  * 主目录里被 git 忽略、但干活需要的目录（依赖等）：用目录联接挂进 worktree，不复制。
  * 只挂被忽略的目录，避免把它们提交进分支。
+ * 在 Windows + pnpm 仓库（pnpm-lock.yaml / pnpm-workspace.yaml）+ auto 模式下自动跳过 node_modules junction，
+ * 避免 pnpm 12 抛出 ERR_PNPM_UNSAFE_TASK_RUN_STATE_PATH。
  */
-export async function linkIgnoredDirs(root: string, path: string, subdir: string, names: string[]): Promise<string[]> {
+export async function linkIgnoredDirs(
+	root: string,
+	path: string,
+	subdir: string,
+	names: string[],
+	opts?: { linkMode?: "auto" | "junction" | "off"; platform?: NodeJS.Platform },
+): Promise<string[]> {
+	const linkMode = opts?.linkMode ?? "auto";
+	if (linkMode === "off") return [];
+	const platform = opts?.platform ?? process.platform;
+	const isWinPnpm =
+		platform === "win32" &&
+		linkMode === "auto" &&
+		(existsSync(join(root, "pnpm-lock.yaml")) || existsSync(join(root, "pnpm-workspace.yaml")));
 	const linked: string[] = [];
 	for (const name of names) {
 		for (const rel of new Set([name, subdir ? join(subdir, name) : name])) {
+			if (isWinPnpm && (rel === "node_modules" || /[\\/]node_modules$/.test(rel))) continue;
 			const source = join(root, rel);
 			const target = join(path, rel);
 			if (!existsSync(source) || existsSync(target)) continue;

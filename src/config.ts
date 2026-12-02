@@ -138,6 +138,13 @@ export interface IsolationConfig {
 	enabled: boolean;
 	/** 主目录里被 git 忽略、但干活需要的目录（依赖等），用目录联接挂到 worktree 里，不复制 */
 	linkDirs: string[];
+	/**
+	 * 依赖目录挂载方式：
+	 * - "auto"（默认）：常规仓用 junction，Windows + pnpm 仓自动跳过根 node_modules junction（避免 ERR_PNPM_UNSAFE_TASK_RUN_STATE_PATH）
+	 * - "junction"：强制使用目录联接
+	 * - "off"：不挂载任何忽略目录
+	 */
+	linkMode?: "auto" | "junction" | "off";
 	/** 可选 Docker 容器沙盒设置（用于隔离运行不受信任测试/构建脚本） */
 	sandbox?: DockerSandboxConfig;
 }
@@ -486,6 +493,9 @@ export function normalizeConfig(raw: Partial<AppConfig>, path = "pi-agent.config
 		throw new Error(`profile 必须为 economy、strict 或 overnight（收到：${String(config.profile)}）。`);
 	}
 	if (config.collaboration && typeof config.collaboration.instructions !== "string") throw new Error("collaboration.instructions 需要为字符串。");
+	if (config.isolation.linkMode !== undefined && config.isolation.linkMode !== "auto" && config.isolation.linkMode !== "junction" && config.isolation.linkMode !== "off") {
+		throw new Error("isolation.linkMode 仅支持 auto、junction 或 off。");
+	}
 	if (config.isolation.sandbox?.network !== undefined && config.isolation.sandbox.network !== "none" && config.isolation.sandbox.network !== "bridge") {
 		throw new Error("isolation.sandbox.network 仅支持 none 或 bridge。");
 	}

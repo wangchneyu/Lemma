@@ -13,6 +13,18 @@ export interface IssueRef {
 	url: string;
 }
 
+export interface RepoContributionPolicy {
+	owner: string;
+	repo: string;
+	issueNumber: number;
+	allowsExternalPrs: boolean | "unknown";
+	recentPrCount: number;
+	recentExternalPrCount: number;
+	hasAiPolicy: boolean;
+	linkedPrCount: number;
+	blockedReason?: string;
+}
+
 export interface GithubIssueComment {
 	author: string;
 	body: string;
@@ -132,6 +144,76 @@ function runGh(args: string[], opts: { cwd?: string; ghBin?: string; input?: str
 		return { ok: false, stdout: res.stdout ?? "", stderr: res.error.message };
 	}
 	return { ok: res.status === 0, stdout: (res.stdout ?? "").trim(), stderr: (res.stderr ?? "").trim() };
+}
+
+export function checkRepoContributionPolicy(
+	refInput: string | IssueRef,
+	opts: {
+		cwd?: string;
+		ghBin?: string;
+		runGraphql?: (query: string) => { ok: boolean; stdout: string; stderr: string };
+	} = {},
+): RepoContributionPolicy {
+	const ref = typeof refInput === "string" ? parseIssueRef(refInput, opts.cwd) : refInput;
+	const base: RepoContributionPolicy = {
+		owner: ref.owner,
+		repo: ref.repo,
+		issueNumber: ref.number,
+		allowsExternalPrs: "unknown",
+		recentPrCount: 0,
+		recentExternalPrCount: 0,
+		hasAiPolicy: false,
+		linkedPrCount: 0,
+	};
+	const ownerSafe = ref.owner.replace(/[^A-Za-z0-9_.-]/g, "");
+	const repoSafe = ref.repo.replace(/[^A-Za-z0-9_.-]/g, "");
+	if (!ownerSafe || !repoSafe || !Number.isSafeInteger(ref.number) || ref.number <= 0) return base;
+	const query = `query { repository(owner: "${ownerSafe}", name: "${repoSafe}") { pullRequests(first: 5, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { authorAssociation } } aiPolicy: object(expression: "HEAD:AI_POLICY.md") { ... on Blob { text } } contributing: object(expression: "HEAD:CONTRIBUTING.md") { ... on Blob { text } } ghContributing: object(expression: "HEAD:.github/CONTRIBUTING.md") { ... on Blob { text } } issue(number: ${ref.number}) { timelineItems(itemTypes: [CROSS_REFERENCED_EVENT, CONNECTED_EVENT], first: 5) { totalCount } } } }`;
+	const execGraphql = opts.runGraphql ?? ((q: string) => runGh(["api", "graphql", "-f", `query=${q}`], { cwd: opts.cwd, ghBin: opts.ghBin, timeoutMs: 15_000 }));
+	const res = execGraphql(query);
+	if (!res.ok || !res.stdout) return base;
+	let parsed: any;
+	try {
+		parsed = JSON.parse(res.stdout);
+	} catch {
+		return base;
+	}
+	const repoNode = parsed?.data?.repository;
+	if (!repoNode) return base;
+	const prNodes = Array.isArray(repoNode.pullRequests?.nodes) ? repoNode.pullRequests.nodes : [];
+	const recentPrCount = prNodes.length;
+	const recentExternalPrCount = prNodes.filter(
+		(n: any) => n?.authorAssociation === "NONE" || n?.authorAssociation === "FIRST_TIME_CONTRIBUTOR",
+	).length;
+	const allowsExternalPrs: boolean | "unknown" =
+		recentExternalPrCount > 0 ? true : recentPrCount >= 3 ? false : "unknown";
+	const aiPolicyText = String(repoNode.aiPolicy?.text ?? "").trim();
+	const contribText = `${String(repoNode.contributing?.text ?? "")}\n${String(repoNode.ghContributing?.text ?? "")}`;
+	const hasExplicitAntiAi = /(?:no|do not|don't|prohibit\w*|ban\w*|reject\w*|forbid\w*|not accept\w*|disallow\w*)[^\n.]{0,80}\b(?:ai|llm|agent|copilot|claude|chatgpt|generated)\b/i.test(contribText);
+	const hasAiPolicy = Boolean(aiPolicyText) || hasExplicitAntiAi;
+	const linkedPrCount = Number(repoNode.issue?.timelineItems?.totalCount ?? 0) || 0;
+
+	const reasons: string[] = [];
+	if (allowsExternalPrs === false) {
+		reasons.push(`${ownerSafe}/${repoSafe} 最近 ${recentPrCount} 条 PR 无外部贡献者（可能仅限协作者提交 PR）`);
+	}
+	if (hasAiPolicy) {
+		reasons.push(`${ownerSafe}/${repoSafe} 存在 AI_POLICY.md 或反 AI PR 贡献限制`);
+	}
+	if (linkedPrCount > 0) {
+		reasons.push(`Issue #${ref.number} 已存在 ${linkedPrCount} 个关联 PR`);
+	}
+	return {
+		owner: ref.owner,
+		repo: ref.repo,
+		issueNumber: ref.number,
+		allowsExternalPrs,
+		recentPrCount,
+		recentExternalPrCount,
+		hasAiPolicy,
+		linkedPrCount,
+		...(reasons.length ? { blockedReason: reasons.join("；") } : {}),
+	};
 }
 
 /** 优先通过本机 gh CLI 拉取 GitHub Issue，不可用时回退至只读 GitHub REST API */
@@ -887,7 +969,7 @@ export function pushPrBranchFix(input: {
 export interface BatchIssueItemResult {
 	ref: string;
 	issue?: Pick<GithubIssue, "number" | "title" | "url">;
-	status: "passed" | "failed";
+	status: "passed" | "failed" | "skipped";
 	changeId?: string;
 	branch?: string;
 	prUrl?: string;
@@ -1053,13 +1135,17 @@ export function buildBatchMorningBrief(input: {
 }): string {
 	const at = input.generatedAt ?? Date.now();
 	const passed = input.results.filter((r) => r.status === "passed").length;
-	const failed = input.results.length - passed;
+	const skipped = input.results.filter((r) => r.status === "skipped").length;
+	const failed = input.results.length - passed - skipped;
 	const totalCost = input.costUsd ?? input.results.reduce((sum, r) => sum + (r.costUsd ?? 0), 0);
 
+	const summaryCounts = skipped > 0
+		? `成功 ${passed} 个、跳过 ${skipped} 个、失败 ${failed} 个`
+		: `成功 ${passed} 个、失败 ${failed} 个`;
 	const lines: string[] = [
 		"# 批量夜间晨间简报（MORNING-BRIEF.md）",
 		"",
-		`> 生成于 ${new Date(at).toLocaleString("zh-CN", { hour12: false })} · 共处理 ${input.results.length} 个 Issue：成功 ${passed} 个、失败 ${failed} 个${totalCost > 0 ? ` · 累计估算花费 $${totalCost.toFixed(4)}` : ""}`,
+		`> 生成于 ${new Date(at).toLocaleString("zh-CN", { hour12: false })} · 共处理 ${input.results.length} 个 Issue：${summaryCounts}${totalCost > 0 ? ` · 累计估算花费 $${totalCost.toFixed(4)}` : ""}`,
 		"",
 		"## 队列汇总",
 		"",
@@ -1069,7 +1155,7 @@ export function buildBatchMorningBrief(input: {
 
 	for (const r of input.results) {
 		const title = r.issue ? `#${r.issue.number} ${r.issue.title.slice(0, 40)}` : r.ref;
-		const statusLabel = r.status === "passed" ? "PASS" : "FAIL";
+		const statusLabel = r.status === "passed" ? "PASS" : r.status === "skipped" ? "SKIP" : "FAIL";
 		const branchCell = r.changeId ? `#${r.changeId} (\`${r.branch ?? "-"}\`)` : "-";
 		const delivery = r.prUrl ? `[Draft PR](${r.prUrl})` : (r.message ?? "-").replace(/[\r\n|]+/g, " ").slice(0, 90);
 		lines.push(`| ${title} | ${statusLabel} | ${branchCell} | ${r.blindReworks} | ${(r.durationMs / 1000).toFixed(1)}s | ${delivery} |`);

@@ -117,7 +117,40 @@ try {
 		},
 	});
 	assert(warnDoctor.warnCount >= 3, `应捕获 gh 未登录 / 缺 docker / 无可用成员告警（实际 warnCount=${warnDoctor.warnCount}）`);
-	check(true, "runDoctorCheck 健康态与缺失工具链告警诊断、格式化报告全通过");
+
+	// 2b. pnpm 仓库健康与异常 shim 诊断
+	writeFileSync(join(cfg.workdir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+	const pnpmOkDoctor = runDoctorCheck(cfg, {
+		cwd: cfg.workdir,
+		agents: [{ kind: "deepseek", transport: "api", available: true }],
+		runCmd: (cmd, args) => {
+			if (cmd === "git" && args[0] === "--version") return { ok: true, stdout: "git version 2.49.0", stderr: "" };
+			if (cmd === "git") return { ok: true, stdout: "true", stderr: "" };
+			if (cmd === "gh") return { ok: true, stdout: "gh version 2.96.0", stderr: "" };
+			if (cmd === "pwsh" || cmd === "bash") return { ok: true, stdout: "7.6.3", stderr: "" };
+			if (cmd === "pnpm" || cmd === "pnpm.cmd") return { ok: true, stdout: "10.6.0", stderr: "" };
+			return { ok: false, stdout: "", stderr: "" };
+		},
+	});
+	assert.equal(pnpmOkDoctor.checks.find((c) => c.id === "pnpm")?.status, "ok");
+
+	const pnpmWarnDoctor = runDoctorCheck(cfg, {
+		cwd: cfg.workdir,
+		agents: [{ kind: "deepseek", transport: "api", available: true }],
+		runCmd: (cmd, args) => {
+			if (cmd === "git" && args[0] === "--version") return { ok: true, stdout: "git version 2.49.0", stderr: "" };
+			if (cmd === "git") return { ok: true, stdout: "true", stderr: "" };
+			if (cmd === "gh") return { ok: true, stdout: "gh version 2.96.0", stderr: "" };
+			if (cmd === "pwsh" || cmd === "bash") return { ok: true, stdout: "7.6.3", stderr: "" };
+			if (cmd === "pnpm" || cmd === "pnpm.cmd") return { ok: false, stdout: "", stderr: "Cannot find module pnpm" };
+			return { ok: false, stdout: "", stderr: "" };
+		},
+	});
+	const pnpmWarn = pnpmWarnDoctor.checks.find((c) => c.id === "pnpm");
+	assert.equal(pnpmWarn?.status, "warn");
+	assert(pnpmWarn?.hint?.includes("corepack"));
+
+	check(true, "runDoctorCheck 健康态与缺失工具链/pnpm告警诊断、格式化报告全通过");
 
 	// ---- 3. Admin HTTP: GET /api/state, GET /api/doctor, POST /api/profile ----
 	const orch = fauxOrchestrator();

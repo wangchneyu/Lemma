@@ -27,6 +27,31 @@ import { integrationStale } from "./integration-git.ts";
 import { checkFilesScope, type TaskScope } from "./scope.ts";
 import type { LocalProxy } from "./proxy.ts";
 
+/** Windows 下 worktree 挂载了指向主仓库的 junction（如 node_modules）时，为 Codex workspace-write 沙盒补充 --add-dir 授权，避免 EPERM */
+export function codexWorktreeArgs(
+	kind: string,
+	extraArgs: string[],
+	linked: string[],
+	root: string,
+	platform: NodeJS.Platform = process.platform,
+): string[] {
+	if (platform !== "win32" || kind !== "codex" || !linked.length) return extraArgs;
+	const existing = new Set<string>();
+	for (let i = 0; i < extraArgs.length; i++) {
+		if (extraArgs[i] === "--add-dir" && extraArgs[i + 1]) existing.add(resolve(extraArgs[++i]!));
+		else if (extraArgs[i]!.startsWith("--add-dir=")) existing.add(resolve(extraArgs[i]!.slice("--add-dir=".length)));
+	}
+	const added: string[] = [];
+	for (const rel of linked) {
+		const target = resolve(root, rel);
+		if (!existing.has(target)) {
+			existing.add(target);
+			added.push("--add-dir", target);
+		}
+	}
+	return added.length ? [...extraArgs, ...added] : extraArgs;
+}
+
 function inlineReferencedFiles(cwd: string, task: string, maxTotalChars = 8000): string | undefined {
 	const matches = [...new Set(task.match(/(?<![A-Za-z0-9_.-])[\w./-]+\.(?:[tj]sx?|mjs|cjs|json|css|html|md|py)(?![A-Za-z0-9_.-])/g) ?? [])].slice(0, 3);
 	if (!matches.length) return undefined;
@@ -400,7 +425,7 @@ export async function runDispatch(kind: AgentKind, command: string[], deps: Disp
 						}
 					}
 				}
-				const linked = await linkIgnoredDirs(root, plan.path, plan.subdir, config.isolation.linkDirs);
+				const linked = await linkIgnoredDirs(root, plan.path, plan.subdir, config.isolation.linkDirs, { linkMode: config.isolation.linkMode });
 				change = changes.upsert({
 					id: plan.id,
 					agent: kind,
@@ -468,7 +493,7 @@ export async function runDispatch(kind: AgentKind, command: string[], deps: Disp
 		brief = taskBrief(goal, board, args.task_id, args.context_mode === "full" ? "full" : "relevant");
 	}
 
-	// ---- 这次调用之前是否已经启动过（即：这是崩溃后的重放） ----
+		// ---- 这次调用之前是否已经启动过（即：这是崩溃后的重放） ----
 	const startedBefore = await io.memo<boolean>("started");
 	const presetSession = adapter.presetSession ? await io.memo<string>("session", args.session_id ?? randomUUID()) : undefined;
 	const seenSession = await io.memo<string>("seen-session");
@@ -594,9 +619,10 @@ export async function runDispatch(kind: AgentKind, command: string[], deps: Disp
 			});
 		} else {
 			const effectivePermissionMode = readonlyMode ? "readonly" : agent.permissionMode;
-			const effectiveExtraArgs = effectivePermissionMode
+			const baseExtraArgs = effectivePermissionMode
 				? permissionArgsFor(kind, effectivePermissionMode, agent.extraArgs)
 				: agent.extraArgs;
+			const effectiveExtraArgs = codexWorktreeArgs(kind, baseExtraArgs, change?.linked ?? [], change?.root ?? config.workdir);
 			const argv = [...command.slice(1), ...adapter.buildArgs({ resumeId, newSessionId: resumeId ? undefined : presetSession, model, extraArgs: effectiveExtraArgs })];
 			const cliPrompt = readonlyMode ? `【只读模式】仅查阅与分析代码，不要修改工作区文件或提交更改。\n\n${prompt}` : prompt;
 			const proxyInjected = deps.proxy?.cliEnvFor(kind, {

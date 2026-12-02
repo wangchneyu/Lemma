@@ -42,6 +42,7 @@ import {
 	buildIssueAutonomousPrompt,
 	buildMorningBrief,
 	buildPrSyncPrompt,
+	checkRepoContributionPolicy,
 	createDraftPr,
 	evaluateBatchIssueOutcome,
 	fetchGithubIssue,
@@ -1047,6 +1048,7 @@ async function command(line: string): Promise<boolean> {
 		if (parts[0] === "batch") {
 			const strict = !parts.includes("--no-strict");
 			const draftPr = parts.includes("--draft-pr");
+			const forceIssue = parts.includes("--force-issue");
 			const refs = parseBatchIssueRefs(parts.slice(1).join(" "));
 			if (!refs.length) {
 				log(c.yellow("请至少指定 1 个 Issue 编号或链接，例如：/issue batch 12 15 --draft-pr"));
@@ -1056,6 +1058,17 @@ async function command(line: string): Promise<boolean> {
 			const results = await runIssueBatchQueue({
 				refs,
 				runSingle: async (issueRef, idx, total) => {
+					if (draftPr && !forceIssue) {
+						const policy = checkRepoContributionPolicy(issueRef, { cwd: config.workdir });
+						if (policy.blockedReason) {
+							log(c.yellow(`[${idx + 1}/${total}] 前置预检跳过 ${issueRef}：${policy.blockedReason}（加 --force-issue 可忽略）`));
+							return {
+								status: "skipped",
+								blindReworks: 0,
+								message: `前置预检跳过：${policy.blockedReason}`,
+							};
+						}
+					}
 					log(c.cyan(`\n[${idx + 1}/${total}] 正在拉取与执行 Issue ${issueRef}…`));
 					const issue = await fetchGithubIssue(issueRef, { cwd: config.workdir });
 					lastIngestedIssue = issue;
@@ -1626,10 +1639,22 @@ if (issuesArg) {
 	} else {
 		const strict = !flags.has("--no-strict");
 		const draftPr = flags.has("--draft-pr");
-		log(c.cyan(`\n启动批量无人值守队列（共 ${refs.length} 个 Issue：${refs.join("、")}）…`));
+		const forceIssue = flags.has("--force-issue");
+		log(c.cyan(`\n正在启动批量无人值守队列（共 ${refs.length} 个 Issue：${refs.join("、")}）…`));
 		const results = await runIssueBatchQueue({
 			refs,
 			runSingle: async (ref, idx, total) => {
+				if (draftPr && !forceIssue) {
+					const policy = checkRepoContributionPolicy(ref, { cwd: config.workdir });
+					if (policy.blockedReason) {
+						log(c.yellow(`\n[${idx + 1}/${total}] 前置预检跳过 ${ref}：${policy.blockedReason}（加 --force-issue 可忽略）`));
+						return {
+							status: "skipped",
+							blindReworks: 0,
+							message: `前置预检跳过：${policy.blockedReason}`,
+						};
+					}
+				}
 				log(c.cyan(`\n[${idx + 1}/${total}] 导入 Issue ${ref}…`));
 				const issue = await fetchGithubIssue(ref, { cwd: config.workdir });
 				lastIngestedIssue = issue;
@@ -1678,39 +1703,47 @@ if (issuesArg) {
 	harness.resume();
 	await printBanner();
 	try {
-		log(c.cyan(`\n正在导入 GitHub Issue ${issueArg} 并启动无人值守闭环…`));
-		const issue = await fetchGithubIssue(issueArg, { cwd: config.workdir });
-		lastIngestedIssue = issue;
-		app.project.writeGoal(formatIssueGoal(issue), true);
-		log(c.green(`✓ 已导入 Issue #${issue.number}：${issue.title}（${issue.url}）`));
-		const prompt = buildIssueAutonomousPrompt(issue, { strict: !flags.has("--no-strict") });
-		const settled = await ask(prompt);
-		await untilSettled();
-		const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
-		const jobsDoc = (await harness.snapshot(Jobs, context)) as JobsState | undefined;
-		const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
-		const stalls = boardDoc ? detectWorkflowStalls(boardDoc, jobsDoc, String(root.id), Date.now()) : [];
-		let prResult: ReturnType<typeof createDraftPr> | undefined;
-		if (flags.has("--draft-pr")) {
-			const all = app.changes.list();
-			const primary = all.findLast((ch) => ch.integration?.status === "passed" && ch.status !== "dropped") ?? all.findLast((ch) => ch.status === "pending" && ch.files.length > 0);
-			if (primary) {
-				prResult = createDraftPr({ change: primary, board: boardDoc, issue, costUsd: ledger?.totalUsd });
-				log(prResult.ok ? c.green(prResult.message) : c.yellow(prResult.message));
+		const policy = flags.has("--draft-pr") && !flags.has("--force-issue")
+			? checkRepoContributionPolicy(issueArg, { cwd: config.workdir })
+			: undefined;
+		if (policy?.blockedReason) {
+			log(c.yellow(`\n前置预检已拦截 Issue ${issueArg}：${policy.blockedReason}（如只做本地研究，可去掉 --draft-pr 或加 --force-issue）`));
+			await shutdown(0);
+		} else {
+			log(c.cyan(`\n正在导入 GitHub Issue ${issueArg} 并启动无人值守闭环…`));
+			const issue = await fetchGithubIssue(issueArg, { cwd: config.workdir });
+			lastIngestedIssue = issue;
+			app.project.writeGoal(formatIssueGoal(issue), true);
+			log(c.green(`✓ 已导入 Issue #${issue.number}：${issue.title}（${issue.url}）`));
+			const prompt = buildIssueAutonomousPrompt(issue, { strict: !flags.has("--no-strict") });
+			const settled = await ask(prompt);
+			await untilSettled();
+			const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
+			const jobsDoc = (await harness.snapshot(Jobs, context)) as JobsState | undefined;
+			const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
+			const stalls = boardDoc ? detectWorkflowStalls(boardDoc, jobsDoc, String(root.id), Date.now()) : [];
+			let prResult: ReturnType<typeof createDraftPr> | undefined;
+			if (flags.has("--draft-pr")) {
+				const all = app.changes.list();
+				const primary = all.findLast((ch) => ch.integration?.status === "passed" && ch.status !== "dropped") ?? all.findLast((ch) => ch.status === "pending" && ch.files.length > 0);
+				if (primary) {
+					prResult = createDraftPr({ change: primary, board: boardDoc, issue, costUsd: ledger?.totalUsd });
+					log(prResult.ok ? c.green(prResult.message) : c.yellow(prResult.message));
+				}
 			}
+			const brief = buildMorningBrief({
+				goal: app.project.goal(),
+				board: boardDoc,
+				changes: app.changes.list(),
+				stalls,
+				costUsd: ledger?.totalUsd,
+				issue,
+				pr: prResult?.ok ? prResult : undefined,
+			});
+			const { path } = app.project.writeMorningBrief(brief);
+			log(c.cyan(`\n已生成晨间简报：${path}`));
+			await shutdown(settled.status === "done" ? 0 : 1);
 		}
-		const brief = buildMorningBrief({
-			goal: app.project.goal(),
-			board: boardDoc,
-			changes: app.changes.list(),
-			stalls,
-			costUsd: ledger?.totalUsd,
-			issue,
-			pr: prResult?.ok ? prResult : undefined,
-		});
-		const { path } = app.project.writeMorningBrief(brief);
-		log(c.cyan(`\n已生成晨间简报：${path}`));
-		await shutdown(settled.status === "done" ? 0 : 1);
 	} catch (err) {
 		log(c.red(`Issue 无人值守运行失败：${err instanceof Error ? err.message : String(err)}`));
 		await shutdown(1);

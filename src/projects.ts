@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { loadConfig, normalizeConfig, type AppConfig } from "./config.ts";
+import { loadConfig, normalizeConfig, sameConfigRepoRoot, type AppConfig } from "./config.ts";
 
 export interface ProjectEntry {
 	id: string;
@@ -169,11 +169,13 @@ export function resolveStartupWorkspace(options: {
 	catalog?: ProjectCatalog;
 }): StartupWorkspace {
 	const catalog = options.catalog ?? new ProjectCatalog();
-	if (options.envConfigPath?.trim()) {
-		const configPath = resolve(options.cwd ?? process.cwd(), options.envConfigPath.trim());
-		const baseConfig = loadConfig(configPath);
+	const explicitConfigPath = options.envConfigPath?.trim()
+		? resolve(options.cwd ?? process.cwd(), options.envConfigPath.trim())
+		: undefined;
+	if (explicitConfigPath && !options.projectArg?.trim()) {
+		const baseConfig = loadConfig(explicitConfigPath);
 		return {
-			configPath,
+			configPath: explicitConfigPath,
 			baseConfig,
 			projectRoot: resolve(baseConfig.workdir),
 			isolatedExternally: false,
@@ -206,9 +208,19 @@ export function resolveStartupWorkspace(options: {
 	const managedStorage = join(stateDir, "session.sqlite");
 	const managedProjectDir = join(stateDir, "project");
 
-	const sharedConfigPath = globalConfigPath();
+	const sharedConfigPath = explicitConfigPath ?? globalConfigPath();
 	const rawGlobal = existsSync(sharedConfigPath) ? (JSON.parse(readFileSync(sharedConfigPath, "utf8")) as Partial<AppConfig>) : {};
-	const { workdir: _gw, storage: _gs, projectStateDir: _gp, ...sharedLayer } = rawGlobal;
+	const { workdir: _gw, storage: _gs, projectStateDir: _gp, ...rawSharedRest } = rawGlobal;
+	let sharedLayer: Partial<AppConfig> = rawSharedRest;
+	if (explicitConfigPath) {
+		const templateConfig = loadConfig(explicitConfigPath);
+		if (!sameConfigRepoRoot(projectRoot, templateConfig) && sharedLayer.autonomy) {
+			sharedLayer = {
+				...sharedLayer,
+				autonomy: { ...sharedLayer.autonomy, enabled: false, checks: [] },
+			};
+		}
+	}
 
 	if (localConfigPath) {
 		const rawLocal = JSON.parse(readFileSync(localConfigPath, "utf8")) as Partial<AppConfig>;
@@ -258,6 +270,19 @@ export function resolveStartupWorkspace(options: {
 	};
 }
 
+function hasSlowBrowserTestDeps(pkg: {
+	scripts?: Record<string, string>;
+	dependencies?: Record<string, string>;
+	devDependencies?: Record<string, string>;
+}): boolean {
+	const browserPkgs = ["playwright", "@playwright/test", "cypress", "puppeteer", "webdriverio"];
+	for (const dep of browserPkgs) {
+		if (pkg.dependencies?.[dep] || pkg.devDependencies?.[dep]) return true;
+	}
+	const testScript = pkg.scripts?.test ?? "";
+	return /\b(playwright|cypress|puppeteer|browserstack|wdio)\b/i.test(testScript);
+}
+
 /** 基于当前仓库技术栈探测，生成极简不污染仓库存储的项目级 pi-agent.config.json（仅写 checks 与 linkDirs）。 */
 export function initProjectConfig(projectRoot: string, opts?: { force?: boolean }): { path: string; checks: number; linkDirs: string[] } {
 	const root = findRepoRoot(projectRoot);
@@ -279,9 +304,19 @@ export function initProjectConfig(projectRoot: string, opts?: { force?: boolean 
 	if (hasRootPkg) {
 		linkDirs.add("node_modules");
 		try {
-			const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts?: Record<string, string> };
+			const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+				scripts?: Record<string, string>;
+				dependencies?: Record<string, string>;
+				devDependencies?: Record<string, string>;
+			};
 			if (pkg.scripts?.typecheck) checks.push({ name: "typecheck", command: "npm", args: ["run", "typecheck"], timeoutSeconds: 120 });
-			if (pkg.scripts?.test) checks.push({ name: "npm-test", command: "npm", args: ["test"], timeoutSeconds: 180 });
+			else if (pkg.scripts?.["test:types"]) checks.push({ name: "test:types", command: "npm", args: ["run", "test:types"], timeoutSeconds: 120 });
+			if (hasSlowBrowserTestDeps(pkg)) {
+				if (pkg.scripts?.["test:unit"]) checks.push({ name: "test:unit", command: "npm", args: ["run", "test:unit"], timeoutSeconds: 180 });
+				else if (pkg.scripts?.build) checks.push({ name: "build", command: "npm", args: ["run", "build"], timeoutSeconds: 180 });
+			} else if (pkg.scripts?.test) {
+				checks.push({ name: "npm-test", command: "npm", args: ["test"], timeoutSeconds: 180 });
+			}
 		} catch {}
 	}
 	if (hasFrontendPkg) {

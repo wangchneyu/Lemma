@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openApp } from "../src/app.ts";
 import { applyChange, dropChange } from "../src/change-ops.ts";
+import { codexWorktreeArgs } from "../src/dispatch.ts";
 import { addWorktree, commitAll, linkIgnoredDirs, removeWorktree, snapshot } from "../src/git.ts";
 import { check, fakeCalls, fauxOrchestrator, testConfig, toolResults } from "./helpers.ts";
 
@@ -210,6 +211,24 @@ await harness.close(context);
 	check(!existsSync(wtPath) && !gitParent("branch", "--list", "wt-sub-branch"), "removeWorktree 成功删掉 worktree 与分支");
 	check(existsSync(join(subParent, "node_modules", "pkg", "index.js")), "removeWorktree 后主仓库 node_modules 仍完好");
 	check(existsSync(join(subParent, "sub", "fixture.json")), "removeWorktree 后主仓库子模块目录仍完好");
+
+	// ---- 8. Windows pnpm linkMode=auto 跳过根 node_modules junction，且 Codex 自动补充 --add-dir ----
+	writeFileSync(join(subParent, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+	const pnpmWt = `${repo}-pnpm-wt`;
+	await addWorktree(subParent, pnpmWt, "wt-pnpm-branch", head);
+	const autoLinked = await linkIgnoredDirs(subParent, pnpmWt, "", ["node_modules"], { linkMode: "auto", platform: "win32" });
+	check(autoLinked.length === 0 && !existsSync(join(pnpmWt, "node_modules")), "Windows + pnpm + auto 跳过根 node_modules junction（防 ERR_PNPM_UNSAFE_TASK_RUN_STATE_PATH）");
+	const offLinked = await linkIgnoredDirs(subParent, pnpmWt, "", ["node_modules"], { linkMode: "off", platform: "win32" });
+	check(offLinked.length === 0, "linkMode=off 不挂载任何忽略目录");
+	const forcedLinked = await linkIgnoredDirs(subParent, pnpmWt, "", ["node_modules"], { linkMode: "junction", platform: "win32" });
+	check(forcedLinked.includes("node_modules") && existsSync(join(pnpmWt, "node_modules", "pkg", "index.js")), "linkMode=junction 可显式强制挂载");
+	await removeWorktree(subParent, pnpmWt, "wt-pnpm-branch");
+	check(existsSync(join(subParent, "node_modules", "pkg", "index.js")), "清理 forced junction worktree 后主仓库 node_modules 仍完好");
+
+	const codexWithDir = codexWorktreeArgs("codex", ["-c", 'sandbox_mode="workspace-write"'], ["node_modules"], subParent, "win32");
+	check(codexWithDir.includes("--add-dir") && codexWithDir.includes(join(subParent, "node_modules")), "Windows Codex 沙盒自动追加 --add-dir 授权主仓库 node_modules");
+	const codexLinux = codexWorktreeArgs("codex", [], ["node_modules"], subParent, "linux");
+	check(codexLinux.length === 0, "非 Windows 平台不注入 --add-dir");
 }
 
 console.log("\n工作区隔离测试通过 ✅");

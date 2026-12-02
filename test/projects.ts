@@ -127,7 +127,48 @@ try {
 	assert.equal(legacy.baseConfig.storage, join(nonGit, "local.sqlite"));
 	assert.equal(catalog.list().length, countBefore, "显式 PI_AGENT_CONFIG 保持旧语义，不混入全局注册表");
 
-	check(true, "全局 ProjectCatalog 管理与 PI_AGENT_CONFIG 向后兼容性验证通过 ✅");
+	// 7. --config + --project 组合：复用模板配置接入外部仓库并隔离存储/剥离模板仓库 checks
+	const templateCfgPath = join(repoA, "shared-template.config.json");
+	writeFileSync(
+		templateCfgPath,
+		JSON.stringify({
+			workdir: ".",
+			storage: "./template.sqlite",
+			autonomy: { enabled: true, maxRepairAttempts: 2, resultMaxChars: 4000, checks: [{ name: "repoA-only", command: "node", args: ["-v"] }] },
+		}),
+		"utf8",
+	);
+	const comboWs = resolveStartupWorkspace({ cwd: nonGit, envConfigPath: templateCfgPath, projectArg: repoB, catalog });
+	assert.equal(comboWs.projectRoot, repoB, "--config + --project 应绑定目标仓库根目录");
+	assert.equal(comboWs.baseConfig.workdir, repoB);
+	assert.equal(comboWs.isolatedExternally, true, "组合启动外部仓时应自动零污染隔离到 ~/.lemma/projects/");
+	assert.ok(comboWs.baseConfig.storage.startsWith(join(process.env.LEMMA_HOME!, "projects")));
+	assert.ok(!comboWs.baseConfig.autonomy.checks.some((c) => c.name === "repoA-only"), "模板仓库自身的 checks 不得误带入另一个外部仓库（保留目标仓库自身 checks）");
+
+	const repoClean = join(root, "gamma-clean");
+	mkdirSync(join(repoClean, ".git"), { recursive: true });
+	const comboClean = resolveStartupWorkspace({ cwd: nonGit, envConfigPath: templateCfgPath, projectArg: repoClean, catalog });
+	assert.equal(comboClean.projectRoot, repoClean);
+	assert.equal(comboClean.baseConfig.autonomy.checks.length, 0, "无局部配置的目标仓库也不得继承模板仓库 checks");
+
+	// 8. /project init 对含 Playwright 浏览器测试的仓库自动避开全量 npm test
+	const repoBrowser = join(root, "ky-browser-like");
+	mkdirSync(join(repoBrowser, ".git"), { recursive: true });
+	writeFileSync(
+		join(repoBrowser, "package.json"),
+		JSON.stringify({
+			name: "ky-like",
+			scripts: { test: "tsc && ava", "test:types": "tsc --noEmit", build: "tsc -p tsconfig.dist.json" },
+			devDependencies: { playwright: "^1.50.0", ava: "^6.0.0" },
+		}),
+		"utf8",
+	);
+	const browserInit = initProjectConfig(repoBrowser);
+	const browserCfgText = readFileSync(browserInit.path, "utf8");
+	assert.ok(browserCfgText.includes("test:types") && browserCfgText.includes("build"), "应探测 test:types 与 build");
+	assert.ok(!browserCfgText.includes('"npm-test"'), "含 Playwright 依赖时不自动写入全量 npm test 门禁");
+
+	check(true, "全局 ProjectCatalog 管理、--config + --project 组合及浏览器测试避坑验证通过 ✅");
 } finally {
 	if (prevLemmaHome === undefined) delete process.env.LEMMA_HOME;
 	else process.env.LEMMA_HOME = prevLemmaHome;

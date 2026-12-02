@@ -52,6 +52,7 @@ function defaultRunCmd(cmd: string, args: string[], cwd?: string): DoctorCommand
 		encoding: "utf8",
 		timeout: 5000,
 		windowsHide: true,
+		...(process.platform === "win32" && /\.(cmd|bat)$/i.test(cmd) ? { shell: true } : {}),
 	});
 	if (res.error) {
 		return { ok: false, stdout: (res.stdout ?? "").trim(), stderr: res.error.message };
@@ -250,6 +251,29 @@ export function runDoctorCheck(
 			status: "warn",
 			detail: err instanceof Error ? err.message : String(err),
 		});
+	}
+
+	// 5b. pnpm 工作区与 Windows worktree junction 兼容提示
+	if (existsSync(join(cwd, "pnpm-lock.yaml")) || existsSync(join(cwd, "pnpm-workspace.yaml"))) {
+		const pnpmCmd = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+		const pnpmVer = runCmd(pnpmCmd, ["--version"], cwd);
+		const verLine = (pnpmVer.stdout || pnpmVer.stderr).split(/\r?\n/)[0]?.trim() ?? "";
+		checks.push(
+			pnpmVer.ok
+				? {
+						id: "pnpm",
+						label: "pnpm 工具链",
+						status: "ok",
+						detail: `pnpm ${verLine || "ready"}${process.platform === "win32" ? " · Windows worktree 将自动跳过根 node_modules junction（避免 ERR_PNPM_UNSAFE_TASK_RUN_STATE_PATH）" : ""}`,
+					}
+				: {
+						id: "pnpm",
+						label: "pnpm 工具链",
+						status: "warn",
+						detail: `检测到 pnpm 仓库但全局 pnpm 不可执行${verLine ? `（${verLine.slice(0, 120)}）` : ""}`,
+						hint: "可运行 `corepack enable pnpm` 修复，或使用 `npx --yes pnpm@latest`。",
+					},
+		);
 	}
 
 	const recommendation = recommendHeterogeneousMix(config, detected);

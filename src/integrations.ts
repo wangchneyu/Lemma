@@ -122,7 +122,7 @@ export function createIntegrations(deps: DispatchDeps, hooks: IntegrationHooks =
 					record.head = merged.head; await advance({ phase: "merge", index: checkpoint.index + 1 }); return;
 				}
 				record.files = await numstat(record.root, record.base, record.head); record.add = record.files.reduce((sum, file) => sum + file.add, 0); record.del = record.files.reduce((sum, file) => sum + file.del, 0);
-				record.linked = await linkIgnoredDirs(record.root, record.path, record.subdir, config.isolation.linkDirs);
+				record.linked = await linkIgnoredDirs(record.root, record.path, record.subdir, config.isolation.linkDirs, { linkMode: config.isolation.linkMode });
 				if (repairing) {
 					record.integration!.status = "repairing";
 					await advance({ phase: "repair", index: 0 });
@@ -190,7 +190,7 @@ export function createIntegrations(deps: DispatchDeps, hooks: IntegrationHooks =
 				record.files = await numstat(record.root, record.base, record.head);
 				record.add = record.files.reduce((sum, file) => sum + file.add, 0);
 				record.del = record.files.reduce((sum, file) => sum + file.del, 0);
-				record.linked = await linkIgnoredDirs(record.root, record.path, record.subdir, config.isolation.linkDirs);
+				record.linked = await linkIgnoredDirs(record.root, record.path, record.subdir, config.isolation.linkDirs, { linkMode: config.isolation.linkMode });
 				record.integration!.status = "testing";
 				await advance({ phase: "test", index: 0 });
 				return;

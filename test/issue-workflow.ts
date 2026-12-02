@@ -15,6 +15,7 @@ import {
 	buildIssueAutonomousPrompt,
 	buildMorningBrief,
 	buildPrSyncPrompt,
+	checkRepoContributionPolicy,
 	createDraftPr,
 	evaluateBatchIssueOutcome,
 	fetchGithubIssue,
@@ -485,7 +486,103 @@ try {
 		assert.equal(quotaHalted[1]?.status, "failed");
 		assert(quotaHalted[1]?.message?.includes("已熔断暂停"));
 
-		check(true, "阶段 B（批量 Issue 队列 + 402 熔断 + 纵向切片 + 质量证据链徽章透出）全部通过");
+		// 8. GitHub 外部 PR 权限 / AI_POLICY / 关联 PR 前置预检与跳过项晨间简报
+		const lockedRepoPolicy = checkRepoContributionPolicy("sindresorhus/ky#888", {
+			runGraphql: () => ({
+				ok: true,
+				stderr: "",
+				stdout: JSON.stringify({
+					data: {
+						repository: {
+							pullRequests: { nodes: [{ authorAssociation: "MEMBER" }, { authorAssociation: "COLLABORATOR" }, { authorAssociation: "OWNER" }] },
+							aiPolicy: null,
+							contributing: null,
+							ghContributing: null,
+							issue: { timelineItems: { totalCount: 0 } },
+						},
+					},
+				}),
+			}),
+		});
+		assert.equal(lockedRepoPolicy.allowsExternalPrs, false);
+		assert(lockedRepoPolicy.blockedReason?.includes("无外部贡献者"));
+
+		const aiBannedPolicy = checkRepoContributionPolicy("acme/demo#10", {
+			runGraphql: () => ({
+				ok: true,
+				stderr: "",
+				stdout: JSON.stringify({
+					data: {
+						repository: {
+							pullRequests: { nodes: [{ authorAssociation: "NONE" }] },
+							aiPolicy: { text: "No AI generated pull requests" },
+							contributing: null,
+							ghContributing: null,
+							issue: { timelineItems: { totalCount: 0 } },
+						},
+					},
+				}),
+			}),
+		});
+		assert.equal(aiBannedPolicy.hasAiPolicy, true);
+		assert(aiBannedPolicy.blockedReason?.includes("AI_POLICY"));
+
+		const linkedPrPolicy = checkRepoContributionPolicy("acme/demo#11", {
+			runGraphql: () => ({
+				ok: true,
+				stderr: "",
+				stdout: JSON.stringify({
+					data: {
+						repository: {
+							pullRequests: { nodes: [{ authorAssociation: "FIRST_TIME_CONTRIBUTOR" }] },
+							aiPolicy: null,
+							contributing: { text: "Welcome PRs!" },
+							ghContributing: null,
+							issue: { timelineItems: { totalCount: 1 } },
+						},
+					},
+				}),
+			}),
+		});
+		assert.equal(linkedPrPolicy.allowsExternalPrs, true);
+		assert.equal(linkedPrPolicy.linkedPrCount, 1);
+		assert(linkedPrPolicy.blockedReason?.includes("关联 PR"));
+
+		const openPolicy = checkRepoContributionPolicy("eemeli/yaml#661", {
+			runGraphql: () => ({
+				ok: true,
+				stderr: "",
+				stdout: JSON.stringify({
+					data: {
+						repository: {
+							pullRequests: { nodes: [{ authorAssociation: "NONE" }, { authorAssociation: "NONE" }] },
+							aiPolicy: null,
+							contributing: { text: "Contributions are welcome." },
+							ghContributing: null,
+							issue: { timelineItems: { totalCount: 0 } },
+						},
+					},
+				}),
+			}),
+		});
+		assert.equal(openPolicy.allowsExternalPrs, true);
+		assert.equal(openPolicy.blockedReason, undefined);
+
+		const offlinePolicy = checkRepoContributionPolicy("eemeli/yaml#661", {
+			runGraphql: () => ({ ok: false, stdout: "", stderr: "network disabled" }),
+		});
+		assert.equal(offlinePolicy.allowsExternalPrs, "unknown");
+		assert.equal(offlinePolicy.blockedReason, undefined);
+
+		const briefWithSkip = buildBatchMorningBrief({
+			results: [
+				{ ref: "eemeli/yaml#661", status: "passed", durationMs: 1200, blindReworks: 0, prUrl: "https://github.com/eemeli/yaml/pull/749" },
+				{ ref: "sindresorhus/ky#888", status: "skipped", durationMs: 50, blindReworks: 0, message: "前置预检跳过：无外部贡献者" },
+			],
+		});
+		assert(briefWithSkip.includes("跳过 1 个") && briefWithSkip.includes("| SKIP |"));
+
+		check(true, "阶段 B（批量 Issue 队列 + 402 熔断 + 纵向切片 + 质量证据链 + 外部 PR 预检）全部通过");
 	} finally {
 		await admin.close();
 		await app.harness.close(ctx);
