@@ -79,6 +79,7 @@ function normalizeRel(cwd: string, target: string): string {
 }
 
 interface GitignoreRule {
+	negate: boolean;
 	dirOnly: boolean;
 	hasPath: boolean;
 	regex: RegExp;
@@ -87,9 +88,11 @@ interface GitignoreRule {
 function globToRegex(pattern: string): RegExp {
 	const escaped = pattern
 		.replace(/[.+^${}()|[\]\\]/g, "\\$&")
+		.replace(/^\*\*\/?/g, "__LEAD_DBL_STAR__")
 		.replace(/\*\*/g, "__DBL_STAR__")
 		.replace(/\*/g, "[^/]*")
 		.replace(/\?/g, "[^/]")
+		.replace(/__LEAD_DBL_STAR__/g, "(?:.*/)?")
 		.replace(/__DBL_STAR__/g, ".*");
 	return new RegExp(`^${escaped}$`);
 }
@@ -106,16 +109,19 @@ function loadGitignoreRules(cwd: string): GitignoreRule[] {
 	const rules: GitignoreRule[] = [];
 	for (const line of raw.split(/\r?\n/)) {
 		const trimmed = line.trim();
-		if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("!")) continue;
-		const dirOnly = trimmed.endsWith("/");
-		let pat = dirOnly ? trimmed.slice(0, -1) : trimmed;
+		if (!trimmed || trimmed.startsWith("#")) continue;
+		const negate = trimmed.startsWith("!");
+		const body = negate ? trimmed.slice(1).trim() : trimmed;
+		if (!body) continue;
+		const dirOnly = body.endsWith("/");
+		let pat = dirOnly ? body.slice(0, -1) : body;
 		if (!pat) continue;
 		const anchored = pat.startsWith("/");
 		if (anchored) pat = pat.slice(1);
 		if (!pat) continue;
 		const hasPath = anchored || pat.includes("/");
 		try {
-			rules.push({ dirOnly, hasPath, regex: globToRegex(pat) });
+			rules.push({ negate, dirOnly, hasPath, regex: globToRegex(pat) });
 		} catch {
 			// skip malformed line
 		}
@@ -124,15 +130,13 @@ function loadGitignoreRules(cwd: string): GitignoreRule[] {
 }
 
 function isIgnoredByRules(relPosix: string, name: string, isDir: boolean, rules: GitignoreRule[]): boolean {
+	let ignored = false;
 	for (const rule of rules) {
 		if (rule.dirOnly && !isDir) continue;
-		if (rule.hasPath) {
-			if (rule.regex.test(relPosix)) return true;
-		} else if (rule.regex.test(name)) {
-			return true;
-		}
+		const matched = rule.hasPath ? rule.regex.test(relPosix) : rule.regex.test(name);
+		if (matched) ignored = !rule.negate;
 	}
-	return false;
+	return ignored;
 }
 
 function walkSourceFiles(cwd: string, startDir: string, rules: GitignoreRule[]): { rel: string; full: string; lang: Lang }[] {

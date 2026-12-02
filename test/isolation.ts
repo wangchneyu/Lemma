@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openApp } from "../src/app.ts";
 import { applyChange, dropChange } from "../src/change-ops.ts";
+import { commitAll, snapshot } from "../src/git.ts";
 import { check, fakeCalls, fauxOrchestrator, testConfig, toolResults } from "./helpers.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -143,4 +144,26 @@ const raOk = JSON.parse(results.findLast((r) => r.name === "request_apply")!.tex
 check(raOk.status === "applied" && raOk.results[0].ok && changes.get(third.id)!.status === "applied", "用户同意合并后 request_apply 立即应用到工作区并标为已合并");
 
 await harness.close(context);
+
+// ---- 6. .pi-agent/ 运行目录绝不能混入 snapshot() 或 commitAll() 提交（避免多 worktree 合并 ASSIGN.md 冲突）----
+{
+	const cleanDir = `${repo}-pi-agent-exclude`;
+	mkdirSync(cleanDir, { recursive: true });
+	const runGit = (...args: string[]) => execFileSync("git", ["-C", cleanDir, ...args], { encoding: "utf8", windowsHide: true }).trim();
+	writeFileSync(join(cleanDir, "index.js"), "export const x = 1;\n");
+	runGit("init", "-q");
+	runGit("add", "-A");
+	runGit("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init");
+	const headSha = runGit("rev-parse", "HEAD");
+	mkdirSync(join(cleanDir, ".pi-agent"), { recursive: true });
+	writeFileSync(join(cleanDir, ".pi-agent", "ASSIGN.md"), "# internal board\n");
+	writeFileSync(join(cleanDir, ".pi-agent", "GOAL.md"), "# goal\n");
+	const snapHead = await snapshot(cleanDir);
+	check(snapHead === headSha, "仅有 .pi-agent/ 未跟踪文件时 snapshot() 直接复用 HEAD");
+	writeFileSync(join(cleanDir, "index.js"), "export const x = 2;\n");
+	const commitSha = await commitAll(cleanDir, "code change without .pi-agent");
+	const committedFiles = runGit("diff-tree", "--no-commit-id", "--name-only", "-r", commitSha!).split(/\r?\n/);
+	check(committedFiles.includes("index.js") && !committedFiles.some((f) => f.startsWith(".pi-agent")), "commitAll() 自动排除 .pi-agent/ 目录，只提交业务改动");
+}
+
 console.log("\n工作区隔离测试通过 ✅");

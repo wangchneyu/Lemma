@@ -28,6 +28,22 @@ try {
 	mkdirSync(join(tmpRoot, "ignored_cache"), { recursive: true });
 
 	writeFileSync(join(tmpRoot, ".gitignore"), "ignored_cache/\n*.generated.ts\n");
+	// 单独测试 @npmcli/template-oss 风格的 "/* + !/allow/" 白名单 .gitignore
+	const negRoot = join(tmpRoot, "neg_gitignore_repo");
+	mkdirSync(join(negRoot, "ranges"), { recursive: true });
+	mkdirSync(join(negRoot, "secret"), { recursive: true });
+	writeFileSync(join(negRoot, ".gitignore"), "/*\n!/ranges/\n!/index.js\n");
+	writeFileSync(join(negRoot, "index.js"), "export * from './ranges/sub.js';\n");
+	writeFileSync(join(negRoot, "ranges", "sub.js"), "export function negAllowed() { return 1; }\n");
+	writeFileSync(join(negRoot, "secret", "hidden.js"), "export function shouldStayIgnored() { return 0; }\n");
+	const negMap = buildRepoMap(negRoot);
+	check(
+		negMap.files.some((f) => f.path === "index.js") &&
+			negMap.files.some((f) => f.path === "ranges/sub.js") &&
+			!negMap.files.some((f) => f.path.includes("secret")),
+		"RepoMap 正确支持 /* + !/allow/ 反向放行规则，不再将 template-oss 仓误判为 0 文件",
+	);
+	rmSync(negRoot, { recursive: true, force: true });
 	writeFileSync(join(tmpRoot, "node_modules", "pkg", "index.ts"), "export const vendor = 1;\n");
 	writeFileSync(join(tmpRoot, "dist", "bundle.js"), "export function compiled() {}\n");
 	writeFileSync(join(tmpRoot, "ignored_cache", "cache.ts"), "export const cached = 1;\n");

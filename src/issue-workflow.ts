@@ -954,6 +954,75 @@ export async function runIssueBatchQueue(input: {
 	return results;
 }
 
+/**
+ * 基于本轮 Issue 执行前后 Changes 与 Board 的增量快照，判定批量队列单项是否真正闭环通过：
+ * 1) 绝不复用上一条 Issue 遗留的旧改动；
+ * 2) 本轮有受阻/失败或未完成任务，或未产出有效通过验收的改动时，严禁标为 passed。
+ */
+export function evaluateBatchIssueOutcome(input: {
+	settledStatus: string;
+	changes: ChangeRecord[];
+	beforeChangeUpdated: ReadonlyMap<string, number>;
+	board: BoardState | undefined;
+	beforeTaskUpdated: ReadonlyMap<string, number>;
+}): {
+	status: "passed" | "failed";
+	primary?: ChangeRecord;
+	blindReworks: number;
+	message: string;
+} {
+	const touchedChanges = input.changes.filter((ch) => {
+		const prev = input.beforeChangeUpdated.get(ch.id);
+		return prev === undefined || (ch.updatedAt ?? 0) > prev;
+	});
+	const primary =
+		touchedChanges.findLast((ch) => ch.integration?.status === "passed" && ch.status !== "dropped") ??
+		touchedChanges.findLast((ch) => ch.status !== "dropped" && ch.files.length > 0 && (!ch.verification || ch.verification.passed));
+
+	const touchedTasks = Object.entries(input.board?.tasks ?? {})
+		.filter(([id, task]) => {
+			const prev = input.beforeTaskUpdated.get(id);
+			return prev === undefined || (task.updatedAt ?? 0) > prev;
+		})
+		.map(([, task]) => task);
+
+	const blindReworks = touchedTasks.reduce(
+		(sum, t) => sum + (t.checksByMember?.filter((chk) => chk.status === "rework").length ?? 0),
+		0,
+	);
+
+	if (input.settledStatus !== "done") {
+		return { status: "failed", primary, blindReworks, message: `结束状态：${input.settledStatus}` };
+	}
+	const badTasks = touchedTasks.filter((t) => t.status === "blocked");
+	if (badTasks.length > 0) {
+		return {
+			status: "failed",
+			primary,
+			blindReworks,
+			message: `存在受阻任务：${badTasks.map((t) => t.id).join("、")}`,
+		};
+	}
+	const incomplete = touchedTasks.filter((t) => t.status !== "done");
+	if (touchedTasks.length > 0 && incomplete.length > 0) {
+		return {
+			status: "failed",
+			primary,
+			blindReworks,
+			message: `尚有 ${incomplete.length} 项任务未完成（${incomplete.map((t) => t.id).join("、")}）`,
+		};
+	}
+	if (!primary || (primary.verification && !primary.verification.passed)) {
+		return {
+			status: "failed",
+			primary,
+			blindReworks,
+			message: "未产出通过验收的代码改动",
+		};
+	}
+	return { status: "passed", primary, blindReworks, message: "闭环完成" };
+}
+
 /** 汇总多个 Batch Issue 的夜间执行成果、花费、Draft PR 与失败项为统一的 MORNING-BRIEF.md */
 export function buildBatchMorningBrief(input: {
 	results: BatchIssueItemResult[];

@@ -38,11 +38,23 @@ export async function repoRoot(cwd: string): Promise<string | undefined> {
 	return top.stdout.trim();
 }
 
+/** 提交或拍快照时一律排除 Lemma 本地运行目录，避免把 ASSIGN.md/GOAL.md 等污染进代码分支 */
+const INTERNAL_EXCLUDES = [".pi-agent"];
+
+function isInternalPorcelainLine(line: string): boolean {
+	return /^.. "?\.pi-agent(?:\/|\\|"|$)/.test(line);
+}
+
 /** 在独立临时索引中拍工作区快照，包含未跟踪且未忽略的新文件，不改用户索引或分支。 */
 export async function snapshot(root: string): Promise<string> {
 	// 干净工作区直接复用 HEAD，跳过全仓临时索引扫描，大幅降低新派工启动耗时
 	const status = await git(root, ["status", "--porcelain"]);
-	if (status.code === 0 && !status.stdout.trim()) {
+	const userDirty = status.code === 0
+		? status.stdout
+				.split(/\r?\n/)
+				.filter((l) => l.length > 0 && !isInternalPorcelainLine(l))
+		: ["dirty"];
+	if (status.code === 0 && userDirty.length === 0) {
 		return must(root, ["rev-parse", "HEAD"]);
 	}
 	const directory = mkdtempSync(join(tmpdir(), "pi-agent-index-"));
@@ -56,6 +68,7 @@ export async function snapshot(root: string): Promise<string> {
 		const head = await run(["rev-parse", "HEAD"]);
 		await run(["read-tree", head]);
 		await run(["add", "-A", "--", "."]);
+		await git(root, ["reset", "-q", "--", ...INTERNAL_EXCLUDES], undefined, env);
 		const tree = await run(["write-tree"]);
 		if (tree === await run(["rev-parse", `${head}^{tree}`])) return head;
 		return await run([...AUTHOR, "commit-tree", tree, "-p", head, "-m", "pi-agent workspace snapshot"]);
@@ -92,10 +105,11 @@ export async function linkIgnoredDirs(root: string, path: string, subdir: string
 	return linked;
 }
 
-/** 提交 worktree 里的全部改动；exclude 里的文件（从主目录带进来的规范文件）不提交。没有改动返回 undefined */
+/** 提交 worktree 里的全部改动；exclude 与 .pi-agent 里的文件不提交。没有改动返回 undefined */
 export async function commitAll(path: string, message: string, exclude: string[] = []): Promise<string | undefined> {
 	await must(path, ["add", "-A"]);
-	if (exclude.length) await git(path, ["reset", "-q", "--", ...exclude]);
+	const allExclude = [...new Set([...exclude, ...INTERNAL_EXCLUDES])];
+	if (allExclude.length) await git(path, ["reset", "-q", "--", ...allExclude]);
 	const staged = await git(path, ["diff", "--cached", "--quiet"]);
 	if (staged.code === 0) return undefined;
 	await must(path, [...AUTHOR, "commit", "-q", "--no-verify", "-m", message]);

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ADAPTERS } from "../src/agents.ts";
-import { runCli } from "../src/cli-runner.ts";
+import { resolveSpawnSpec, runCli } from "../src/cli-runner.ts";
 import { check } from "./helpers.ts";
 
 // 1. Gemini：带 ANSI 杂音、初始化 warn 对象前缀与合法结果 JSON 的脏 stdout 回放
@@ -86,4 +86,24 @@ console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false
 } finally {
 	try { rmSync(dir, { recursive: true, force: true }); } catch {}
 }
+
+// 6. Windows cmd/shim 命令包装：npm / npx / .cmd 在 win32 下自动走 cmd.exe /d /s /c，避免 ENOENT
+const winNpm = resolveSpawnSpec("npm", ["run", "check:type:ts", "--", "a b"], "win32");
+assert.equal(winNpm.windowsVerbatimArguments, true);
+assert.match(winNpm.command, /cmd\.exe$/i);
+assert.equal(winNpm.args[0], "/d");
+assert.equal(winNpm.args[1], "/s");
+assert.equal(winNpm.args[2], "/c");
+assert.equal(winNpm.args[3], '"npm run check:type:ts -- "a b""');
+const linuxNpm = resolveSpawnSpec("npm", ["test"], "linux");
+assert.equal(linuxNpm.windowsVerbatimArguments, false);
+assert.equal(linuxNpm.command, "npm");
+const winNode = resolveSpawnSpec(process.execPath, ["-v"], "win32");
+assert.equal(winNode.windowsVerbatimArguments, false);
+if (process.platform === "win32") {
+	const npmVer = await runCli({ command: "npm", args: ["--version"], cwd: process.cwd(), timeoutMs: 10_000 });
+	assert.equal(npmVer.exitCode, 0, `Windows runCli('npm', ['--version']) 应正常执行，不能 ENOENT: ${npmVer.stderr}`);
+	assert.match(npmVer.stdout.trim(), /^\d+\.\d+/);
+}
+check(true, "resolveSpawnSpec 在 Windows 下为 npm/npx/.cmd 自动包装而不触发 ENOENT");
 console.log("\nCLI 异常输出抗干扰测试通过 ✅");

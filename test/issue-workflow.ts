@@ -16,6 +16,7 @@ import {
 	buildMorningBrief,
 	buildPrSyncPrompt,
 	createDraftPr,
+	evaluateBatchIssueOutcome,
 	fetchGithubIssue,
 	fetchPrFeedback,
 	formatIssueGoal,
@@ -422,6 +423,46 @@ try {
 		assert(stateWithQuality.changeQuality?.pr001?.labels?.length >= 3, "/api/state 下发 changeQuality 徽章数据");
 		const changesWithQuality = (await (await fetch(`${admin.url}/api/changes`)).json()) as any;
 		assert.equal(changesWithQuality.changes.find((x: any) => x.id === "pr001")?.quality?.escalatedCount, 1, "/api/changes 附带 quality 摘要");
+
+		// 6. 回归测试：批量队列判定必须隔离历史改动且不得把 blocked 任务标为 passed
+		const staleChange: ChangeRecord = {
+			...fakeChange,
+			id: "acff10",
+			updatedAt: 1000,
+			status: "pending",
+		};
+		const blockedOutcome = evaluateBatchIssueOutcome({
+			settledStatus: "done",
+			changes: [staleChange],
+			beforeChangeUpdated: new Map([["acff10", 1000]]),
+			board: {
+				...boardState,
+				tasks: {
+					T1: { ...boardState.tasks.T1!, id: "T1", status: "done", updatedAt: 1000 },
+					T2: { ...boardState.tasks.T1!, id: "T2", status: "blocked", updatedAt: 2000 },
+				},
+			},
+			beforeTaskUpdated: new Map([["T1", 1000]]),
+		});
+		assert.equal(blockedOutcome.status, "failed", "存在受阻任务时严禁把批量单项判为 passed");
+		assert.equal(blockedOutcome.primary, undefined, "第二条 Issue 无新改动时严禁复用前一条 Issue 的 #acff10");
+
+		const passedOutcome = evaluateBatchIssueOutcome({
+			settledStatus: "done",
+			changes: [staleChange, { ...fakeChange, id: "new002", updatedAt: 3000 }],
+			beforeChangeUpdated: new Map([["acff10", 1000]]),
+			board: {
+				...boardState,
+				tasks: {
+					T1: { ...boardState.tasks.T1!, id: "T1", status: "done", updatedAt: 1000 },
+					T3: { ...boardState.tasks.T1!, id: "T3", status: "done", updatedAt: 3000 },
+				},
+			},
+			beforeTaskUpdated: new Map([["T1", 1000]]),
+		});
+		assert.equal(passedOutcome.status, "passed", "新增通过任务 + 新增通过改动应正确判为 passed");
+		assert.equal(passedOutcome.primary?.id, "new002");
+
 		check(true, "阶段 B（批量 Issue 队列 + 汇总晨间简报 + 质量证据链徽章透出）全部通过");
 	} finally {
 		await admin.close();

@@ -43,6 +43,7 @@ import {
 	buildMorningBrief,
 	buildPrSyncPrompt,
 	createDraftPr,
+	evaluateBatchIssueOutcome,
 	fetchGithubIssue,
 	fetchPrFeedback,
 	formatIssueGoal,
@@ -1054,31 +1055,35 @@ async function command(line: string): Promise<boolean> {
 					log(c.cyan(`\n[${idx + 1}/${total}] 正在拉取与执行 Issue ${issueRef}…`));
 					const issue = await fetchGithubIssue(issueRef, { cwd: config.workdir });
 					lastIngestedIssue = issue;
+					const beforeChangeUpdated = new Map(app.changes.list().map((ch) => [ch.id, ch.updatedAt]));
+					const beforeBoard = (await harness.snapshot(Board, context)) as BoardState | undefined;
+					const beforeTaskUpdated = new Map(Object.entries(beforeBoard?.tasks ?? {}).map(([id, t]) => [id, t.updatedAt]));
 					app.project.writeGoal(formatIssueGoal(issue), true);
 					const prompt = buildIssueAutonomousPrompt(issue, { strict });
 					const settled = await ask(prompt);
 					await untilSettled();
 					const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
-					const all = app.changes.list();
-					const primary = all.findLast((ch) => ch.integration?.status === "passed" && ch.status !== "dropped") ?? all.findLast((ch) => ch.status === "pending" && ch.files.length > 0);
+					const outcome = evaluateBatchIssueOutcome({
+						settledStatus: settled.status,
+						changes: app.changes.list(),
+						beforeChangeUpdated,
+						board: boardDoc,
+						beforeTaskUpdated,
+					});
 					const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
 					let prUrl: string | undefined;
-					if (draftPr && primary) {
-						const prRes = createDraftPr({ change: primary, board: boardDoc, issue, costUsd: ledger?.totalUsd });
+					if (draftPr && outcome.status === "passed" && outcome.primary) {
+						const prRes = createDraftPr({ change: outcome.primary, board: boardDoc, issue, costUsd: ledger?.totalUsd });
 						if (prRes.ok) prUrl = prRes.prUrl;
 					}
-					const blindReworks = Object.values(boardDoc?.tasks ?? {}).reduce(
-						(sum, t) => sum + (t.checksByMember?.filter((chk) => chk.status === "rework").length ?? 0),
-						0,
-					);
 					return {
 						issue,
-						status: settled.status === "done" ? "passed" : "failed",
-						changeId: primary?.id,
-						branch: primary?.branch,
+						status: outcome.status,
+						changeId: outcome.primary?.id,
+						branch: outcome.primary?.branch,
 						prUrl,
-						blindReworks,
-						message: settled.status === "done" ? "闭环完成" : `结束状态：${settled.status}`,
+						blindReworks: outcome.blindReworks,
+						message: outcome.message,
 					};
 				},
 			});
@@ -1224,6 +1229,9 @@ async function command(line: string): Promise<boolean> {
 			return true;
 		case "/agents":
 			await printBanner();
+			for (const a of agents.filter((item) => item.available)) {
+				log(`  ${c.green("●")} ${a.label ?? a.kind} (${a.kind})`);
+			}
 			log(MEMBER_HELP);
 			return true;
 		case "/web":
@@ -1620,31 +1628,35 @@ if (issuesArg) {
 				log(c.cyan(`\n[${idx + 1}/${total}] 导入 Issue ${ref}…`));
 				const issue = await fetchGithubIssue(ref, { cwd: config.workdir });
 				lastIngestedIssue = issue;
+				const beforeChangeUpdated = new Map(app.changes.list().map((ch) => [ch.id, ch.updatedAt]));
+				const beforeBoard = (await harness.snapshot(Board, context)) as BoardState | undefined;
+				const beforeTaskUpdated = new Map(Object.entries(beforeBoard?.tasks ?? {}).map(([id, t]) => [id, t.updatedAt]));
 				app.project.writeGoal(formatIssueGoal(issue), true);
 				const prompt = buildIssueAutonomousPrompt(issue, { strict });
 				const settled = await ask(prompt);
 				await untilSettled();
 				const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
-				const all = app.changes.list();
-				const primary = all.findLast((ch) => ch.integration?.status === "passed" && ch.status !== "dropped") ?? all.findLast((ch) => ch.status === "pending" && ch.files.length > 0);
+				const outcome = evaluateBatchIssueOutcome({
+					settledStatus: settled.status,
+					changes: app.changes.list(),
+					beforeChangeUpdated,
+					board: boardDoc,
+					beforeTaskUpdated,
+				});
 				const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
 				let prUrl: string | undefined;
-				if (draftPr && primary) {
-					const prRes = createDraftPr({ change: primary, board: boardDoc, issue, costUsd: ledger?.totalUsd });
+				if (draftPr && outcome.status === "passed" && outcome.primary) {
+					const prRes = createDraftPr({ change: outcome.primary, board: boardDoc, issue, costUsd: ledger?.totalUsd });
 					if (prRes.ok) prUrl = prRes.prUrl;
 				}
-				const blindReworks = Object.values(boardDoc?.tasks ?? {}).reduce(
-					(sum, t) => sum + (t.checksByMember?.filter((chk) => chk.status === "rework").length ?? 0),
-					0,
-				);
 				return {
 					issue,
-					status: settled.status === "done" ? "passed" : "failed",
-					changeId: primary?.id,
-					branch: primary?.branch,
+					status: outcome.status,
+					changeId: outcome.primary?.id,
+					branch: outcome.primary?.branch,
 					prUrl,
-					blindReworks,
-					message: settled.status === "done" ? "闭环完成" : `结束状态：${settled.status}`,
+					blindReworks: outcome.blindReworks,
+					message: outcome.message,
 				};
 			},
 		});

@@ -240,7 +240,7 @@ try {
 	};
 	const send = (value: string) => terminal.stdin.write(`\x1b[200~${value}\x1b[201~\x1b[13u`);
 	try {
-		await until(() => terminalText(output).includes("从一个目标开始") && output.includes("Enter"));
+		await until(() => (terminalText(output).includes("直接描述编码任务") || terminalText(output).includes("从一个目标开始")) && output.includes("Enter"));
 		terminal.stdin.write("\x1b[?1;2c");
 		send("/agents");
 		await until(() => terminalText(output).includes("数据分析员"));
@@ -291,7 +291,7 @@ try {
 		assert.equal(stateConfigured.orchestrator.modelId, "controller-reconfigured");
 		send("请让数据分析员分析明确提供的资料");
 		await until(() => terminalText(output).includes("TERMINAL_REPORT_COMPLETE"));
-		assert(terminalText(output).includes("后台网页"));
+		assert(/http:\/\/127[.]0[.]0[.]1:[0-9]+/.test(terminalText(output)));
 		const url = terminalText(output).match(/http:\/\/127[.]0[.]0[.]1:[0-9]+/)![0];
 		const terminalState = await (await fetch(`${url}/api/state`)).json() as any;
 		assert(terminalState.sessions.some((session: any) => session.agent === "analyst"));

@@ -201,9 +201,17 @@ export function bashScopeRefusal(command: string, scope: TaskScope | undefined):
 
 	if (scope.forbid?.length) {
 		for (const rule of scope.forbid) {
-			const cleanRule = normalizeScopePath(rule).replace(/\/+$/, "").toLowerCase();
+			const cleanRule = normalizeScopePath(rule).replace(/\/+$/, "");
 			const hitToken = tokens.find((tok) => matchesScopeRule(tok, rule));
-			const inlineHit = isInlineScript && cleanRule.length >= 2 && c.toLowerCase().includes(cleanRule);
+			let inlineHit = false;
+			if (isInlineScript && cleanRule.length >= 2) {
+				const escaped = cleanRule.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+				const dirRule = rule.trim().endsWith("/");
+				const boundaryRe = dirRule
+					? new RegExp(`(?:^|[\\s'"\`(\\/\\\\])${escaped}[\\/\\\\]`, "i")
+					: new RegExp(`(?:^|[\\s'"\`(\\/\\\\])${escaped}(?:$|[\\s'"\`),;:\\/\\\\])`, "i");
+				inlineHit = boundaryRe.test(c);
+			}
 			if (hitToken || inlineHit) {
 				return `Shell 命令涉嫌触及禁止路径（scope.forbid: ${rule}），已物理拦截；请只通过受控工具在授权范围内修改。`;
 			}

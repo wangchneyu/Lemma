@@ -42,7 +42,15 @@ assert.ok(bashRefusal("node --test src/a.js && sed -i s/a/b/ test/app.test.js", 
 assert.equal(bashRefusal("node --test test/app.test.js", apiPerm), undefined, "只读测试命令允许运行");
 assert.equal(bashScopeRefusal("node --test test/app.test.js", scope), undefined, "只读测试命令运行 test/ 不被误杀");
 assert.equal(bashScopeRefusal("node --check src/index.js", scope), undefined, "node --check 不被误杀");
-check(true, "api.bash 逃逸命令（sed/cp/python -c/node -e/git checkout）100% 阻断且合法测试命令放行");
+assert.equal(
+	bashScopeRefusal("node -e \"const r = new Range('<2'); console.log(r.test('0.0.0'))\"", scope),
+	undefined,
+	"node -e 中调用 .test() 等正常标识符不得被 scope.forbid: test/ 误拦截",
+);
+assert.ok(bashScopeRefusal("node -e \"console.log('test/foo.js')\"", scope), "node -e 触及 test/ 路径仍被拦截");
+assert.ok(bashScopeRefusal("node -e \"require('./test/helper')\"", scope), "node -e 触及 ./test/ 路径仍被拦截");
+assert.ok(bashScopeRefusal("node -e \"fs.writeFileSync('a.js', 'x')\"", scope), "node -e 写文件仍被拦截");
+check(true, "api.bash 逃逸命令（sed/cp/python -c/node -e/git checkout）100% 阻断且合法测试/内联脚本放行");
 
 // ---- 2. Symlink / Junction 逃逸隔离工作区外与跳入 scope.forbid 物理拦截 ----
 const sandbox = mkdtempSync(join(tmpdir(), "lemma-sec-"));

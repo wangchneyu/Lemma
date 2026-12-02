@@ -2,6 +2,34 @@
 // 支持超时、中止（杀整个进程树）和逐行输出回调。
 import { spawn } from "node:child_process";
 
+const WIN_CMD_METACHARS = /[\s"&|<>^()%!]/;
+
+function quoteWinCmdArg(arg: string): string {
+	if (arg.length === 0) return '""';
+	if (!WIN_CMD_METACHARS.test(arg)) return arg;
+	return `"${arg.replace(/"/g, '\\"')}"`;
+}
+
+/** Windows 下 npm/npx/pnpm/yarn/.cmd/.bat 不能直接无 shell spawn，自动经 cmd.exe /d /s /c 包装，避免 ENOENT */
+export function resolveSpawnSpec(
+	command: string,
+	args: string[],
+	platform: NodeJS.Platform = process.platform,
+): { command: string; args: string[]; windowsVerbatimArguments: boolean } {
+	const trimmed = command.trim();
+	const needsCmdShim =
+		platform === "win32" && (/\.(cmd|bat)$/i.test(trimmed) || /^(npm|npx|pnpm|yarn|corepack)$/i.test(trimmed));
+	if (!needsCmdShim) {
+		return { command, args, windowsVerbatimArguments: false };
+	}
+	const cmdLine = [quoteWinCmdArg(trimmed), ...args.map(quoteWinCmdArg)].join(" ");
+	return {
+		command: process.env.ComSpec || "cmd.exe",
+		args: ["/d", "/s", "/c", `"${cmdLine}"`],
+		windowsVerbatimArguments: true,
+	};
+}
+
 export interface RunOptions {
 	command: string;
 	args: string[];
@@ -94,11 +122,13 @@ export function runCli(options: RunOptions): Promise<RunResult> {
 			resolve({ exitCode: null, stdout: "", stderr: "", timedOut: false, aborted: true, durationMs: 0 });
 			return;
 		}
-		const child = spawn(options.command, options.args, {
+		const spec = resolveSpawnSpec(options.command, options.args);
+		const child = spawn(spec.command, spec.args, {
 			cwd: options.cwd,
 			env: options.env ?? process.env,
 			stdio: ["pipe", "pipe", "pipe"],
 			windowsHide: true,
+			...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
 			detached: process.platform !== "win32", // 非 Windows 下建进程组，方便整组杀掉
 		});
 
