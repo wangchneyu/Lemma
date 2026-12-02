@@ -76,14 +76,32 @@ try {
 			if (cmd === "gh" && args[0] === "auth") return { ok: true, stdout: "Logged in", stderr: "" };
 			if (cmd === "docker" && args[0] === "--version") return { ok: true, stdout: "Docker version 29.7.2", stderr: "" };
 			if (cmd === "docker" && args[0] === "info") return { ok: true, stdout: "29.7.2", stderr: "" };
+			if (/pwsh|powershell/i.test(cmd)) return { ok: true, stdout: "7.5.0", stderr: "" };
+			if (cmd === "bash") return { ok: true, stdout: "GNU bash, version 5.2", stderr: "" };
 			return { ok: false, stdout: "", stderr: "unexpected" };
 		},
 	});
 	assert.equal(healthyDoctor.repoStats?.totalFiles, 1);
 	assert.equal(healthyDoctor.recommendation.coder, "deepseek");
 	assert.equal(healthyDoctor.recommendation.reviewer, "claude");
+	assert.equal(healthyDoctor.checks.find((c) => c.id === "shell")?.status, "ok");
 	const healthyText = formatDoctorReport(healthyDoctor);
 	assert(healthyText.includes("Lemma 环境与仓库体检") && healthyText.includes("编码=deepseek") && healthyText.includes("盲审=claude"));
+
+	if (process.platform === "win32") {
+		const wslDoctor = runDoctorCheck({ ...cfg, shell: { mode: "bash", agentFirstEnv: true } }, {
+			cwd: cfg.workdir,
+			agents: [{ kind: "deepseek", transport: "api", available: true }],
+			runCmd: (cmd, args) => {
+				if (cmd === "git") return { ok: true, stdout: "git version 2.49.0", stderr: "" };
+				if (cmd === "where" && args[0] === "bash") return { ok: true, stdout: "C:\\Windows\\System32\\bash.exe", stderr: "" };
+				return { ok: false, stdout: "", stderr: "ENOENT" };
+			},
+		});
+		const wslCheck = wslDoctor.checks.find((c) => c.id === "shell");
+		assert.equal(wslCheck?.status, "warn");
+		assert(wslCheck?.detail.includes("WSL"));
+	}
 
 	// 模拟缺少 gh 登录、开启 sandbox 但缺 docker 的告警场景
 	const warnCfg = { ...cfg, isolation: { ...cfg.isolation, sandbox: { enabled: true } } };

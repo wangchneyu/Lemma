@@ -266,13 +266,22 @@ export interface AppConfig {
 	roles: RoleConfig[];
 	/** 终端进程内嵌的后台网页（只监听 127.0.0.1） */
 	web: { enabled: boolean; port: number };
+	/** API 成员 Shell 执行器与 Agent-First 环境变量策略（Windows 默认优先 PowerShell 7，避免落入 WSL） */
+	shell?: ShellConfig;
 	/** 本地统一模型代理网关与多 Key / 中转路由配置 */
 	proxy?: ProxyConfig;
+}
+
+export interface ShellConfig {
+	mode: "auto" | "pwsh" | "bash" | "custom";
+	path?: string;
+	agentFirstEnv?: boolean;
 }
 
 const DEFAULTS: AppConfig = {
 	lead: { enabled: true },
 	autonomy: { enabled: false, maxRepairAttempts: 2, resultMaxChars: 4000, checks: [] },
+	shell: { mode: "auto", agentFirstEnv: true },
 	orchestrator: {
 		type: "anthropic-compatible",
 		modelId: "claude-sonnet-5-5",
@@ -496,6 +505,7 @@ export function normalizeConfig(raw: Partial<AppConfig>, path = "pi-agent.config
 	if (config.orchestrator.discoverModels !== undefined && typeof config.orchestrator.discoverModels !== "boolean") throw new Error("orchestrator.discoverModels 需要为布尔值。");
 	config.storage = isAbsolute(config.storage) ? config.storage : resolve(base, config.storage);
 	config.autonomy = normalizeAutonomy(config.autonomy);
+	config.shell = normalizeShell(raw.shell);
 	config.proxy = normalizeProxy(raw.proxy);
 	return config;
 }
@@ -664,6 +674,47 @@ export function normalizeAutonomy(raw: unknown): AppConfig["autonomy"] {
 	if (!Number.isInteger(autonomy.maxRepairAttempts) || autonomy.maxRepairAttempts < 0 || autonomy.maxRepairAttempts > 3) throw new Error("autonomy.maxRepairAttempts 需要是 0–3 的整数。");
 	if (!Number.isInteger(autonomy.resultMaxChars) || autonomy.resultMaxChars < 500 || autonomy.resultMaxChars > 20_000) throw new Error("autonomy.resultMaxChars 需要是 500–20000 的整数。");
 	return autonomy;
+}
+
+export function normalizeShell(raw: unknown): ShellConfig {
+	if (raw !== undefined && (typeof raw !== "object" || raw === null || Array.isArray(raw))) throw new Error("shell 需要为对象。");
+	const input = (raw ?? {}) as Partial<ShellConfig>;
+	const mode = input.mode ?? DEFAULTS.shell!.mode;
+	if (mode !== "auto" && mode !== "pwsh" && mode !== "bash" && mode !== "custom") {
+		throw new Error(`shell.mode 仅支持 auto、pwsh、bash 或 custom（收到：${String(mode)}）。`);
+	}
+	if (input.path !== undefined && (typeof input.path !== "string" || !input.path.trim())) {
+		throw new Error("shell.path 需要非空字符串。");
+	}
+	if (mode === "custom" && !input.path?.trim()) {
+		throw new Error("shell.mode 为 custom 时必须配置 shell.path。");
+	}
+	if (input.agentFirstEnv !== undefined && typeof input.agentFirstEnv !== "boolean") {
+		throw new Error("shell.agentFirstEnv 需要为布尔值。");
+	}
+	return {
+		mode,
+		...(input.path?.trim() ? { path: input.path.trim() } : {}),
+		agentFirstEnv: input.agentFirstEnv ?? DEFAULTS.shell!.agentFirstEnv,
+	};
+}
+
+/** Windows 下探测 PowerShell 7 优先路径，避开 WSL bash.exe */
+export function resolveWindowsPwshCandidates(configuredPath?: string, env: NodeJS.ProcessEnv = process.env): string[] {
+	const out: string[] = [];
+	const pushUnique = (item: string | undefined) => {
+		const trimmed = item?.trim();
+		if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+	};
+	pushUnique(configuredPath);
+	const localPwsh = env.LOCALAPPDATA ? join(env.LOCALAPPDATA, "Programs", "PowerShell", "7", "pwsh.exe") : undefined;
+	for (const candidate of [env.LEMMA_PWSH_PATH, localPwsh, "C:\\Program Files\\PowerShell\\7\\pwsh.exe"]) {
+		const trimmed = candidate?.trim();
+		if (trimmed && existsSync(trimmed)) pushUnique(trimmed);
+	}
+	pushUnique("pwsh");
+	pushUnique("powershell");
+	return out;
 }
 
 function sameRepoPath(a: string, b: string): boolean {

@@ -868,7 +868,7 @@ export function createLocalAgentsExtension(
 	const memberTools = new Map<AgentKind, Extension>();
 	for (const a of agents) {
 		const api = config.agents[a.kind].api;
-		if (a.available && api) memberTools.set(a.kind, createMemberTools(a.kind, api, { workspace: config.agents[a.kind].workspace ?? "code", changes, project, sandbox: config.isolation.sandbox }));
+		if (a.available && api) memberTools.set(a.kind, createMemberTools(a.kind, api, { workspace: config.agents[a.kind].workspace ?? "code", changes, project, sandbox: config.isolation.sandbox, shell: config.shell }));
 	}
 	const deps: DispatchDeps = { config, changes, project, hub, memberTools, ...(proxy ? { proxy } : {}) };
 	const integrationHooks: IntegrationHooks = {};

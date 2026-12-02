@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openApp } from "../src/app.ts";
-import { bashRefusal, memberProvider } from "../src/api-member.ts";
+import { bashRefusal, memberProvider, resolveMemberShellKind } from "../src/api-member.ts";
 import { check, fauxOrchestrator, testConfig, toolResults } from "./helpers.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -22,7 +22,15 @@ git("init", "-q");
 git("add", "-A");
 git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init");
 
-// ---- 白名单（纯函数） ----
+// ---- 白名单与 Agent-First Shell 解析（纯函数） ----
+const winShell = resolveMemberShellKind(undefined, "win32");
+check(winShell.kind === "pwsh" && winShell.agentFirstEnv && (winShell.programs ?? []).includes("pwsh"), "Windows 默认绑定原生 PowerShell 7（避开 WSL）并启用 Agent-First 环境变量");
+const linuxShell = resolveMemberShellKind(undefined, "linux");
+check(linuxShell.kind === "bash" && linuxShell.agentFirstEnv, "Linux/macOS 默认走 bash 并启用 Agent-First 环境变量");
+const forcedBash = resolveMemberShellKind({ mode: "bash", agentFirstEnv: false }, "win32");
+check(forcedBash.kind === "bash" && !forcedBash.agentFirstEnv, "支持显式切换 bash 模式与关闭 agentFirstEnv");
+const customShell = resolveMemberShellKind({ mode: "custom", path: "C:\\Program Files\\Git\\bin\\bash.exe" }, "win32");
+check(customShell.kind === "custom" && customShell.customPath === "C:\\Program Files\\Git\\bin\\bash.exe", "支持自定义 shell.path 绑定便携终端/Git Bash");
 const api = config.agents.deepseek.api!;
 check(bashRefusal("npm test", api) === undefined && bashRefusal("git diff --stat", api) === undefined && bashRefusal("node scripts/check.mjs", api) === undefined && bashRefusal("git init", api) === undefined, "白名单里的命令放行");
 check(!!bashRefusal("rm -rf src", api), "白名单外的命令被拒绝");
@@ -216,6 +224,25 @@ orch.faux.setResponses([
 await (await root.submit({ type: "input", content: "即时语法诊断测试" }, context)).wait(context);
 check(syntaxDiagMsg.includes("即时语法诊断") && syntaxDiagMsg.includes("broken.ts"), "write 写入 TS 语法错误时立即返回即时语法诊断");
 check(jsonDiagMsg.includes("即时语法诊断") && jsonDiagMsg.includes("JSON 语法错误"), "write 写入无效 JSON 时立即返回 JSON 诊断");
+
+// ---- 6. 真实 bash 工具走宿主原生 Shell + Agent-First 环境变量（与宿主 Node 版本一致） ----
+let shellOut = "";
+ds.setResponses([
+	() => fauxAssistantMessage([fauxToolCall("bash", { command: "node -e 'console.log(process.version, process.env.CI, process.env.NO_COLOR)'" }, { id: "sh1" })], { stopReason: "toolUse" }),
+	(ctx: any) => {
+		shellOut = toolResults(ctx).findLast((r) => r.name === "bash")?.text ?? "";
+		return fauxAssistantMessage(fauxText("HOST_SHELL_OK"));
+	},
+]);
+orch.faux.setResponses([
+	() => fauxAssistantMessage([fauxToolCall("ask_deepseek", { task: "检查宿主 Shell Node 版本与环境变量", session_id: sid! }, { id: "d6" })], { stopReason: "toolUse" }),
+	() => fauxAssistantMessage(fauxText("好")),
+]);
+await (await root.submit({ type: "input", content: "宿主 Shell 环境一致性测试" }, context)).wait(context);
+check(
+	shellOut.includes(process.version) && shellOut.includes("true") && shellOut.includes("1"),
+	`真实成员 bash 工具使用宿主 ${process.version} 且注入 CI=true / NO_COLOR=1（实际输出：${shellOut.trim()}）`,
+);
 
 await harness.close(context);
 console.log("\nAPI 成员测试通过 ✅");

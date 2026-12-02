@@ -4,6 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { resolveMemberShellKind } from "./api-member.ts";
 import { detectDiagnosticChecks } from "./code-tools.ts";
 import type { AppConfig } from "./config.ts";
 import { detectGithubRepo } from "./issue-workflow.ts";
@@ -162,6 +163,66 @@ export function runDoctorCheck(
 			: "暂无可用成员",
 		...(availCount === 0 ? { hint: "至少启用一个本地 CLI（claude / codex / gemini）或配置 API 成员密钥。" } : {}),
 	});
+
+	// 4b. 成员 Shell 与宿主环境一致性
+	const shellSpec = resolveMemberShellKind(config.shell);
+	const envTag = shellSpec.agentFirstEnv ? "Agent-First 环境变量已启用" : "默认环境变量";
+	if (shellSpec.kind === "pwsh") {
+		let matchedProg: string | undefined;
+		let psVersion = "";
+		for (const prog of shellSpec.programs ?? ["pwsh", "powershell"]) {
+			const res = runCmd(prog, ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"], cwd);
+			if (res.ok && res.stdout) {
+				matchedProg = prog;
+				psVersion = res.stdout.split(/\r?\n/)[0]!.trim();
+				break;
+			}
+		}
+		checks.push({
+			id: "shell",
+			label: "成员 Shell 与宿主环境",
+			status: matchedProg ? "ok" : "warn",
+			detail: matchedProg
+				? `PowerShell ${psVersion} (${matchedProg}) · 宿主原生环境 · ${envTag}`
+				: `未检测到可用 PowerShell (${(shellSpec.programs ?? []).join(", ")})`,
+			...(matchedProg ? {} : { hint: "安装 PowerShell 7（pwsh）或在配置 shell.path 中指定可执行路径。" }),
+		});
+	} else if (shellSpec.kind === "custom") {
+		const ver = runCmd(shellSpec.customPath!, ["--version"], cwd);
+		checks.push({
+			id: "shell",
+			label: "成员 Shell 与宿主环境",
+			status: ver.ok ? "ok" : "warn",
+			detail: ver.ok
+				? `${shellSpec.customPath} (${ver.stdout.split(/\r?\n/)[0] || "ready"}) · ${envTag}`
+				: `自定义 Shell 不可执行：${shellSpec.customPath}`,
+			...(ver.ok ? {} : { hint: "检查 shell.path 是否存在且具备可执行权限。" }),
+		});
+	} else if (process.platform === "win32") {
+		const whereBash = runCmd("where", ["bash"], cwd);
+		const firstHit = whereBash.ok ? whereBash.stdout.split(/\r?\n/)[0]?.trim() ?? "" : "";
+		const isWslBash = /\\System32\\bash\.exe$/i.test(firstHit);
+		const ver = !isWslBash && firstHit ? runCmd("bash", ["--version"], cwd) : { ok: false, stdout: "", stderr: "" };
+		checks.push({
+			id: "shell",
+			label: "成员 Shell 与宿主环境",
+			status: !isWslBash && ver.ok ? "ok" : "warn",
+			detail: isWslBash
+				? `检测到 shell.mode=bash 在 Windows 上解析到了 WSL (${firstHit})，与主机 Node 版本及路径不一致`
+				: ver.ok
+					? `${firstHit || "bash"} (${ver.stdout.split(/\r?\n/)[0] || "ready"}) · ${envTag}`
+					: "Windows 下未找到可用的原生 bash",
+			...(isWslBash || !ver.ok ? { hint: "建议使用 shell.mode=\"auto\"（默认走宿主 PowerShell 7），或将 shell.path 设为 Git Bash 路径。" } : {}),
+		});
+	} else {
+		const ver = runCmd("bash", ["--version"], cwd);
+		checks.push({
+			id: "shell",
+			label: "成员 Shell 与宿主环境",
+			status: ver.ok ? "ok" : "warn",
+			detail: ver.ok ? `bash (${ver.stdout.split(/\r?\n/)[0] || "ready"}) · ${envTag}` : "未检测到 bash",
+		});
+	}
 
 	// 5. 仓库结构地图与语言诊断工具链
 	let repoStats: DoctorReport["repoStats"];

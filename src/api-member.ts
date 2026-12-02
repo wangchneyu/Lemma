@@ -10,10 +10,11 @@ import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messag
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { AgentDoc, AssistantEntry, configure, defineDoc, defineExtension, defineTool, hook, section, ToolTask, type EntryRecord, type Extension, type Harness } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
+import { createBashTool, createEditTool, createPowerShellTool, createReadTool, createWriteTool } from "@earendil-works/pi-durable/tools";
 import type { ParsedResult, TokenUsage } from "./agents.ts";
 import { appendBoardMessage, Board, boardMessagesForTask, type BoardState, type ProjectFiles } from "./board.ts";
-import type { AgentConfig, AgentKind, ApiMemberConfig, AppConfig, DockerSandboxConfig } from "./config.ts";
+import { runCli } from "./cli-runner.ts";
+import { resolveWindowsPwshCandidates, type AgentConfig, type AgentKind, type ApiMemberConfig, type AppConfig, type DockerSandboxConfig, type ShellConfig } from "./config.ts";
 import { runInDockerSandbox } from "./sandbox.ts";
 import type { DispatchIO } from "./dispatch.ts";
 import type { JobHub } from "./jobs.ts";
@@ -250,8 +251,49 @@ function withPostEditDiagnostics(tool: any): any {
 	};
 }
 
+/** Agent-First 无交互、零 ANSI 噪音环境注入：彻底消除分页阻塞与颜色转义污染 */
+export const AGENT_FIRST_SHELL_ENV: Record<string, string> = {
+	CI: "true",
+	NO_COLOR: "1",
+	PAGER: "cat",
+	GIT_PAGER: "cat",
+	GIT_TERMINAL_PROMPT: "0",
+	TERM: "dumb",
+};
+
+export interface ResolvedMemberShell {
+	kind: "pwsh" | "bash" | "custom";
+	programs?: string[];
+	customPath?: string;
+	agentFirstEnv: boolean;
+}
+
+/** 解析当前平台与配置下 API 成员应绑定的 Shell 执行器（Windows 默认优先 PowerShell 7，避开 WSL bash.exe） */
+export function resolveMemberShellKind(
+	shell?: ShellConfig,
+	platform: NodeJS.Platform = process.platform,
+	env: NodeJS.ProcessEnv = process.env,
+): ResolvedMemberShell {
+	const mode = shell?.mode ?? "auto";
+	const configuredPath = shell?.path?.trim() || undefined;
+	const agentFirstEnv = shell?.agentFirstEnv !== false;
+	if (mode === "custom" && configuredPath) {
+		if (/pwsh|powershell/i.test(configuredPath)) {
+			return { kind: "pwsh", programs: resolveWindowsPwshCandidates(configuredPath, env), agentFirstEnv };
+		}
+		return { kind: "custom", customPath: configuredPath, agentFirstEnv };
+	}
+	if (mode === "pwsh" || (mode === "auto" && platform === "win32")) {
+		return { kind: "pwsh", programs: resolveWindowsPwshCandidates(configuredPath, env), agentFirstEnv };
+	}
+	if (configuredPath) {
+		return { kind: "custom", customPath: configuredPath, agentFirstEnv };
+	}
+	return { kind: "bash", agentFirstEnv };
+}
+
 /** Tool grants are explicit for custom members; legacy coding members retain their existing default set. */
-export function createMemberTools(kind: AgentKind, api: ApiMemberConfig, options?: { workspace?: "code" | "none"; changes?: ChangeStore; project?: ProjectFiles; sandbox?: DockerSandboxConfig }): Extension {
+export function createMemberTools(kind: AgentKind, api: ApiMemberConfig, options?: { workspace?: "code" | "none"; changes?: ChangeStore; project?: ProjectFiles; sandbox?: DockerSandboxConfig; shell?: ShellConfig }): Extension {
 	const granted = new Set(memberToolNames(api));
 	const coding = options?.workspace === "code";
 	const tools: any[] = [...createBusinessTools(kind, api.httpTools), ...createMcpTools(api.mcpServers)];
@@ -330,14 +372,54 @@ export function createMemberTools(kind: AgentKind, api: ApiMemberConfig, options
 				}),
 			);
 		} else {
-			tools.push(
-				createBashTool({
-					prepare: (execution) => {
-						const refusal = bashRefusal(execution.command, api);
-						if (refusal) throw new Error(refusal);
-					},
-				}),
-			);
+			const shellSpec = resolveMemberShellKind(options?.shell);
+			const prepare = (execution: { command: string; env: Record<string, string> }) => {
+				const refusal = bashRefusal(execution.command, api);
+				if (refusal) throw new Error(refusal);
+				if (shellSpec.agentFirstEnv) Object.assign(execution.env, AGENT_FIRST_SHELL_ENV);
+			};
+			if (shellSpec.kind === "pwsh") {
+				const psTool = createPowerShellTool({
+					programs: shellSpec.programs,
+					prepare,
+				});
+				tools.push({
+					...psTool,
+					name: "bash",
+					description: `Execute a PowerShell command directly in the host environment (${shellSpec.programs?.[0] ?? "pwsh"}) without WSL path translation. Returns combined stdout and stderr.`,
+				});
+			} else if (shellSpec.kind === "custom") {
+				tools.push(
+					defineTool({
+						name: "bash",
+						description: `Execute a command via configured Agent-First shell (${shellSpec.customPath}). Returns combined stdout and stderr.`,
+						parameters: obj({
+							command: str({ description: "Command to execute" }),
+						}),
+						replay: "safe",
+						execute: async (args: { command: string }, toolApi, ctx) => {
+							const refusal = bashRefusal(args.command, api);
+							if (refusal) throw new Error(refusal);
+							const agent = (await toolApi.snapshot(AgentDoc, toolApi.conversationId, ctx)) as { cwd?: string } | undefined;
+							if (!agent?.cwd) return { output: [{ type: "text" as const, text: "没有确定的工作目录，不能执行命令。" }], isError: true };
+							const res = await runCli({
+								command: shellSpec.customPath!,
+								args: ["-c", args.command],
+								cwd: agent.cwd,
+								env: { ...process.env, ...(shellSpec.agentFirstEnv ? AGENT_FIRST_SHELL_ENV : {}) },
+								timeoutMs: 60_000,
+							});
+							const combined = [res.stdout, res.stderr].filter(Boolean).join("\n").trim();
+							return {
+								output: [{ type: "text" as const, text: combined || (res.exitCode === 0 ? "(命令执行成功，无输出)" : `命令退出码 ${res.exitCode}`) }],
+								...(res.exitCode === 0 ? {} : { isError: true }),
+							};
+						},
+					}),
+				);
+			} else {
+				tools.push(createBashTool({ prepare }));
+			}
 		}
 	}
 	return defineExtension({
