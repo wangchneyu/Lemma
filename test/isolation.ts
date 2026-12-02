@@ -6,7 +6,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openApp } from "../src/app.ts";
 import { applyChange, dropChange } from "../src/change-ops.ts";
-import { commitAll, snapshot } from "../src/git.ts";
+import { addWorktree, commitAll, linkIgnoredDirs, removeWorktree, snapshot } from "../src/git.ts";
 import { check, fakeCalls, fauxOrchestrator, testConfig, toolResults } from "./helpers.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -112,6 +112,7 @@ const again = await applyChange(changes, first.id);
 check(!again.ok, "已合并的改动不会重复合并");
 const dropped = await dropChange(changes, second.id);
 check(dropped.ok && !existsSync(second.path) && !git("branch", "--list", second.branch), "/drop 删除了 worktree 和分支");
+check(existsSync(join(repo, "node_modules", "dep", "index.js")), "/drop 删除 worktree 后主仓库 node_modules 内容完好无损（不会顺着 junction 误删）");
 
 // ---- 5. request_apply：交互确认合并（先校验验收，再由用户弹窗同意或拒批）----
 const third = changes.list().find((c) => c.status === "pending")!;
@@ -171,6 +172,44 @@ await harness.close(context);
 		committedFiles.includes("index.js") && !committedFiles.some((f) => /^\.(pi-agent|nyc_output)|^coverage/.test(f)),
 		"commitAll() 自动排除 .pi-agent/、.nyc_output/ 与 coverage/，只提交业务改动",
 	);
+}
+
+// ---- 7. removeWorktree() 不顺着 junction 误删主仓库依赖，且 addWorktree() 自动签出已初始化子模块 ----
+{
+	const subUpstream = `${repo}-sub-upstream`;
+	const subParent = `${repo}-sub-parent`;
+	mkdirSync(subUpstream, { recursive: true });
+	mkdirSync(subParent, { recursive: true });
+	const gitSub = (...args: string[]) => execFileSync("git", ["-C", subUpstream, ...args], { encoding: "utf8", windowsHide: true }).trim();
+	const gitParent = (...args: string[]) => execFileSync("git", ["-C", subParent, ...args], { encoding: "utf8", windowsHide: true }).trim();
+
+	writeFileSync(join(subUpstream, "fixture.json"), "{\"ok\":true}\n");
+	gitSub("init", "-q");
+	gitSub("add", "-A");
+	gitSub("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "sub init");
+
+	writeFileSync(join(subParent, ".gitignore"), "node_modules/\n");
+	mkdirSync(join(subParent, "node_modules", "pkg"), { recursive: true });
+	writeFileSync(join(subParent, "node_modules", "pkg", "index.js"), "module.exports = 42;\n");
+	gitParent("init", "-q");
+	gitParent("add", "-A");
+	gitParent("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "parent init");
+	gitParent("-c", "protocol.file.allow=always", "-c", "user.name=t", "-c", "user.email=t@t", "submodule", "add", "-q", subUpstream, "sub");
+	gitParent("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "add submodule");
+
+	const head = gitParent("rev-parse", "HEAD");
+	const wtPath = `${repo}-sub-wt`;
+	await addWorktree(subParent, wtPath, "wt-sub-branch", head);
+	await linkIgnoredDirs(subParent, wtPath, "", ["node_modules"]);
+	check(existsSync(join(wtPath, "node_modules", "pkg", "index.js")), "addWorktree + linkIgnoredDirs 成功挂载 node_modules");
+	check(readFileSync(join(wtPath, "sub", "fixture.json"), "utf8").includes("\"ok\":true"), "addWorktree 自动签出主仓库已初始化的子模块文件");
+	const wtStatus = execFileSync("git", ["-C", wtPath, "status", "--porcelain"], { encoding: "utf8", windowsHide: true }).trim();
+	check(wtStatus === "", `worktree 内签出子模块后 git status 保持干净（实际：${wtStatus || "<empty>"}）`);
+
+	await removeWorktree(subParent, wtPath, "wt-sub-branch");
+	check(!existsSync(wtPath) && !gitParent("branch", "--list", "wt-sub-branch"), "removeWorktree 成功删掉 worktree 与分支");
+	check(existsSync(join(subParent, "node_modules", "pkg", "index.js")), "removeWorktree 后主仓库 node_modules 仍完好");
+	check(existsSync(join(subParent, "sub", "fixture.json")), "removeWorktree 后主仓库子模块目录仍完好");
 }
 
 console.log("\n工作区隔离测试通过 ✅");

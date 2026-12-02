@@ -1,6 +1,6 @@
 // 工作区隔离用到的 git 操作：快照、worktree、提交、差异、合并回主目录。
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -78,6 +78,63 @@ export async function snapshot(root: string): Promise<string> {
 export async function addWorktree(root: string, path: string, branch: string, base: string): Promise<void> {
 	mkdirSync(dirname(path), { recursive: true });
 	await must(root, ["worktree", "add", "-f", "-b", branch, path, base]);
+	await populateInitializedSubmodules(root, path);
+}
+
+/** Recursively unlink symlinks / Windows NTFS junctions inside a worktree without descending into targets. */
+function unlinkWorktreeJunctions(dir: string): void {
+	if (!existsSync(dir)) return;
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		if (entry.name === ".git") continue;
+		const full = join(dir, entry.name);
+		if (entry.isSymbolicLink()) {
+			try { unlinkSync(full); } catch { try { rmdirSync(full); } catch {} }
+			continue;
+		}
+		if (entry.isDirectory()) unlinkWorktreeJunctions(full);
+	}
+}
+
+async function listGitlinks(cwd: string): Promise<Array<{ sha: string; subpath: string }>> {
+	const res = await git(cwd, ["ls-files", "--stage", "-z"]);
+	if (res.code !== 0 || !res.stdout) return [];
+	const items: Array<{ sha: string; subpath: string }> = [];
+	for (const rec of res.stdout.split("\0")) {
+		const m = rec.match(/^160000 ([0-9a-f]{40}) \d+\t(.+)$/);
+		if (m) items.push({ sha: m[1]!, subpath: m[2]! });
+	}
+	return items;
+}
+
+/**
+ * Populate already-initialized submodules into a new worktree by detaching a shared
+ * git worktree at the recorded gitlink SHA (zero network I/O, clean git status).
+ */
+async function populateInitializedSubmodules(root: string, path: string): Promise<void> {
+	if (!existsSync(join(root, ".gitmodules"))) return;
+	for (const { sha, subpath } of await listGitlinks(path)) {
+		const source = join(root, subpath);
+		const target = join(path, subpath);
+		if (!existsSync(join(source, ".git")) || !existsSync(target)) continue;
+		let isEmpty = false;
+		try { isEmpty = readdirSync(target).length === 0; } catch { continue; }
+		if (!isEmpty) continue;
+		try {
+			rmdirSync(target);
+			const r = await git(source, ["worktree", "add", "--force", "--detach", target, sha]);
+			if (r.code !== 0 && !existsSync(target)) mkdirSync(target, { recursive: true });
+		} catch {
+			try { if (!existsSync(target)) mkdirSync(target, { recursive: true }); } catch {}
+		}
+	}
+}
+
+async function pruneSubmoduleWorktrees(root: string): Promise<void> {
+	if (!existsSync(join(root, ".gitmodules"))) return;
+	for (const { subpath } of await listGitlinks(root)) {
+		const source = join(root, subpath);
+		if (existsSync(join(source, ".git"))) await git(source, ["worktree", "prune"]);
+	}
 }
 
 /**
@@ -161,8 +218,13 @@ export async function applyRange(root: string, from: string, to: string): Promis
 }
 
 export async function removeWorktree(root: string, path: string, branch: string): Promise<void> {
+	unlinkWorktreeJunctions(path);
 	await git(root, ["worktree", "remove", "--force", path]);
-	if (existsSync(path)) rmSync(path, { recursive: true, force: true });
+	if (existsSync(path)) {
+		unlinkWorktreeJunctions(path);
+		rmSync(path, { recursive: true, force: true });
+	}
 	await git(root, ["worktree", "prune"]);
+	await pruneSubmoduleWorktrees(root);
 	await git(root, ["branch", "-D", branch]);
 }
