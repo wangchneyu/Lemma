@@ -82,7 +82,7 @@ export async function addWorktree(root: string, path: string, branch: string, ba
 }
 
 /** Recursively unlink symlinks / Windows NTFS junctions inside a worktree without descending into targets. */
-function unlinkWorktreeJunctions(dir: string): void {
+export function unlinkWorktreeJunctions(dir: string): void {
 	if (!existsSync(dir)) return;
 	for (const entry of readdirSync(dir, { withFileTypes: true })) {
 		if (entry.name === ".git") continue;

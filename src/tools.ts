@@ -46,6 +46,7 @@ import { createIntegrations, type IntegrationHooks } from "./integrations.ts";
 import { getWorkflowGuide, WORKFLOW_GUIDE_CATALOG } from "./workflow-guides.ts";
 import { profilePromptLine } from "./profiles.ts";
 import { appendUxEvent } from "./ux-telemetry.ts";
+import { recommendCodingRoute, type CodingRouteBudgetMode, type CodingRouteRecommendation } from "./lagrangian-router.ts";
 
 export { AgentSessions, estimateCost, RunBudget } from "./dispatch.ts";
 
@@ -813,6 +814,8 @@ export interface FastDispatchOptions {
 	cwd?: string;
 	readonly?: boolean;
 	blindReview?: boolean;
+	autoRoute?: boolean;
+	budgetMode?: CodingRouteBudgetMode;
 	reviewer?: AgentKind;
 	maxReworks?: number;
 	signal?: AbortSignal;
@@ -827,8 +830,37 @@ export interface FastDispatchOutcome {
 	filesCount: number;
 	escalated: boolean;
 	blindReview?: { member: AgentKind; verdict: "accept" | "rework" | "block" | "skipped"; evidence: string; reworks: number };
+	routing?: CodingRouteRecommendation;
 	applied?: boolean;
 	applyMessage?: string;
+}
+
+function createRouteCodingTaskTool(config: AppConfig) {
+	return defineTool({
+		name: "route_coding_task",
+		description:
+			"零 Token 静态依赖图（1-hop Ego-Graph）路由决策工具：不调用模型、不花费用，根据任务描述和仓库拓扑返回推荐档位（fast_path / fast_path_blind_review / full_orchestration）与结构风险明细。",
+		parameters: obj({
+			task: str({ description: "待评估的编码任务描述" }),
+			cwd: opt(str({ description: "目标仓库目录，默认主工作目录" })),
+			budget_mode: opt(oneOf(["economy", "balanced", "quality"], { description: "预算倾向：economy 省费优先 / balanced 均衡（默认）/ quality 质量优先" })),
+		}),
+		replay: "safe",
+		execute: async (args: { task: string; cwd?: string; budget_mode?: CodingRouteBudgetMode }) => {
+			const targetDir = args.cwd?.trim() || config.workdir;
+			const rec = recommendCodingRoute(targetDir, args.task, { budgetMode: args.budget_mode ?? "balanced" });
+			const summary = [
+				`[Ego-Graph Zero-Token Route] ${rec.route} (score=${rec.complexityScore.toFixed(4)}, budget=${args.budget_mode ?? "balanced"})`,
+				`理由：${rec.reasons.join("；")}`,
+				`信号：${rec.riskSignals.join(", ") || "none"}`,
+				`JSON: ${JSON.stringify(rec)}`,
+			].join("\n");
+			return {
+				output: [{ type: "text" as const, text: summary }],
+				details: rec as unknown as JsonObject,
+			};
+		},
+	});
 }
 
 function createWorkflowGuideTool() {
@@ -890,6 +922,7 @@ export function createLocalAgentsExtension(
 		...integrations.tools,
 		createReadResultTool(),
 		createWorkflowGuideTool(),
+		createRouteCodingTaskTool(config),
 		createTaskReviewTool(project, config, changes),
 		createTaskRecoveryTool(project, config, changes),
 		createRepoGitTool({ config, changes, getHarness: () => hub.harness, onChanged: () => hub.changed() }),
@@ -1059,6 +1092,27 @@ export function createLocalAgentsExtension(
 		};
 		const kind = pickCodingMember();
 		if (!kind || !commands.has(kind)) throw new Error(options.member ? `成员 ${options.member} 不可用，请先 /agents 检查配置。` : "没有可用的编码成员，请先 /agents 检查配置。");
+		let routing: CodingRouteRecommendation | undefined;
+		let effectiveBlindReview = Boolean(options.blindReview);
+		if (options.autoRoute && !options.readonly) {
+			routing = recommendCodingRoute(options.cwd ?? config.workdir, trimmed, { budgetMode: options.budgetMode });
+			if (routing.route === "full_orchestration") {
+				return {
+					member: kind,
+					result: {
+						text: `🧭 Ego-Graph 自动路由判定当前任务需要全量多 Agent 编排（score=${routing.complexityScore.toFixed(2)}）：${routing.reasons.join("；")}。已跳过单跳快路，避免无效试错。`,
+						isError: false,
+						details: { routing: routing as unknown as JsonObject },
+					},
+					filesCount: 0,
+					escalated: true,
+					routing,
+				};
+			}
+			if (routing.route === "fast_path_blind_review" && options.blindReview !== false) {
+				effectiveBlindReview = true;
+			}
+		}
 		const callId = `fast:${randomUUID().slice(0, 8)}`;
 		const memoStore = new Map<string, any>();
 		const io: DispatchIO = {
@@ -1096,7 +1150,7 @@ export function createLocalAgentsExtension(
 		let blindReview: FastDispatchOutcome["blindReview"];
 
 		// 轻量盲审快路：不建完整分工表，仅在单跳快路写完后触发 1 次（最多可有限返工）干净上下文客观代码盲审
-		if (options.blindReview && !options.readonly && ch && filesCount > 0 && !result.isError && !escalated) {
+		if (effectiveBlindReview && !options.readonly && ch && filesCount > 0 && !result.isError && !escalated) {
 			const pickReviewer = (): AgentKind | undefined => {
 				if (options.reviewer && options.reviewer !== kind && commands.has(options.reviewer)) return options.reviewer;
 				const reviewRole = config.roles.find((r) => /审查|复核|review|audit/i.test(r.name));
@@ -1226,6 +1280,6 @@ export function createLocalAgentsExtension(
 				}
 			}
 		}
-		return { member: kind, result, changeId, filesCount, escalated, ...(blindReview ? { blindReview } : {}), applied, applyMessage };
+		return { member: kind, result, changeId, filesCount, escalated, ...(blindReview ? { blindReview } : {}), ...(routing ? { routing } : {}), applied, applyMessage };
 	} };
 }

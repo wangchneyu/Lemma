@@ -1,6 +1,7 @@
 // Lemma 场景化研发档位（Workflow Profiles）与异构混编推荐：
 // 把快路、盲审、路径契约、隔离与无人值守规则封装为三套开箱即用的研发预设。
 import type { AppConfig } from "./config.ts";
+import type { CodingRouteBudgetMode } from "./lagrangian-router.ts";
 
 export type WorkflowProfileId = "economy" | "strict" | "overnight";
 
@@ -69,6 +70,13 @@ export function applyWorkflowProfile(config: AppConfig, profileId: WorkflowProfi
 		}
 	}
 	return config;
+}
+
+/** 将场景档位映射到 V3 零 Token 路由器的预算偏好模式 */
+export function profileToRoutingBudgetMode(profileId?: WorkflowProfileId): CodingRouteBudgetMode {
+	if (profileId === "economy") return "economy";
+	if (profileId === "strict" || profileId === "overnight") return "quality";
+	return "balanced";
 }
 
 /** 返回注入到总调度 system prompt 的单行档位指令（未显式设置时返回 undefined，零额外开销） */

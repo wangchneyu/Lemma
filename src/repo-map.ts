@@ -1,5 +1,6 @@
 // 结构化仓库代码地图（Repo Map）：跨语言提取顶层/导出符号签名与模块依赖拓扑，
 // 按入度中心度（被引次数）与 focus 目录加权排序，在严格 Token 预算内输出高信噪比全景结构。
+import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, posix, relative, resolve, sep } from "node:path";
 import { extractTsAstSummary } from "./ts-ast.ts";
@@ -67,6 +68,54 @@ export interface RepoMapOptions {
 	focus?: string;
 	maxTokens?: number;
 	checkPath?: (path: unknown, cwd: string) => string | undefined;
+	/** 禁用基于 Git HEAD + 脏文件状态的内存缓存，强制重新扫描 */
+	noCache?: boolean;
+}
+
+const MAX_REPO_MAP_CACHE = 16;
+const repoMapCache = new Map<string, { sig: string; result: RepoMapResult }>();
+
+export function clearRepoMapCache(): void {
+	repoMapCache.clear();
+}
+
+function computeRepoSignature(root: string): string | null {
+	if (!existsSync(join(root, ".git"))) return null;
+	const headRes = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], {
+		encoding: "utf8",
+		timeout: 2000,
+		windowsHide: true,
+	});
+	if (headRes.status !== 0) return null;
+	const head = (headRes.stdout ?? "").trim();
+	if (!head) return null;
+
+	const statusRes = spawnSync("git", ["-C", root, "status", "--porcelain", "--untracked-files=normal"], {
+		encoding: "utf8",
+		timeout: 2000,
+		windowsHide: true,
+	});
+	if (statusRes.status !== 0) return null;
+	const rawLines = (statusRes.stdout ?? "")
+		.split(/\r?\n/)
+		.map((l) => l.trimEnd())
+		.filter(Boolean);
+	if (rawLines.length > 32) return null;
+
+	const dirtyStamps: string[] = [];
+	for (const line of rawLines) {
+		const rawPath = line.slice(3).trim();
+		const target = rawPath.includes(" -> ") ? rawPath.split(" -> ").pop()!.trim() : rawPath;
+		const rel = target.replace(/^"|"$/g, "");
+		if (!rel || rel.endsWith("/")) return null;
+		try {
+			const st = statSync(join(root, rel));
+			dirtyStamps.push(`${line.slice(0, 2)}:${rel}:${st.mtimeMs}:${st.size}`);
+		} catch {
+			dirtyStamps.push(`${line.slice(0, 2)}:${rel}:missing`);
+		}
+	}
+	return `${head}|${dirtyStamps.join(";")}`;
 }
 
 function toPosix(p: string): string {
@@ -387,6 +436,16 @@ export function buildRepoMap(cwd: string, options?: RepoMapOptions): RepoMapResu
 	const maxTokens = Math.max(200, Math.min(8000, Math.round(options?.maxTokens ?? 1800)));
 	const maxChars = maxTokens * CHARS_PER_TOKEN;
 
+	const useCache = !options?.noCache && !options?.checkPath;
+	const cacheKey = useCache ? `${resolvedRoot}|${focusRel ?? ""}|${maxTokens}` : "";
+	const repoSig = useCache ? computeRepoSignature(resolvedRoot) : null;
+	if (useCache && repoSig) {
+		const hit = repoMapCache.get(cacheKey);
+		if (hit && hit.sig === repoSig) {
+			return hit.result;
+		}
+	}
+
 	const rules = loadGitignoreRules(resolvedRoot);
 	// Always scan full root to compute cross-directory dependency graph when reasonable,
 	// unless repo is huge (> MAX_SCAN_FILES) or focus points to a file/subtree we should guarantee including.
@@ -546,7 +605,7 @@ export function buildRepoMap(cwd: string, options?: RepoMapOptions): RepoMapResu
 	}
 
 	const text = `${header}${body}`;
-	return {
+	const result: RepoMapResult = {
 		root: resolvedRoot,
 		...(focusRel && focusRel !== "." ? { focus: focusRel } : {}),
 		totalFiles: summaries.length,
@@ -556,4 +615,12 @@ export function buildRepoMap(cwd: string, options?: RepoMapOptions): RepoMapResu
 		files: summaries,
 		text,
 	};
+	if (useCache && repoSig) {
+		if (repoMapCache.size >= MAX_REPO_MAP_CACHE) {
+			const oldest = repoMapCache.keys().next().value;
+			if (oldest !== undefined) repoMapCache.delete(oldest);
+		}
+		repoMapCache.set(cacheKey, { sig: repoSig, result });
+	}
+	return result;
 }

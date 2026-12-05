@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="740" viewBox="0 0 1280 740">
+<rect width="1280" height="740" fill="#0d1117"/>
+<text x="32" y="40" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="20.5" font-weight="700">Leave-One-Repo-Out (LORO) Lagrangian Routing on SWE-bench JS/TS (n=18, 5 Repos)</text>
+<text x="32" y="63" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5">Zero-GPU CPU Router · Sweep λ ∈ [0, 300] on Strictly Unseen Held-Out Repositories · DeepSeek-Flash Real API ($0.30/M in, $0.006/M cache)</text>
+<rect x="32" y="80" width="292" height="66" rx="8" fill="#161b22" stroke="#30363d"/>
+<rect x="32" y="80" width="4" height="66" rx="2" fill="#3fb950"/>
+<text x="46" y="100" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Graph-Prior Lagrangian AUDC</text>
+<text x="46" y="122" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="18" font-weight="700">3.15%</text>
+<text x="46" y="138" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">95% CI [0, 17.96] · Δ=18.97</text>
+<rect x="340" y="80" width="292" height="66" rx="8" fill="#161b22" stroke="#30363d"/>
+<rect x="340" y="80" width="4" height="66" rx="2" fill="#f85149"/>
+<text x="354" y="100" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Prompt-Only Supervised (LORO)</text>
+<text x="354" y="122" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="18" font-weight="700">16.59%</text>
+<text x="354" y="138" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">Ours Δ vs Prompt: -13.44 AUDC pts</text>
+<rect x="648" y="80" width="292" height="66" rx="8" fill="#161b22" stroke="#30363d"/>
+<rect x="648" y="80" width="4" height="66" rx="2" fill="#e3b341"/>
+<text x="662" y="100" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Oracle Upper Bound (Post-hoc)</text>
+<text x="662" y="122" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="18" font-weight="700">22.12%</text>
+<text x="662" y="138" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">Regret vs Prompt: +243%</text>
+<rect x="956" y="80" width="292" height="66" rx="8" fill="#161b22" stroke="#30363d"/>
+<rect x="956" y="80" width="4" height="66" rx="2" fill="#58a6ff"/>
+<text x="970" y="100" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">F2P Solve Rate / Cache Hit Rate</text>
+<text x="970" y="122" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="18" font-weight="700">27.8% / 91.9%</text>
+<text x="970" y="138" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">Total Verified API Spend: $0.860</text>
+<rect x="32" y="160" width="756" height="536" rx="10" fill="#161b22" stroke="#30363d"/>
+<text x="52" y="186" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700">A. Unseen-Repository LORO Pareto Envelope (Strict Resolved Rate vs. USD Cost)</text>
+<line x1="94" y1="636.0" x2="764" y2="636.0" stroke="#21262d" stroke-dasharray="3,3"/>
+<text x="84" y="640.0" text-anchor="end" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11">0%</text>
+<line x1="94" y1="563.0" x2="764" y2="563.0" stroke="#21262d" stroke-dasharray="3,3"/>
+<text x="84" y="567.0" text-anchor="end" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11">5%</text>
+<line x1="94" y1="490.0" x2="764" y2="490.0" stroke="#21262d" stroke-dasharray="3,3"/>
+<text x="84" y="494.0" text-anchor="end" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11">10%</text>
+<line x1="94" y1="417.0" x2="764" y2="417.0" stroke="#21262d" stroke-dasharray="3,3"/>
+<text x="84" y="421.0" text-anchor="end" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11">15%</text>
+<line x1="94" y1="344.0" x2="764" y2="344.0" stroke="#21262d" stroke-dasharray="3,3"/>
+<text x="84" y="348.0" text-anchor="end" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11">20%</text>
+<line x1="94" y1="271.0" x2="764" y2="271.0" stroke="#21262d" stroke-dasharray="3,3"/>
+<text x="84" y="275.0" text-anchor="end" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11">25%</text>
+<line x1="94" y1="198.0" x2="764" y2="198.0" stroke="#21262d" stroke-dasharray="3,3"/>
+<text x="84" y="202.0" text-anchor="end" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11">30%</text>
+<line x1="94.0" y1="198" x2="94.0" y2="636" stroke="#21262d" stroke-dasharray="3,3"/>
+<text x="94.0" y="653" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">$0.016</text>
+<line x1="228.0" y1="198" x2="228.0" y2="636" stroke="#21262d" stroke-dasharray="3,3"/>
+<text x="228.0" y="653" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">$0.019</text>
+<line x1="362.0" y1="198" x2="362.0" y2="636" stroke="#21262d" stroke-dasharray="3,3"/>
+<text x="362.0" y="653" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">$0.022</text>
+<line x1="496.0" y1="198" x2="496.0" y2="636" stroke="#21262d" stroke-dasharray="3,3"/>
+<text x="496.0" y="653" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">$0.024</text>
+<line x1="630.0" y1="198" x2="630.0" y2="636" stroke="#21262d" stroke-dasharray="3,3"/>
+<text x="630.0" y="653" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">$0.027</text>
+<line x1="764.0" y1="198" x2="764.0" y2="636" stroke="#21262d" stroke-dasharray="3,3"/>
+<text x="764.0" y="653" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">$0.030</text>
+<line x1="94" y1="198" x2="94" y2="636" stroke="#30363d" stroke-width="1.5"/>
+<line x1="94" y1="636" x2="764" y2="636" stroke="#30363d" stroke-width="1.5"/>
+<text x="429" y="674" text-anchor="middle" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600">Average API Cost per SWE-bench Instance (USD, out-of-repo test fold)</text>
+<text x="48" y="417" text-anchor="middle" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" transform="rotate(-90 48 417)">Strict Resolved Rate (%)</text>
+<path d="M 282.5 317.4 L 764.0 317.4" fill="none" stroke="#f85149" stroke-width="2.2" stroke-dasharray="7,4"/>
+<circle cx="282.5" cy="311.6" r="3.8" fill="#f85149" stroke="#0d1117" stroke-width="1.5"/>
+<path d="M 402.6 305.7 L 764.0 305.7" fill="none" stroke="#58a6ff" stroke-width="2.2" stroke-dasharray="3,4"/>
+<circle cx="402.6" cy="311.6" r="3.8" fill="#58a6ff" stroke="#0d1117" stroke-width="1.5"/>
+<path d="M 497.0 308.6 L 764.0 308.6" fill="none" stroke="#a371f7" stroke-width="2.2" stroke-dasharray="5,3"/>
+<circle cx="497.0" cy="311.6" r="3.8" fill="#a371f7" stroke="#0d1117" stroke-width="1.5"/>
+<path d="M 521.7 473.8 L 764.0 473.8" fill="none" stroke="#3fb950" stroke-width="3.2" />
+<circle cx="521.7" cy="473.8" r="5" fill="#3fb950" stroke="#0d1117" stroke-width="1.5"/>
+<path d="M 151.4 392.7 L 160.8 392.7 L 160.8 311.6 L 764.0 311.6" fill="none" stroke="#e3b341" stroke-width="2.4" stroke-dasharray="2,3"/>
+<circle cx="151.4" cy="392.7" r="3.8" fill="#e3b341" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="160.8" cy="311.6" r="3.8" fill="#e3b341" stroke="#0d1117" stroke-width="1.5"/>
+<polygon points="279.56865266466633,305.588 285.56865266466633,311.588 279.56865266466633,317.588 273.56865266466633,311.588" fill="#79c0ff" stroke="#0d1117" stroke-width="1.5"/>
+<text x="279.6" y="329.6" text-anchor="start" fill="#79c0ff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600">Single-Agent (22.2%, $0.0198)</text>
+<polygon points="668.2720388626946,467.794 674.2720388626946,473.794 668.2720388626946,479.794 662.2720388626946,473.794" fill="#a371f7" stroke="#0d1117" stroke-width="1.5"/>
+<text x="668.3" y="461.8" text-anchor="end" fill="#a371f7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600">Always-Adaptive (11.1%, $0.0280)</text>
+<rect x="432" y="508" width="320" height="116" rx="6" fill="#1c2128" stroke="#30363d" fill-opacity="0.92"/>
+<line x1="446" y1="528" x2="476" y2="528" stroke="#e3b341" stroke-width="2.4" stroke-dasharray="2,3"/>
+<text x="484" y="532" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">Oracle Upper Bound (Post-hoc) · 22.1%</text>
+<line x1="446" y1="549" x2="476" y2="549" stroke="#3fb950" stroke-width="3.2" />
+<text x="484" y="553" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">Graph-Prior Lagrangian (Ours, LORO) · 3.2%</text>
+<line x1="446" y1="570" x2="476" y2="570" stroke="#a371f7" stroke-width="2.2" stroke-dasharray="5,3"/>
+<text x="484" y="574" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">Repo-Graph + Prompt Supervised (LORO) · 7.4%</text>
+<line x1="446" y1="591" x2="476" y2="591" stroke="#58a6ff" stroke-width="2.2" stroke-dasharray="3,4"/>
+<text x="484" y="595" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">Graph-Only Supervised (LORO) · 11.4%</text>
+<line x1="446" y1="612" x2="476" y2="612" stroke="#f85149" stroke-width="2.2" stroke-dasharray="7,4"/>
+<text x="484" y="616" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">Prompt-Only Supervised (RouteLLM, LORO) · 16.6%</text>
+<rect x="804" y="160" width="444" height="536" rx="10" fill="#161b22" stroke="#30363d"/>
+<text x="822" y="186" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700">B. LORO AUDC &amp; Per-Repo Generalization</text>
+<text x="822" y="204" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">Each test repo is completely unseen during Router fit (zero leakage)</text>
+<text x="822" y="230" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Oracle Upper Bound</text>
+<text x="1228" y="230" text-anchor="end" fill="#e3b341" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700">22.12% [4.49, 38.89]</text>
+<rect x="822" y="238" width="406" height="15" rx="4" fill="#1c2128"/>
+<rect x="822" y="238" width="299.4" height="15" rx="4" fill="#e3b341" fill-opacity="0.88"/>
+<text x="822" y="282" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Graph-Prior Lagrangian (Ours)</text>
+<text x="1228" y="282" text-anchor="end" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700">3.15% [0, 17.96]</text>
+<rect x="822" y="290" width="406" height="15" rx="4" fill="#1c2128"/>
+<rect x="822" y="290" width="42.7" height="15" rx="4" fill="#3fb950" fill-opacity="0.88"/>
+<text x="822" y="334" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Repo-Graph + Prompt (Pure)</text>
+<text x="1228" y="334" text-anchor="end" fill="#a371f7" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700">7.37% [0, 33.33]</text>
+<rect x="822" y="342" width="406" height="15" rx="4" fill="#1c2128"/>
+<rect x="822" y="342" width="99.7" height="15" rx="4" fill="#a371f7" fill-opacity="0.88"/>
+<text x="822" y="386" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Graph-Only Supervised</text>
+<text x="1228" y="386" text-anchor="end" fill="#58a6ff" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700">11.42% [0, 33.33]</text>
+<rect x="822" y="394" width="406" height="15" rx="4" fill="#1c2128"/>
+<rect x="822" y="394" width="154.6" height="15" rx="4" fill="#58a6ff" fill-opacity="0.88"/>
+<text x="822" y="438" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">Prompt-Only (RouteLLM)</text>
+<text x="1228" y="438" text-anchor="end" fill="#f85149" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700">16.59% [2.74, 38]</text>
+<rect x="822" y="446" width="406" height="15" rx="4" fill="#1c2128"/>
+<rect x="822" y="446" width="224.5" height="15" rx="4" fill="#f85149" fill-opacity="0.88"/>
+<rect x="822" y="492" width="406" height="186" rx="8" fill="#1c2128" stroke="#30363d"/>
+<text x="834" y="514" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700">Unseen-Repo Fold Breakdown (Resolved: Single / Adaptive / Ours-LORO)</text>
+<text x="834" y="538" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">axios/axios             </text>
+<text x="1216" y="538" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">S:1/3 · A:1/3 · Ours:1/3 ($0.0176)</text>
+<text x="834" y="561" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">immutable-js/immutable-js</text>
+<text x="1216" y="561" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">S:0/2 · A:0/2 · Ours:0/2 ($0.0306)</text>
+<text x="834" y="584" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">vuejs/core              </text>
+<text x="1216" y="584" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">S:0/5 · A:0/5 · Ours:0/5 ($0.0247)</text>
+<text x="834" y="607" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">mrdoob/three.js         </text>
+<text x="1216" y="607" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">S:3/3 · A:1/3 · Ours:1/3 ($0.0386)</text>
+<text x="834" y="630" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">facebook/docusaurus     </text>
+<text x="1216" y="630" text-anchor="end" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5">S:0/5 · A:0/5 · Ours:0/5 ($0.0198)</text>
+<text x="32" y="720" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11">Data: data/benchmarks/icml-step2-swebench-deepseek-flash.json (Verified Gold-Patch Pre-Flight SWE-bench Multilingual JS/TS) · Script: scripts/eval-icml-step2-loro.mjs</text>
+</svg>

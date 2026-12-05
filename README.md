@@ -23,7 +23,7 @@
 
 | 常见多 Agent 编码痛点 | Lemma 的工程解法 | 核心收益 |
 |---|---|---|
-| **小改也走完整编排，协调税比写代码还贵** | **自适应快慢双通路（Fast-Slow Path）**<br>总调度自带只读代码感知工具（零派工零 worktree）；简单单文件改走 `/fast` 单跳直出，预内联任务提及的目标文件并启用快路极简提示，干净 worktree 直接复用 `HEAD` | 消除简单任务的编排与上下文准备开销，请求轮次与耗时较全编排大幅下降 |
+| **小改也走完整编排，协调税比写代码还贵** | **V3 零 Token 路由 + 自适应快慢双通路**<br>内置零 Token 1-hop Ego-Graph + 只读 AST 控制流/定位探针路由器（`route_coding_task` 工具、Git `HEAD + 脏文件` 内存缓存）；`/fast --auto` 联动 `/profile` 档位自动分流，简单单文件预内联目标文件直出并复用 `HEAD` | 消除简单任务的编排开销，10 仓跨语言实证 AUDC 显著超越纯 Prompt 基线 |
 | **执行者"既当运动员又当裁判"，自述掩盖边界 bug** | **剥离自述的客观盲审（Blind Review）**<br>`reviewer: { member, blind: true }` 屏蔽执行者总结，由 [task-workflow.ts](src/task-workflow.ts) 预内联客观 `git_diff` 并 `readonly: true` 直接复用原 worktree（零新建审查副本），一次往返结构化裁决返工 | 消灭虚假通过，显著提升中大型算法/边界任务闭环通过率 |
 | **靠 Prompt 约束“别改测试目录”形同虚设** | **工具层硬契约拦截（API Scope Guardrails）**<br>任务级 `scope: { allow, forbid }` 在工具执行前（`beforeTool`）物理拒绝越界 `write`/`edit`，叠加收尾硬校验与写后即时语法诊断 | 真实多模块压测连续拦截越界篡改并驱动模型自愈（`selfHealed`） |
 | **模型推理中途偷懒提前结束、或死循环卡死** | **Pre-Flight Gate 门禁 + 心跳/死循环熔断（评测 Harness）**<br>交卷前强制校验所有子任务状态、非空 `git_diff`、联合集成落盘与本地语法检查；连续两次同参数报错立即熔断 `LOOP_DETECTED`，活跃流式推理期间心跳延展 | 杜绝提前交卷（`PREMATURE_STOP`）与工具死循环空转 |
@@ -83,7 +83,7 @@ cd pi-agent && npm install && npm start
 |---|---|
 | 引导与诊断 | `/onboarding`（多 Key 轮转池 / 云端托管 / 跨协议桥接） `/doctor` `/profile [economy\|strict\|overnight]` `/setup` `/model`（`Ctrl+L`） |
 | 会话与记忆 | `/clear` `/resume`（`Ctrl+K`） `/new` `/sessions` `/session new\|use\|rename` `/memory [list\|add\|forget\|clear]` `/learn [promote [--sync]]` |
-| 任务与协作 | `/fast [--review] [成员ID\|readonly] <任务>` `/issue <ref> \| batch <refs...>` `/tasks` `/ready` `/jobs` `/task inspect\|resume\|supply\|reassign\|cancel` `/goal` |
+| 任务与协作 | `/fast [--auto] [--review] [成员ID\|readonly] <任务>` `/issue <ref> \| batch <refs...>` `/tasks` `/ready` `/jobs` `/task inspect\|resume\|supply\|reassign\|cancel` `/goal` |
 | 改动与 PR | `/changes` `/diff <ID>` `/apply [ID\|all]` `/pr [<ID> \| sync <PR#>]` `/drop <ID>` `/clean` `/integrate create\|list\|show\|rerun\|repair\|cancel` |
 | 成员与规范 | `/agents` `/agent add\|edit\|enable\|disable\|model\|key` `/tool` `/mcp` `/rules [init\|sync]` `/limits edit` |
 | 快捷操作 | `Enter` 发送 · `Ctrl+J` 换行 · 滚轮/`PgUp`/`PgDn` 翻阅 · `Alt+End` 回最新 · `Ctrl+K` 会话 · `Ctrl+L` 模型 · `Alt+C` 关系树 · `Ctrl+T` 任务面板 · `Ctrl+E` 展开输出 · `Alt+T` 思考块 · `/exit` 干净退屏 |
@@ -176,6 +176,23 @@ cd pi-agent && npm install && npm start
 > 更多技术细节（同分母 Core 演进对比、全系统配置矩阵、四大机制数值明细、上下文与六维工程回归）：[完整评测记录](docs/benchmarks/tiered-coding-evaluation.md) · **能力适用区与模型边界规范**：[capability-boundaries.md](docs/benchmarks/capability-boundaries.md)。
 <!-- BENCH_END -->
 
+### 8. 零 Token 路由实证（公开 SWE-bench 10 仓双语言 `n=51` · `6.63×` 成本梯度）
+
+在 `18` 道 JS/TS + `33` 道 Python 公开 SWE-bench 实例（`102` 条真实 `deepseek-chat` vs `deepseek-reasoner` 双臂轨迹）上，采用与 RouteLLM 对齐的全预算边际性价比分位数扫描，严格比较零 Token 代码图/AST 特征与纯 Prompt 特征的折外（10-Fold LORO）及跨语言 Zero-Shot 迁移效果：
+
+![V3 零 Token AST 与 Ego-Graph 路由评测](docs/assets/bench-icml-step7-v3-ast-probe.png)
+
+| 路由器 | 10-Fold LORO Strict AUDC ↑ | 95% Bootstrap CI | LORO Regret ↓ | 跨语言 Zero-Shot AUDC ↑ (`Py ↔ JS/TS`) |
+|---|---:|:---:|---:|---:|
+| **Oracle Upper Bound** | **46.50%** | `[32.95, 60.22]` | `0.00` | **46.50%** |
+| **V3 Ego+AST-Only (13d)** | **34.38%** | `[23.40, 48.88]` | **12.12** | `23.10%` |
+| **V3 Ego+AST+Prompt (19d)** | `33.02%` | `[21.59, 46.27]` | `13.48` | **28.00%** |
+| **V2 Ego+Prompt (13d)** | `22.89%` | `[13.59, 36.09]` | `23.61` | `19.36%` |
+| **Prompt-Only (RouteLLM, 6d)** | `20.70%` | `[12.46, 34.71]` | `25.80` | `16.83%` |
+
+- **10-Fold 跨仓库泛化**：`V3 Ego+AST-Only` 比 `Prompt-Only` 提升 **`+13.68 AUDC pts`**（配对 Bootstrap 单侧 $p = 0.007$），Regret 减半；对比 `V2 Ego-Only`（`22.20%`）提升 **`+12.18 pts`**（$p < 0.0005$）。
+- **跨语言 Zero-Shot 迁移**：`V3 Ego+AST+Prompt` 达到 `28.00%` vs `Prompt-Only` `16.83%`（**`+11.17 pts`**，$p = 0.0035$）。详情见 [V3 零 Token 路由实证](docs/benchmarks/icml-step7-v3-ast-probe-study.md) 与 [高成本梯度研究记录](docs/benchmarks/icml-step6-cost-contrast-study.md)。
+
 ## 测试与评测
 
 ```bash
@@ -187,7 +204,7 @@ npm run bench:ood -- --manifest <swebench.jsonl> --count 30 --seed 42  # 外部�
 npm run bench:chart        # 扫描 data/benchmarks/ 刷新 SVG 图表与评测档案
 ```
 
-详细数据与评测文档：[能力边界规范](docs/benchmarks/capability-boundaries.md) · [评测规范](docs/benchmarks/evaluation-spec.md) · [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md) · [上下文裁剪记录](docs/benchmarks/initial-context-ablation.md) · [自定义成员说明](docs/custom-agents.md)
+详细数据与评测文档：[能力边界规范](docs/benchmarks/capability-boundaries.md) · [评测规范](docs/benchmarks/evaluation-spec.md) · [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md) · [V3 零 Token 路由实证](docs/benchmarks/icml-step7-v3-ast-probe-study.md) · [上下文裁剪记录](docs/benchmarks/initial-context-ablation.md) · [自定义成员说明](docs/custom-agents.md)
 
 ## 构建与发布（npm · [`lemma-agent`](https://www.npmjs.com/package/lemma-agent)）
 

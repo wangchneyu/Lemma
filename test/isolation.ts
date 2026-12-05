@@ -6,7 +6,8 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openApp } from "../src/app.ts";
 import { applyChange, dropChange } from "../src/change-ops.ts";
-import { codexWorktreeArgs } from "../src/dispatch.ts";
+import { ChangeStore } from "../src/changes.ts";
+import { codexWorktreeArgs, resolveDepBasedOn } from "../src/dispatch.ts";
 import { addWorktree, commitAll, linkIgnoredDirs, removeWorktree, snapshot } from "../src/git.ts";
 import { check, fakeCalls, fauxOrchestrator, testConfig, toolResults } from "./helpers.ts";
 
@@ -229,6 +230,45 @@ await harness.close(context);
 	check(codexWithDir.includes("--add-dir") && codexWithDir.includes(join(subParent, "node_modules")), "Windows Codex 沙盒自动追加 --add-dir 授权主仓库 node_modules");
 	const codexLinux = codexWorktreeArgs("codex", [], ["node_modules"], subParent, "linux");
 	check(codexLinux.length === 0, "非 Windows 平台不注入 --add-dir");
+
+	// ---- 9. resolveDepBasedOn：线性依赖与多分支已集成依赖自动继承 based_on ----
+	const depStore = new ChangeStore(join(subParent, ".dep-changes.json"));
+	depStore.upsert({ id: "c1", agent: "deepseek", callId: "1", task: "t1", root: subParent, subdir: "", path: subParent, branch: "b1", base: "h0", head: "h1", files: [], add: 1, del: 0, status: "pending", createdAt: 1, updatedAt: 1 });
+	depStore.upsert({ id: "c2", agent: "deepseek", callId: "2", task: "t2", root: subParent, subdir: "", path: subParent, branch: "b2", base: "h1", basedOn: "c1", head: "h2", files: [], add: 1, del: 0, status: "pending", createdAt: 2, updatedAt: 2 });
+	depStore.upsert({ id: "c3", agent: "deepseek", callId: "3", task: "t3", root: subParent, subdir: "", path: subParent, branch: "b3", base: "h0", head: "h3", files: [], add: 1, del: 0, status: "pending", createdAt: 3, updatedAt: 3 });
+	const fakeBoard: any = {
+		version: 1,
+		order: ["T1", "T2", "T3", "T4"],
+		tasks: {
+			T1: { id: "T1", status: "done", deps: [], changes: ["c1"] },
+			T2: { id: "T2", status: "done", deps: ["T1"], changes: ["c1", "c2"] },
+			T3: { id: "T3", status: "todo", deps: ["T2"], changes: [] },
+			T4: { id: "T4", status: "done", deps: [], changes: ["c3"] },
+			T5: { id: "T5", status: "todo", deps: ["T1", "T4"], changes: [] },
+		},
+	};
+	check(resolveDepBasedOn(depStore, fakeBoard, "T3") === "c2", "resolveDepBasedOn 在线性链 T1->T2->T3 自动选中末端最新改动 c2");
+	check(resolveDepBasedOn(depStore, fakeBoard, "T5") === undefined, "双并行分支尚未联合集成时返回 undefined（不盲选单侧分支）");
+	depStore.upsert({
+		id: "I_ok",
+		agent: "integration",
+		callId: "i1",
+		task: "int",
+		root: subParent,
+		subdir: "",
+		path: subParent,
+		branch: "int-1",
+		base: "",
+		head: "hi1",
+		files: [],
+		add: 0,
+		del: 0,
+		status: "pending",
+		integration: { id: "I_ok", controllerId: "1", taskId: "1", sources: [{ id: "c1", base: "h0", head: "h1" }, { id: "c3", base: "h0", head: "h3" }], baselineTree: "t0", checks: [], status: "passed", reports: [] },
+		createdAt: 4,
+		updatedAt: 4,
+	});
+	check(resolveDepBasedOn(depStore, fakeBoard, "T5") === "I_ok", "resolveDepBasedOn 在双并行分支已有 passed 联合集成时自动继承集成改动 I_ok");
 }
 
 console.log("\n工作区隔离测试通过 ✅");

@@ -1,6 +1,6 @@
 // 自适应快慢路径测试：干净工作区免 snapshot、总调度只读直查、readonly 免建 worktree、/fast 单跳快路与自动升级。
 import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -68,7 +68,7 @@ try {
 	]);
 	const beforeChanges = app.changes.list().length;
 	await (await app.root.submit({ type: "input", content: "app.ts 里定义了什么？" }, context)).wait(context);
-	check(["list_files", "search_code", "git_diff", "outline_file", "find_symbol"].every((t) => orchTools.includes(t)), "总调度具备 5 个只读代码感知工具");
+	check(["list_files", "search_code", "git_diff", "outline_file", "find_symbol", "route_coding_task"].every((t) => orchTools.includes(t)), "总调度具备 5 个只读代码感知工具与 route_coding_task 路由器");
 	check(!orchTools.includes("write") && !orchTools.includes("edit") && !orchTools.includes("bash"), "总调度仍严格禁止 write/edit/bash 写入工具");
 	check(app.changes.list().length === beforeChanges, "总调度只读直查 0 派工、0 worktree 创建");
 
@@ -141,6 +141,35 @@ try {
 		const g = getWorkflowGuide(topic);
 		check(g.includes(WORKFLOW_GUIDES[topic].title), `工作流指南主题 ${topic} 可正常按需提取`);
 	}
+
+	// 7b. 零 Token route_coding_task 工具调用 + fastDispatch({ autoRoute: true }) 自动升级拦截
+	let routeToolText = "";
+	orch.faux.setResponses([
+		() => fauxAssistantMessage([fauxToolCall("route_coding_task", { task: "把 app.ts 的 version 改成 9", budget_mode: "balanced" }, { id: "rt-1" })], { stopReason: "toolUse" }),
+		(ctx: any) => {
+			routeToolText = String(toolResults(ctx).at(-1)?.text ?? "");
+			return fauxAssistantMessage(fauxText("已完成零 Token 路由评估。"));
+		},
+	]);
+	await (await app.root.submit({ type: "input", content: "评估一下修改 app.ts 的路由策略" }, context)).wait(context);
+	check(routeToolText.includes("[Ego-Graph Zero-Token Route]"), "route_coding_task 工具可在 0 成员调用下输出结构化路由建议");
+
+	mkdirSync(join(repo, "src", "auth"), { recursive: true });
+	mkdirSync(join(repo, "src", "db"), { recursive: true });
+	mkdirSync(join(repo, "test"), { recursive: true });
+	writeFileSync(join(repo, "src", "db", "users.ts"), "export const users = [];\n");
+	writeFileSync(join(repo, "src", "auth", "session.ts"), "import { users } from '../db/users.ts'; export const s = users.length;\n");
+	writeFileSync(join(repo, "test", "auth.test.ts"), "import { s } from '../src/auth/session.ts'; console.log(s);\n");
+	ds.setResponses([]);
+	const autoEsc = await app.fastDispatch(
+		app.root.id,
+		"跨模块重构 src/auth/session.ts 与 src/db/users.ts 的并发事务回滚，禁止破坏兼容性并补充 integration test",
+		{ member: "deepseek", autoRoute: true, budgetMode: "quality" },
+	);
+	check(
+		autoEsc.escalated === true && autoEsc.filesCount === 0 && autoEsc.routing?.route === "full_orchestration",
+		`fastDispatch({ autoRoute: true }) 命中高风险跨模块任务时直接拦截升级且零成员开销 (got route=${autoEsc.routing?.route})`,
+	);
 
 	// 8. 轻量盲审快路（fastDispatch blindReview: true）：独立干净上下文防迎合 + 返工收敛 + block 阻断合并
 	// 注：准备具备 coder(deepseek) + reviewer(codex) 的轻量配置

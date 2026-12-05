@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openApp } from "../src/app.ts";
-import { buildRepoMap } from "../src/repo-map.ts";
+import { buildRepoMap, clearRepoMapCache } from "../src/repo-map.ts";
 import { check, fauxOrchestrator, testConfig, toolResults } from "./helpers.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -199,5 +199,23 @@ const out = await handle.wait(context);
 check(repoMapOut.includes("lib/math.ts") && repoMapOut.includes("export function addNumbers") && repoMapOut.includes("被引用:1"), "总控调用 repo_map 工具真实返回跨文件符号与入度");
 check(repoMapEscapeErr, "repo_map 工具通过 pathRefusal 严格拦截 ../outside 越界查询");
 check(out.status === "done" && repoMapDone && app.changes.list().length === 0, "repo_map 工具全程只读，0 派工、0 worktree 创建");
+
+// ---- 5. RepoMap Commit + 脏工作区 mtime 缓存命中与立即失效验证 ----
+clearRepoMapCache();
+const c1 = buildRepoMap(repo);
+const c2 = buildRepoMap(repo);
+check(c1 === c2, "未变更 Git 仓库连续调用 buildRepoMap() 直接命中内存缓存（返回同一对象）");
+
+writeFileSync(join(repo, "lib", "math.ts"), "export function addNumbers(a: number, b: number): number { return a + b + 1; }\nexport function mulNumbers(a: number, b: number): number { return a * b; }\n");
+const c3 = buildRepoMap(repo);
+check(c3 !== c2 && c3.text.includes("mulNumbers"), "工作区首次改动后缓存立即失效并提取最新符号");
+
+// 同一脏文件再次原地修改（保持相同的 porcelain 状态行 " M lib/math.ts"）也必须立即失效
+writeFileSync(join(repo, "lib", "math.ts"), "export function addNumbers(a: number, b: number): number { return a + b + 200; }\nexport function subNumbersExact(a: number, b: number): number { return a - b; }\n");
+const c4 = buildRepoMap(repo);
+check(c4 !== c3 && c4.text.includes("subNumbersExact"), "同一已修改文件再次原地变更时通过 mtime+size 立即失效缓存");
+
+const c5 = buildRepoMap(repo, { noCache: true });
+check(c5 !== c4, "显式传 noCache:true 时强制绕过缓存重新扫描");
 
 console.log("\n结构化 Repo Map 测试全部通过 ✅");

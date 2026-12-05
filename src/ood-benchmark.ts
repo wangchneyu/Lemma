@@ -16,6 +16,7 @@ import { createMemberTools, memberProvider } from "./api-member.ts";
 import { Board, type BoardState } from "./board.ts";
 import { applyChange } from "./change-ops.ts";
 import { normalizeConfig, type AppConfig } from "./config.ts";
+import { unlinkWorktreeJunctions } from "./git.ts";
 import { resolveOrchestratorKey } from "./models.ts";
 import {
 	analyzeConversationMessages,
@@ -283,31 +284,44 @@ export function prepareOodWorkspace(instance: OodBenchmarkInstance): string {
 		const cacheRoot = join(tmpdir(), "lemma-ood-cache", `${instance.repo.replace("/", "__")}_${(instance.base_commit ?? "head").slice(0, 12)}`);
 		const gitEnv = {
 			...process.env,
-			GIT_CONFIG_COUNT: "2",
+			GIT_CONFIG_COUNT: "3",
 			GIT_CONFIG_KEY_0: "http.proxy",
 			GIT_CONFIG_VALUE_0: "",
 			GIT_CONFIG_KEY_1: "https.proxy",
 			GIT_CONFIG_VALUE_1: "",
+			GIT_CONFIG_KEY_2: "core.longpaths",
+			GIT_CONFIG_VALUE_2: "true",
 		};
-		if (!existsSync(join(cacheRoot, ".git"))) {
+		const cacheValid = existsSync(join(cacheRoot, ".git")) && runGit(cacheRoot, ["rev-parse", "--verify", "HEAD"]).code === 0;
+		if (!cacheValid) {
+			try { rmSync(cacheRoot, { recursive: true, force: true }); } catch {}
 			mkdirSync(cacheRoot, { recursive: true });
 			const remoteUrl = `https://github.com/${instance.repo}.git`;
 			spawnSync("git", ["init", "-q", cacheRoot], { env: gitEnv, windowsHide: true });
 			spawnSync("git", ["-C", cacheRoot, "remote", "add", "origin", remoteUrl], { env: gitEnv, windowsHide: true });
 			const fetchRef = instance.base_commit || "HEAD";
-			const fetched = spawnSync("git", ["-C", cacheRoot, "fetch", "--depth=1", "--quiet", "origin", fetchRef], {
+			let fetched = spawnSync("git", ["-C", cacheRoot, "fetch", "--depth=1", "--quiet", "origin", fetchRef], {
 				env: gitEnv,
 				encoding: "utf8",
 				windowsHide: true,
 				timeout: 120_000,
 			});
 			if (fetched.status !== 0) {
+				fetched = spawnSync("git", ["-C", cacheRoot, "fetch", "--depth=1", "--quiet", "origin", fetchRef], {
+					env: gitEnv,
+					encoding: "utf8",
+					windowsHide: true,
+					timeout: 120_000,
+				});
+			}
+			if (fetched.status !== 0) {
 				rmSync(cacheRoot, { recursive: true, force: true });
 				throw new Error(`拉取远程仓库 ${instance.repo}@${fetchRef} 失败：${fetched.stderr ?? fetched.stdout}`);
 			}
-			spawnSync("git", ["-C", cacheRoot, "checkout", "--force", "--quiet", "FETCH_HEAD"], { env: gitEnv, windowsHide: true });
+			spawnSync("git", ["-C", cacheRoot, "-c", "core.longpaths=true", "checkout", "--force", "--quiet", "FETCH_HEAD"], { env: gitEnv, windowsHide: true });
 		}
-		const clone = spawnSync("git", ["clone", "--no-hardlinks", cacheRoot, root], {
+		const clone = spawnSync("git", ["clone", "-c", "core.longpaths=true", "--no-hardlinks", cacheRoot, root], {
+			env: gitEnv,
 			encoding: "utf8",
 			windowsHide: true,
 			timeout: 60_000,
@@ -318,12 +332,23 @@ export function prepareOodWorkspace(instance: OodBenchmarkInstance): string {
 	} else {
 		throw new Error(`样本 ${instance.instance_id} 的本地仓库路径不存在：${instance.repo_path ?? instance.repo ?? "(未指定)"}`);
 	}
-	if (instance.install_command && !existsSync(join(root, "node_modules"))) {
-		const ins = spawnSync(instance.install_command, { cwd: root, shell: true, encoding: "utf8", timeout: 180_000, windowsHide: true });
+	if (instance.install_command && !existsSync(join(root, "node_modules")) && !existsSync(join(root, ".venv"))) {
+		const insEnv = { ...process.env, UV_LINK_MODE: "copy" };
+		let ins = spawnSync(instance.install_command, { cwd: root, shell: true, encoding: "utf8", timeout: 300_000, windowsHide: true, env: insEnv });
+		if (ins.status !== 0 && /uv-trampoline|os error/i.test(`${ins.stderr ?? ""}${ins.stdout ?? ""}`)) {
+			try { rmSync(join(root, ".venv"), { recursive: true, force: true }); } catch {}
+			ins = spawnSync(instance.install_command, { cwd: root, shell: true, encoding: "utf8", timeout: 300_000, windowsHide: true, env: insEnv });
+		}
 		if (ins.status !== 0) {
 			throw new Error(`安装 OOD 依赖失败（${instance.instance_id}）：${(ins.stderr || ins.stdout || "").slice(-400)}`);
 		}
-		// 恢复 install_command 可能改动的已有 lockfile，避免污染 Diff Minimalism 与后续 git diff
+		if (instance.build_command) {
+			const bld = spawnSync(instance.build_command, { cwd: root, shell: true, encoding: "utf8", timeout: 240_000, windowsHide: true });
+			if (bld.status !== 0) {
+				throw new Error(`预构建 OOD 仓库失败（${instance.instance_id}）：${(bld.stderr || bld.stdout || "").slice(-400)}`);
+			}
+		}
+		// 恢复 install_command/build_command 可能改动的已有文件，避免污染 Diff Minimalism 与后续 git diff
 		runGit(root, ["checkout", "--", "."]);
 	}
 	runGit(root, ["config", "user.name", "lemma-ood-bench"]);
@@ -333,7 +358,17 @@ export function prepareOodWorkspace(instance: OodBenchmarkInstance): string {
 
 /** 统计最终工作区相对 HEAD 的实际增删行数（自动忽略 Lemma 运行期产物），并与 Gold Patch 比较 Diff Minimalism。 */
 export function measureDiffMinimalism(repoDir: string, goldPatch?: string): OodDiffMinimalism {
-	const pathspecs = [".", ":(exclude)worktrees", ":(exclude)node_modules", ":(exclude).lemma*", ":(exclude)*.sqlite*"];
+	const pathspecs = [
+		".",
+		":(exclude)worktrees",
+		":(exclude)node_modules",
+		":(exclude).venv",
+		":(exclude)venv",
+		":(exclude)__pycache__",
+		":(exclude)*.egg-info",
+		":(exclude).lemma*",
+		":(exclude)*.sqlite*",
+	];
 	runGit(repoDir, ["add", "-A", "--", ...pathspecs]);
 	const stat = runGit(repoDir, ["diff", "--cached", "--numstat", "HEAD", "--", ...pathspecs]);
 	let actualLines = 0;
@@ -360,10 +395,10 @@ function runTestSpec(repoDir: string, spec: string): boolean {
 	if (!trimmed) return true;
 	const tokens = trimmed.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)?.map((t) => t.replace(/^["']|["']$/g, "")) ?? [];
 	const hasShellMeta = /[|;&><$`]/.test(trimmed);
-	const winCmdShim = process.platform === "win32" && /^(npm|npx|pnpm|yarn)$/i.test(tokens[0] ?? "");
+	const winCmdShim = process.platform === "win32" && /^(npm|npx|pnpm|yarn|corepack|uv)$/i.test(tokens[0] ?? "");
 	const res = !hasShellMeta && !winCmdShim && tokens.length > 0
-		? spawnSync(tokens[0]!, tokens.slice(1), { cwd: repoDir, encoding: "utf8", timeout: 90_000, windowsHide: true })
-		: spawnSync(trimmed, { cwd: repoDir, shell: true, encoding: "utf8", timeout: 90_000, windowsHide: true });
+		? spawnSync(tokens[0]!, tokens.slice(1), { cwd: repoDir, encoding: "utf8", timeout: 180_000, windowsHide: true })
+		: spawnSync(trimmed, { cwd: repoDir, shell: true, encoding: "utf8", timeout: 180_000, windowsHide: true });
 	return res.status === 0;
 }
 
@@ -476,6 +511,37 @@ function summarizeArm(arm: OodArm, runs: readonly OodRunResult[]): OodArmSummary
 	};
 }
 
+/** 根据累计样本结果汇总并构造完整 OOD 报告。 */
+export function buildOodReport(
+	runs: readonly OodRunResult[],
+	options: {
+		arms: readonly OodArm[];
+		seed?: number;
+		sampleCount: number;
+		budgetOverride?: Partial<OodRunBudget>;
+	},
+): OodBenchmarkReport {
+	const armSummaries: Record<string, OodArmSummary> = {};
+	for (const arm of options.arms) {
+		armSummaries[arm] = summarizeArm(arm, runs.filter((r) => r.arm === arm));
+	}
+	const singleSummary = armSummaries["single"];
+	const lemmaSummary = armSummaries["lemma-adaptive"];
+	const netGainVsSingle = singleSummary && lemmaSummary
+		? Number((lemmaSummary.resolvedRate - singleSummary.resolvedRate).toFixed(4))
+		: null;
+
+	return {
+		seed: options.seed ?? 42,
+		sampleCount: options.sampleCount,
+		budget: { ...DEFAULT_OOD_BUDGET[2], ...options.budgetOverride },
+		frozenPromptPolicy: "verbatim-no-tuning",
+		arms: armSummaries,
+		netGainVsSingle,
+		runs: [...runs],
+	};
+}
+
 /** 对抽样后的 OOD 样本执行单 Agent 与 Lemma 等预算对比评测。 */
 export async function runOodBenchmark(options: {
 	base: AppConfig;
@@ -488,12 +554,17 @@ export async function runOodBenchmark(options: {
 	simulated?: boolean;
 	seed?: number;
 	budgetOverride?: Partial<OodRunBudget>;
+	initialRuns?: readonly OodRunResult[];
 	signal?: AbortSignal;
-	onProgress?: (run: OodRunResult, index: number, total: number) => void;
+	onProgress?: (run: OodRunResult, index: number, total: number, report: OodBenchmarkReport) => void;
 }): Promise<OodBenchmarkReport> {
 	const arms = options.arms?.length ? options.arms : (["single", "lemma-adaptive"] as const);
 	const simulated = options.simulated ?? false;
-	const runs: OodRunResult[] = [];
+	const targetIds = new Set(options.instances.map((i) => i.instance_id));
+	const runs: OodRunResult[] = (options.initialRuns ?? []).filter(
+		(r) => targetIds.has(r.instanceId) && arms.includes(r.arm) && r.usage !== null,
+	);
+	const completedKeys = new Set(runs.map((r) => `${r.instanceId}::${r.arm}`));
 	const seenScopeIds = new Set<string>();
 	const keyEnv = options.base.orchestrator.apiKeyEnv?.[0] ?? "DEEPSEEK_API_KEY";
 	const prevKeyVal = process.env[keyEnv];
@@ -509,6 +580,9 @@ export async function runOodBenchmark(options: {
 		const budget: OodRunBudget = { ...DEFAULT_OOD_BUDGET[tier], ...options.budgetOverride };
 
 		for (const arm of arms) {
+			if (completedKeys.has(`${instance.instance_id}::${arm}`)) {
+				continue;
+			}
 			const repo = prepareOodWorkspace(instance);
 			let app: Awaited<ReturnType<typeof openApp>> | undefined;
 			const started = performance.now();
@@ -598,7 +672,23 @@ export async function runOodBenchmark(options: {
 						apiKeyEnv: [keyEnv],
 						tools,
 						bash,
-						bashAllow: bash === "off" ? [] : ["node", "npm", "npx", "pnpm", "yarn", "python", "pytest"],
+						bashAllow: bash === "off"
+							? []
+							: [
+									"node",
+									"npm",
+									"npx",
+									"pnpm",
+									"yarn",
+									"python",
+									"pytest",
+									"py",
+									"uv",
+									".venv\\Scripts\\python.exe",
+									".venv/Scripts/python.exe",
+									".venv\\Scripts\\pytest.exe",
+									".venv/Scripts/pytest.exe",
+								],
 						maxTurns: Math.max(budget.maxRequests, 20),
 						maxTokens: 12_288,
 					},
@@ -693,6 +783,13 @@ export async function runOodBenchmark(options: {
 				}
 
 				await Promise.all(pending);
+				// 在测试验收与 diff 统计前拆除所有残留孤立 worktree（先解绑 Windows NTFS junction 再删除目录，避免 Jest/Vitest Haste Map 误扫）
+				const worktreesDir = join(repo, "worktrees");
+				if (existsSync(worktreesDir)) {
+					unlinkWorktreeJunctions(worktreesDir);
+					try { rmSync(worktreesDir, { recursive: true, force: true }); } catch {}
+					runGit(repo, ["worktree", "prune"]);
+				}
 				const diffMinimalism = measureDiffMinimalism(repo, instance.gold_patch);
 				const verify = runOodVerification(repo, instance);
 				if (verify.applyPatchError && !error) error = verify.applyPatchError;
@@ -777,9 +874,28 @@ export async function runOodBenchmark(options: {
 					...(failureAttribution ? { failureAttribution } : {}),
 					...(error ? { error } : {}),
 				});
-				options.onProgress?.(runs.at(-1)!, runs.length, options.instances.length * arms.length);
+				const partialReport = buildOodReport(runs, {
+					arms,
+					seed: options.seed,
+					sampleCount: options.instances.length,
+					budgetOverride: options.budgetOverride,
+				});
+				options.onProgress?.(runs.at(-1)!, runs.length, options.instances.length * arms.length, partialReport);
 			} catch (err) {
 				await Promise.allSettled(pending);
+				const validObs = observations.filter((u) => u.totalTokens > 0);
+				const partialUsage = validObs.length
+					? validObs.reduce(
+							(acc, v) => ({
+								input: acc.input + v.input,
+								output: acc.output + v.output,
+								cacheRead: acc.cacheRead + v.cacheRead,
+								cacheWrite: acc.cacheWrite + v.cacheWrite,
+								totalTokens: acc.totalTokens + v.totalTokens,
+							}),
+							{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+						)
+					: null;
 				runs.push({
 					instanceId: instance.instance_id,
 					repo: instance.repo ?? instance.repo_path ?? "local",
@@ -795,12 +911,18 @@ export async function runOodBenchmark(options: {
 					diffMinimalism: { actualLines: 0, goldLines: null, minimalismRatio: null },
 					durationMs: Math.round(performance.now() - started),
 					requests,
-					usage: null,
+					usage: partialUsage,
 					promptVerbatim: buildOodTaskPrompt(instance),
 					failureAttribution: "LOOP_OR_TIMEOUT",
 					error: err instanceof Error ? err.message : String(err),
 				});
-				options.onProgress?.(runs.at(-1)!, runs.length, options.instances.length * arms.length);
+				const partialReport = buildOodReport(runs, {
+					arms,
+					seed: options.seed,
+					sampleCount: options.instances.length,
+					budgetOverride: options.budgetOverride,
+				});
+				options.onProgress?.(runs.at(-1)!, runs.length, options.instances.length * arms.length, partialReport);
 			} finally {
 				clearTimeout(timer);
 				options.signal?.removeEventListener("abort", onParentAbort);
@@ -814,25 +936,12 @@ export async function runOodBenchmark(options: {
 		else process.env[keyEnv] = prevKeyVal;
 	}
 
-	const armSummaries: Record<string, OodArmSummary> = {};
-	for (const arm of arms) {
-		armSummaries[arm] = summarizeArm(arm, runs.filter((r) => r.arm === arm));
-	}
-	const singleSummary = armSummaries["single"];
-	const lemmaSummary = armSummaries["lemma-adaptive"];
-	const netGainVsSingle = singleSummary && lemmaSummary
-		? Number((lemmaSummary.resolvedRate - singleSummary.resolvedRate).toFixed(4))
-		: null;
-
-	return {
-		seed: options.seed ?? 42,
+	return buildOodReport(runs, {
+		arms,
+		seed: options.seed,
 		sampleCount: options.instances.length,
-		budget: { ...DEFAULT_OOD_BUDGET[2], ...options.budgetOverride },
-		frozenPromptPolicy: "verbatim-no-tuning",
-		arms: armSummaries,
-		netGainVsSingle,
-		runs,
-	};
+		budgetOverride: options.budgetOverride,
+	});
 }
 
 /** 渲染 Markdown 格式的外部盲测评估报告。 */

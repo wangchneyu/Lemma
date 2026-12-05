@@ -52,6 +52,48 @@ export function codexWorktreeArgs(
 	return added.length ? [...extraArgs, ...added] : extraArgs;
 }
 
+function resolveDepChangesForTask(changes: ChangeStore, board: BoardState | undefined, taskId: string | undefined): string[] {
+	const task = taskId ? board?.tasks[taskId] : undefined;
+	if (!task?.deps?.length) return [];
+	const upstreamIds: string[] = [];
+	for (const depId of task.deps) {
+		const dep = board?.tasks[depId];
+		if (!dep || dep.status !== "done") continue;
+		for (const cid of dep.changes) upstreamIds.push(cid);
+	}
+	const active = [...new Set(upstreamIds)].filter((id) => {
+		const record = changes.get(id);
+		return !!record && record.status !== "dropped";
+	});
+	const hasDescendant = (ancestorId: string): boolean => active.some((id) => {
+		if (id === ancestorId) return false;
+		const seen = new Set<string>();
+		let cur = changes.get(id)?.basedOn;
+		while (cur && !seen.has(cur)) {
+			if (cur === ancestorId) return true;
+			seen.add(cur);
+			cur = changes.get(cur)?.basedOn;
+		}
+		return false;
+	});
+	return active.filter((id) => !hasDescendant(id));
+}
+
+/** 当手动 ask_* 传了 task_id 但省略 based_on 时，自动从已完成的上游依赖（或已通过的联合集成）继承工作区基线 */
+export function resolveDepBasedOn(changes: ChangeStore, board: BoardState | undefined, taskId: string | undefined): string | undefined {
+	const surviving = resolveDepChangesForTask(changes, board, taskId);
+	if (!surviving.length) return undefined;
+	if (surviving.length === 1) return surviving[0];
+	const neededHeads = new Map(surviving.map((id) => [id, changes.get(id)?.head]));
+	const matching = changes.list().findLast((ch) => {
+		if (ch.status === "dropped" || ch.integration?.status !== "passed") return false;
+		const sources = ch.integration.sources ?? [];
+		const bySourceId = new Map(sources.map((s) => [s.id, s.head]));
+		return [...neededHeads.entries()].every(([id, head]) => head && bySourceId.get(id) === head);
+	});
+	return matching?.id;
+}
+
 function inlineReferencedFiles(cwd: string, task: string, maxTotalChars = 8000): string | undefined {
 	const matches = [...new Set(task.match(/(?<![A-Za-z0-9_.-])[\w./-]+\.(?:[tj]sx?|mjs|cjs|json|css|html|md|py)(?![A-Za-z0-9_.-])/g) ?? [])].slice(0, 3);
 	if (!matches.length) return undefined;
@@ -401,13 +443,27 @@ export async function runDispatch(kind: AgentKind, command: string[], deps: Disp
 			if (!change) {
 				let base: string;
 				let basedOn: string | undefined;
-				if (args.based_on) {
-					const from = changes.get(args.based_on);
-					if (!from || from.status === "dropped") return fail(`找不到可用的改动 ${args.based_on}。`);
+				let autoInherited = false;
+				let effectiveBasedOn = args.based_on;
+				if (!effectiveBasedOn && args.task_id) {
+					const inherited = await io.commit(async (tx) => resolveDepBasedOn(changes, (await tx.doc(Board)) as BoardState, args.task_id));
+					if (inherited) {
+						const cand = changes.get(inherited);
+						const sameRepoCand = cand && (process.platform === "win32" ? resolve(cand.root).toLowerCase() === resolve(root).toLowerCase() : resolve(cand.root) === resolve(root));
+						if (sameRepoCand && cand.status !== "dropped") {
+							effectiveBasedOn = inherited;
+							autoInherited = true;
+						}
+					}
+				}
+				if (effectiveBasedOn) {
+					const from = changes.get(effectiveBasedOn);
+					if (!from || from.status === "dropped") return fail(`找不到可用的改动 ${effectiveBasedOn}。`);
 					const sameRepo = process.platform === "win32" ? resolve(from.root).toLowerCase() === resolve(root).toLowerCase() : resolve(from.root) === resolve(root);
-					if (!sameRepo) return fail(`改动 ${args.based_on} 属于另一个仓库（${from.root}）。`);
+					if (!sameRepo) return fail(`改动 ${effectiveBasedOn} 属于另一个仓库（${from.root}）。`);
 					base = from.head;
 					basedOn = from.id;
+					if (autoInherited) io.output(`ℹ 自动继承上游任务改动 #${from.id} 作为 worktree 基线\n`);
 				} else {
 					base = await snapshot(root);
 				}

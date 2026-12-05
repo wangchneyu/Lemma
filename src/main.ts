@@ -59,7 +59,7 @@ import { SessionCatalog } from "./sessions.ts";
 import { findRepoRoot, initProjectConfig, ProjectCatalog, projectIdForPath, resolveStartupWorkspace } from "./projects.ts";
 import { liveDigest, storedDigest } from "./digest.ts";
 import { formatDoctorReport, runDoctorCheck } from "./doctor.ts";
-import { applyWorkflowProfile, isWorkflowProfileId, WORKFLOW_PROFILES } from "./profiles.ts";
+import { applyWorkflowProfile, isWorkflowProfileId, profileToRoutingBudgetMode, WORKFLOW_PROFILES } from "./profiles.ts";
 
 const APP_VERSION = (() => {
 	try { return String(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version ?? "1.1.4"); }
@@ -80,7 +80,10 @@ const configEq = argv.find((a) => a.startsWith("--config="))?.slice(9);
 const configFlagIdx = argv.indexOf("--config");
 const configValIdx = configFlagIdx >= 0 && argv[configFlagIdx + 1] && !argv[configFlagIdx + 1]!.startsWith("-") ? configFlagIdx + 1 : -1;
 const configArg = configEq || (configValIdx >= 0 ? argv[configValIdx] : undefined);
-const projectArg = argv.find((a) => a.startsWith("--project="))?.slice(10);
+const projectEq = argv.find((a) => a.startsWith("--project="))?.slice(10);
+const projectFlagIdx = argv.indexOf("--project");
+const projectValIdx = projectFlagIdx >= 0 && argv[projectFlagIdx + 1] && !argv[projectFlagIdx + 1]!.startsWith("-") ? projectFlagIdx + 1 : -1;
+const projectArg = projectEq || (projectValIdx >= 0 ? argv[projectValIdx] : undefined);
 const projectCatalog = new ProjectCatalog();
 const startup = resolveStartupWorkspace({
 	envConfigPath: configArg || process.env.PI_AGENT_CONFIG,
@@ -94,7 +97,11 @@ const resumeEq = argv.find((a) => a.startsWith("--resume="))?.slice(9);
 const resumeFlagIdx = argv.indexOf("--resume");
 const resumeValIdx = resumeFlagIdx >= 0 && argv[resumeFlagIdx + 1] && !argv[resumeFlagIdx + 1]!.startsWith("-") ? resumeFlagIdx + 1 : -1;
 const resumeArg = resumeEq || (resumeValIdx >= 0 ? argv[resumeValIdx] : undefined);
-let sessionId = resumeArg ?? argv.find((a) => a.startsWith("--session="))?.slice(10) ?? sessionCatalog.selected();
+const sessionEq = argv.find((a) => a.startsWith("--session="))?.slice(10);
+const sessionFlagIdx = argv.indexOf("--session");
+const sessionValIdx = sessionFlagIdx >= 0 && argv[sessionFlagIdx + 1] && !argv[sessionFlagIdx + 1]!.startsWith("-") ? sessionFlagIdx + 1 : -1;
+const sessionArg = sessionEq || (sessionValIdx >= 0 ? argv[sessionValIdx] : undefined);
+let sessionId = resumeArg ?? sessionArg ?? sessionCatalog.selected();
 if (sessionId !== "default" && !sessionCatalog.list().some((s) => s.id === sessionId)) sessionCatalog.create(sessionId);
 const profileEq = argv.find((a) => a.startsWith("--profile="))?.slice(10);
 const profileFlagIdx = argv.indexOf("--profile");
@@ -696,13 +703,14 @@ async function command(line: string): Promise<boolean> {
 	if (/^\/fast(?:\s|$)/.test(line)) {
 		const rest = line.slice(5).trim();
 		if (!rest) {
-			log(c.dim("用法：/fast [--review] [成员ID|readonly] <单文件任务说明>（跳过总调度首尾往返，直通首选编码成员；加 --review 在交付前触发 1 次干净上下文盲审）"));
+			log(c.dim("用法：/fast [--auto] [--review] [成员ID|readonly] <单文件任务说明>（跳过总调度首尾往返直通成员；--auto 启用 V3 零 Token 图+AST 风险分流；--review 触发 1 次干净上下文盲审）"));
 			return true;
 		}
 		if (terminalConversation && String(terminalConversation.id) !== String(root.id)) throw new Error("请先 /main 返回总控再使用 /fast。");
 		const tokens = rest.split(/\s+/);
 		const blindReview = tokens.includes("--review");
-		const cleanRest = tokens.filter((t) => t !== "--review").join(" ").trim();
+		const autoRoute = tokens.includes("--auto");
+		const cleanRest = tokens.filter((t) => t !== "--review" && t !== "--auto").join(" ").trim();
 		const firstSpace = cleanRest.search(/\s/);
 		const firstToken = firstSpace === -1 ? cleanRest : cleanRest.slice(0, firstSpace);
 		const afterFirst = firstSpace === -1 ? "" : cleanRest.slice(firstSpace).trim();
@@ -716,15 +724,22 @@ async function command(line: string): Promise<boolean> {
 			member = firstToken;
 			taskText = afterFirst;
 		}
-		log(c.dim(`⚡ 单跳快路启动${readonly ? "（只读免隔离）" : blindReview ? "（含轻量独立盲审）" : ""}${member ? ` · 成员 ${member}` : ""}…`));
+		const budgetMode = profileToRoutingBudgetMode(config.profile);
+		log(c.dim(`⚡ 单跳快路启动${readonly ? "（只读免隔离）" : autoRoute ? `（V3 自动路由 · ${budgetMode}）` : blindReview ? "（含轻量独立盲审）" : ""}${member ? ` · 成员 ${member}` : ""}…`));
 		const outcome = await app.fastDispatch(root.id, taskText, {
 			member,
 			readonly,
 			blindReview: blindReview && !readonly,
+			autoRoute: autoRoute && !readonly,
+			budgetMode,
 			onOutput: (chunk) => {
 				for (const ln of chunk.split(/\r?\n/)) if (ln.trim()) log(c.dim(`  ${ln}`));
 			},
 		});
+		if (outcome.routing) {
+			const r = outcome.routing;
+			log(c.dim(`🧭 [V3 路由=${r.route}] risk=${r.complexityScore.toFixed(2)} (branch=${r.astProbe.probeCyclomaticDensity.toFixed(2)}, nesting=${r.astProbe.probeMaxNestingNorm.toFixed(2)}) · ${r.reasons[0] ?? ""}`));
+		}
 		log(outcome.result.isError ? c.red(outcome.result.text) : outcome.result.text);
 		if (outcome.blindReview) {
 			const br = outcome.blindReview;
@@ -1624,7 +1639,7 @@ const prSyncFlagIdx = argv.indexOf("--pr-sync");
 const prSyncValIdx = prSyncFlagIdx >= 0 && argv[prSyncFlagIdx + 1] && !argv[prSyncFlagIdx + 1]!.startsWith("-") ? prSyncFlagIdx + 1 : -1;
 const prSyncArg = prSyncEq || (prSyncValIdx >= 0 ? argv[prSyncValIdx] : undefined);
 const oneShot = argv
-	.filter((a, idx) => !a.startsWith("--") && idx !== configValIdx && idx !== resumeValIdx && idx !== issueValIdx && idx !== issuesValIdx && idx !== prSyncValIdx && idx !== profileValIdx)
+	.filter((a, idx) => !a.startsWith("--") && idx !== configValIdx && idx !== projectValIdx && idx !== resumeValIdx && idx !== sessionValIdx && idx !== issueValIdx && idx !== issuesValIdx && idx !== prSyncValIdx && idx !== profileValIdx)
 	.join(" ")
 	.trim();
 if (issuesArg) {

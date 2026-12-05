@@ -143,7 +143,10 @@ try {
 		test_patch: testPatch,
 		expected_changed_files: ["src/calc.js"],
 		fail_to_pass: ["node --test test/hidden_upper.test.js"],
-		pass_to_pass: ["node --test test/existing.test.js"],
+		pass_to_pass: [
+			"node --test test/existing.test.js",
+			'node -e "import(\'node:fs\').then(fs=>{if(fs.existsSync(\'worktrees\'))process.exit(1)})"',
+		],
 	};
 	assert.equal(buildOodTaskPrompt(realInstance), rawProblem, "Prompt 策略严格冻结为原题文本，无额外微调指令");
 
@@ -190,7 +193,7 @@ try {
 	const lemmaRun = report.runs.find((r) => r.arm === "lemma-adaptive")!;
 	assert.equal(singleRun.resolved, false, "single 破坏既有下界测试后判定未解决");
 	assert.equal(singleRun.passToPassFailed, 1, "single 回归破坏 pass_to_pass 计数为 1");
-	assert.equal(singleRun.regressionRate, 1, "single Regression Rate = 1.0");
+	assert.equal(singleRun.regressionRate, 0.5, "single Regression Rate = 0.5 (1/2)");
 	assert.ok(singleRun.failureAttribution, "未通过样本生成标准七维失败归因");
 
 	assert.equal(lemmaRun.resolved, true, "lemma-adaptive 同时通过 fail_to_pass 与 pass_to_pass");
