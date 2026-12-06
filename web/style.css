@@ -5785,3 +5785,101 @@ pre {
 .topo-event.ev-monitor text {
 	fill: var(--lead);
 }
+.wb-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+	gap: 12px;
+}
+.wb-item {
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	background: var(--panel-2);
+	padding: 12px 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.wb-item-wide {
+	grid-column: 1 / -1;
+}
+.wb-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.wb-kind {
+	font: 600 12.5px/1.2 var(--font-display);
+	color: var(--ink);
+}
+.wb-badges {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+}
+.wb-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 7px;
+	border-radius: 999px;
+	font: 600 11px/1.4 var(--font-mono);
+	border: 1px solid var(--line);
+	background: var(--panel);
+	color: var(--ink-2);
+}
+.wb-badge[data-tone="ok"] {
+	color: var(--ok);
+	border-color: color-mix(in srgb, var(--ok) 45%, var(--line));
+	background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+.wb-badge[data-tone="warn"] {
+	color: var(--lead);
+	border-color: color-mix(in srgb, var(--lead) 45%, var(--line));
+	background: color-mix(in srgb, var(--lead) 12%, transparent);
+}
+.wb-badge[data-tone="bad"] {
+	color: var(--danger);
+	border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+	background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.wb-badge[data-tone="info"] {
+	color: var(--run);
+	border-color: color-mix(in srgb, var(--run) 45%, var(--line));
+	background: color-mix(in srgb, var(--run) 12%, transparent);
+}
+.wb-badge[data-tone="muted"] {
+	color: var(--muted);
+}
+.wb-task,
+.wb-evidence {
+	margin: 0;
+	font-size: 12.5px;
+	line-height: 1.45;
+	color: var(--ink-2);
+}
+.wb-meta {
+	font-size: 11.5px;
+	color: var(--muted);
+}
+.wb-table-wrap {
+	overflow-x: auto;
+}
+.wb-race-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 12px;
+}
+.wb-race-table th,
+.wb-race-table td {
+	padding: 5px 6px;
+	border-top: 1px solid var(--line);
+	text-align: left;
+	white-space: nowrap;
+}
+.wb-race-table thead th {
+	border-top: none;
+	color: var(--muted);
+	font-weight: 500;
+}

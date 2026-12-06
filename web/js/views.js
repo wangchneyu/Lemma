@@ -146,6 +146,75 @@ function segBar(parts) {
 		.join("")}</div>`;
 }
 
+function renderWorkbenchDeckHtml(cards) {
+	return cards.slice(0, 6).map((card) => {
+		if (card.kind === "race") {
+			const winner = (card.candidates ?? []).find((c) => card.winnerChangeId && c.changeId === card.winnerChangeId);
+			const rows = (card.candidates ?? []).map((cand, idx) => {
+				const isWin = winner && cand.changeId === winner.changeId && cand.index === winner.index;
+				const status = isWin ? "WINNER" : cand.dropped ? "DROPPED" : cand.isError ? "ERROR" : "LOSER";
+				const tone = isWin ? "ok" : cand.isError ? "bad" : "muted";
+				const checkStr = cand.checksConfigured ? (cand.verificationPassed ? "PASS" : "FAIL") : "NONE";
+				const checkTone = cand.checksConfigured ? (cand.verificationPassed ? "ok" : "bad") : "muted";
+				const changeCell = cand.changeId ? changeLink(cand.changeId) : `<span class="muted">-</span>`;
+				const costCell = cand.costUsd !== undefined ? `$${Number(cand.costUsd).toFixed(4)}` : "-";
+				return `<tr>
+					<td>#${idx + 1}</td>
+					<td><span class="wb-badge" data-tone="${tone}">${esc(status)}</span></td>
+					<td>${changeCell}</td>
+					<td class="mono">${esc(cand.member)}${cand.model ? `<span class="muted">(${esc(cand.model)})</span>` : ""}</td>
+					<td><span class="wb-badge" data-tone="${checkTone}">${esc(checkStr)}</span></td>
+					<td class="mono">${cand.filesCount}f +${cand.add}/-${cand.del}</td>
+					<td class="mono">${esc(costCell)}</td>
+				</tr>`;
+			}).join("");
+			return `<article class="wb-item wb-item-wide">
+				<div class="wb-head">
+					<span class="wb-kind">并行 Best-of-N 竞速</span>
+					<div class="wb-badges">
+						<span class="wb-badge" data-tone="${winner ? "ok" : "warn"}">${winner ? `胜出 #${esc(winner.changeId)}` : "未产生通过候选"}</span>
+						${card.droppedIds?.length ? `<span class="wb-badge" data-tone="muted">已清理 ${card.droppedIds.length} 路</span>` : ""}
+					</div>
+				</div>
+				${card.task ? `<p class="wb-task">${esc(short(card.task, 110))}</p>` : ""}
+				<div class="wb-table-wrap"><table class="wb-race-table"><thead><tr><th>排名</th><th>状态</th><th>改动</th><th>成员/模型</th><th>验收</th><th>Diff</th><th>花费</th></tr></thead><tbody>${rows}</tbody></table></div>
+			</article>`;
+		}
+		if (card.kind === "blind_review") {
+			const sameFamily = Boolean(card.sameModelFamily || /同源/.test(card.evidence ?? ""));
+			const probe = Boolean(card.probeTriggered || /反例/.test(card.evidence ?? ""));
+			const verdictTone = card.verdict === "accept" ? "ok" : card.verdict === "block" ? "bad" : card.verdict === "skipped" ? "muted" : "warn";
+			const verdictText = card.verdict === "accept" ? "PASS" : card.verdict === "block" ? "BLOCK" : card.verdict === "skipped" ? "SKIPPED" : "REWORK";
+			return `<article class="wb-item">
+				<div class="wb-head">
+					<span class="wb-kind">黑盒盲审</span>
+					<div class="wb-badges">
+						<span class="wb-badge" data-tone="${verdictTone}">${verdictText}</span>
+						<span class="wb-badge" data-tone="${sameFamily ? "warn" : "info"}">${sameFamily ? "同源对抗" : "异构独立"}</span>
+						${probe ? `<span class="wb-badge" data-tone="info">可执行反例</span>` : ""}
+					</div>
+				</div>
+				<div class="wb-meta mono">审校=${esc(card.member)} · 返工 ${Number(card.reworks ?? 0)} 次${card.changeId ? ` · ${changeLink(card.changeId)}` : ""}</div>
+				<p class="wb-evidence">${esc(short(card.evidence ?? "", 180))}</p>
+			</article>`;
+		}
+		const routeTone = card.route === "full_orchestration" ? "warn" : card.route === "fast_path_blind_review" ? "info" : "ok";
+		const astText = card.astProbe ? ` · AST(branch=${Number(card.astProbe.cyclomaticDensity ?? 0).toFixed(2)}, nesting=${Number(card.astProbe.maxNestingNorm ?? 0).toFixed(2)})` : "";
+		return `<article class="wb-item">
+			<div class="wb-head">
+				<span class="wb-kind">V3 零 Token 路由</span>
+				<div class="wb-badges">
+					<span class="wb-badge" data-tone="${routeTone}">${esc(card.route)}</span>
+					<span class="wb-badge" data-tone="muted">${esc(card.budgetMode ?? "balanced")}</span>
+				</div>
+			</div>
+			${card.task ? `<p class="wb-task">${esc(short(card.task, 110))}</p>` : ""}
+			<div class="wb-meta mono">score=${Number(card.complexityScore ?? 0).toFixed(3)}${astText}</div>
+			<p class="wb-evidence">${esc(short((card.reasons ?? []).join("；") || "无额外风险信号", 160))}</p>
+		</article>`;
+	}).join("");
+}
+
 function overview() {
 	let root;
 	let sankey;
@@ -200,8 +269,13 @@ function overview() {
 			onboardBanner.hidden = true;
 			onboardBanner.innerHTML = `<header class="card-head"><div class="card-heading"><h2 class="card-title">首次配置引导 · 接入模型与本地代理网关</h2><div class="card-sub">尚未配置总控模型密钥，可一键导入 DeepSeek/Anthropic/OpenAI 多 Key 轮转池、Cloud Relay 或本机已有方案。</div></div><button type="button" class="primary-btn" data-open-onboard="1">立即向导配置</button></header>`;
 			onboardBanner.querySelector("[data-open-onboard]").addEventListener("click", () => openOnboardingWizard(store.state));
+			const wbSection = el("section", "card wb-deck");
+			wbSection.dataset.n = "workbench";
+			wbSection.hidden = true;
+			wbSection.innerHTML = `<header class="card-head"><div class="card-heading"><h2 class="card-title">多智能体协作决策流</h2><div class="card-sub" data-n="wbSub">V3 零 Token 路由 · 并行 Best-of-N 竞速 · 黑盒反例盲审</div></div></header><div class="card-body wb-grid" data-n="wbGrid"></div>`;
 			root.prepend(strip);
 			root.prepend(onboardBanner);
+			root.append(wbSection);
 			root.append(routes);
 			const act = el("section", "card act-card");
 			act.innerHTML = `<header class="card-head"><div class="card-heading"><h2 class="card-title">派工活动</h2><div class="card-sub" data-n="actSum"></div></div><div class="act-legend" data-n="actLegend"></div></header><div class="card-body" data-n="act"></div>`;
@@ -209,7 +283,7 @@ function overview() {
 			// 路由图占满窗口剩下的高度（给下面的活动图留出位置）
 			const fit = () => {
 				const top = body.getBoundingClientRect().top + (root.closest(".content")?.scrollTop ?? 0);
-				sankey.height = Math.round(window.innerHeight - top - 64 - act.offsetHeight - 18);
+				sankey.height = Math.max(220, Math.round(window.innerHeight - top - 64 - act.offsetHeight - 18));
 			};
 			this.fit = () => {
 				fit();
@@ -232,13 +306,28 @@ function overview() {
 			const strip = q("strip");
 			const wasHidden = strip?.hidden;
 			this.strip(strip);
-			// 执行条出现 / 消失会改变路由图可用的高度
-			if (strip && wasHidden !== strip.hidden) this.fit?.();
-			if (kind === "job-output") return;
+			const wb = q("workbench");
+			const wbWasHidden = wb?.hidden;
+			if (kind === "workbench" || kind === "snapshot" || kind === "all" || kind === "changes") this.workbench();
+			// 执行条或协作决策流出现 / 消失会改变路由图可用的高度
+			if ((strip && wasHidden !== strip.hidden) || (wb && wbWasHidden !== wb.hidden)) this.fit?.();
+			if (kind === "job-output" || kind === "workbench") return;
 			// 按次数看时，计时刷新不改变流向，跳过；按耗时看时每秒更新带子宽度
 			if (kind !== "tick" || sankey.metric === "time") sankey.render();
 			this.routeSummary();
 			if (kind !== "tick" && kind !== "live") this.activity();
+		},
+		workbench() {
+			const box = root.querySelector('[data-n="workbench"]');
+			const grid = root.querySelector('[data-n="wbGrid"]');
+			if (!box || !grid) return;
+			const cards = store.workbench?.cards ?? [];
+			box.hidden = !cards.length;
+			if (!cards.length) {
+				grid.innerHTML = "";
+				return;
+			}
+			grid.innerHTML = renderWorkbenchDeckHtml(cards);
 		},
 		/** 派工活动：和路由图同一个时间范围；按成员着色的堆叠柱 */
 		activity() {

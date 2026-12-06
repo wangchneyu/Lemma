@@ -2,6 +2,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, EntryRecord } from "@earendil-works/pi-durable";
 import { JOB_REPORT_ENTRY } from "./jobs.ts";
+import { formatRaceCard, formatRouteCard } from "./workbench-cards.ts";
 
 const c = {
 	dim: (s: string) => `\x1b[2m${s}\x1b[0m`,
@@ -56,6 +57,26 @@ export function printEntry(entry: EntryRecord): void {
 		}
 		if (message.stopReason === "error" && message.errorMessage) writeLine(c.red(`\n模型出错：${message.errorMessage}`));
 	} else if (entry.kind === "pi.tool-result") {
+		const details = message.details as Record<string, any> | undefined;
+		if (!message.isError && message.toolName === "route_coding_task" && details && typeof details.route === "string") {
+			writeLine(`\n${formatRouteCard({
+				route: details.route,
+				complexityScore: Number(details.complexityScore ?? 0),
+				budgetMode: String(details.budgetMode ?? "balanced"),
+				reasons: Array.isArray(details.reasons) ? details.reasons.map(String) : [],
+				riskSignals: Array.isArray(details.riskSignals) ? details.riskSignals.map(String) : [],
+				...(details.astProbe ? { astProbe: { cyclomaticDensity: Number(details.astProbe.probeCyclomaticDensity ?? 0), maxNestingNorm: Number(details.astProbe.probeMaxNestingNorm ?? 0) } } : {}),
+			})}`);
+			return;
+		}
+		if (!message.isError && message.toolName === "race_coding_task" && details && Array.isArray(details.candidates)) {
+			writeLine(`\n${formatRaceCard({
+				winnerChangeId: typeof details.winnerChangeId === "string" ? details.winnerChangeId : null,
+				droppedIds: Array.isArray(details.droppedIds) ? details.droppedIds.map(String) : [],
+				candidates: details.candidates,
+			})}`);
+			return;
+		}
 		const text = textOf(message.content);
 		const label = message.isError ? c.red(`✗ ${message.toolName} 失败`) : c.yellow(`✓ ${message.toolName} 完成`);
 		writeLine(`\n${label}\n${c.dim(clip(text, 1200))}`);

@@ -25,6 +25,7 @@ import { clip, Jobs, type JobRecord, type JobsState } from "./jobs.ts";
 import { createOrchestratorModel, orchestratorKeyWarning, type OrchestratorModel } from "./models.ts";
 import { controllerModels, nativeModelCatalog, selectControllerModel, restoreControllerModel } from "./model-selection.ts";
 import { colors as c, follow, setOutputSink, writeLine as log } from "./printer.ts";
+import { formatBlindReviewCard, formatRouteCard } from "./workbench-cards.ts";
 import { AgentSessions, RunBudget } from "./dispatch.ts";
 import { distillReviewLessons, Learning } from "./learning.ts";
 import { addRepoMemory, clearRepoMemory, loadRepoMemory, removeRepoMemory, type RepoMemoryKind } from "./repo-memory.ts";
@@ -738,14 +739,25 @@ async function command(line: string): Promise<boolean> {
 		});
 		if (outcome.routing) {
 			const r = outcome.routing;
-			log(c.dim(`🧭 [V3 路由=${r.route}] risk=${r.complexityScore.toFixed(2)} (branch=${r.astProbe.probeCyclomaticDensity.toFixed(2)}, nesting=${r.astProbe.probeMaxNestingNorm.toFixed(2)}) · ${r.reasons[0] ?? ""}`));
+			log(formatRouteCard({
+				route: r.route,
+				complexityScore: r.complexityScore,
+				budgetMode,
+				reasons: r.reasons,
+				riskSignals: r.riskSignals,
+				astProbe: { cyclomaticDensity: r.astProbe.probeCyclomaticDensity, maxNestingNorm: r.astProbe.probeMaxNestingNorm },
+			}));
 		}
 		log(outcome.result.isError ? c.red(outcome.result.text) : outcome.result.text);
 		if (outcome.blindReview) {
 			const br = outcome.blindReview;
-			log(br.verdict === "accept"
-				? c.green(`✓ 轻量盲审通过（${br.member}，返工 ${br.reworks} 次）：${br.evidence}`)
-				: c.yellow(`⚠ 轻量盲审结论 ${br.verdict}（${br.member}，返工 ${br.reworks} 次）：${br.evidence}`));
+			log(formatBlindReviewCard({
+				member: br.member,
+				verdict: br.verdict,
+				reworks: br.reworks,
+				evidence: br.evidence,
+				...(outcome.changeId ? { changeId: outcome.changeId } : {}),
+			}, { webUrl: admin && outcome.changeId ? `${admin.url}/#/changes/${outcome.changeId}` : undefined }));
 		}
 		if (outcome.applyMessage) log(outcome.applied ? c.green(`✓ ${outcome.applyMessage}`) : c.yellow(outcome.applyMessage));
 		else if (outcome.escalated && outcome.changeId) log(c.yellow(`⚠ 快路改动已自动升级保留在独立分支 #${outcome.changeId}，建议 /diff ${outcome.changeId} 审查后再 /apply。`));

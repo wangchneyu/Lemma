@@ -7,6 +7,7 @@ import { defineDoc, defineSignal, type Harness } from "@earendil-works/pi-durabl
 import { obj, str } from "@earendil-works/pi-schema";
 import type { CliRuntimeState } from "./cli-runner.ts";
 import type { AgentKind } from "./config.ts";
+import type { WorkbenchCard } from "./workbench-cards.ts";
 
 export type JobStatus = "running" | "done" | "failed" | "cancelled";
 
@@ -97,6 +98,7 @@ export class JobHub extends EventEmitter {
 	private lines = new Map<string, string[]>();
 	private states = new Map<string, { state: CliRuntimeState; detail?: string; updatedAt: number }>();
 	private stdinWriters = new Map<string, (text: string) => boolean>();
+	private cards: WorkbenchCard[] = [];
 	/** 正在执行的会话：同一个会话不能同时被两次派工续接 */
 	readonly busySessions = new Map<string, string>();
 	/** 进程正在关闭：被打断的派工不收尾，重启后续接 */
@@ -197,5 +199,15 @@ export class JobHub extends EventEmitter {
 
 	changed(): void {
 		this.emit("change");
+	}
+
+	recordCard(card: WorkbenchCard): void {
+		this.cards.push(card);
+		if (this.cards.length > 40) this.cards = this.cards.slice(-40);
+		this.emit("card", card);
+	}
+
+	recentCards(): WorkbenchCard[] {
+		return [...this.cards];
 	}
 }

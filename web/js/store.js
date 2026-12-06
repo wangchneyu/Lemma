@@ -8,6 +8,7 @@ export const store = {
 	state: null,
 	dispatches: [],
 	changes: [],
+	workbench: { cards: [], routes: [], reviews: [], races: [] },
 	/** 后台派工（background: true）：状态来自 Pi Durable 记录，实时输出来自 SSE */
 	jobs: [],
 	connected: false,
@@ -81,6 +82,24 @@ export function refreshChanges(delay = 0) {
 		try {
 			store.changes = (await getJson("/api/changes")).changes;
 			emit("changes");
+		} catch {
+			/* 忽略 */
+		}
+	}, delay);
+}
+let workbenchTimer;
+export function refreshWorkbench(delay = 0) {
+	clearTimeout(workbenchTimer);
+	workbenchTimer = setTimeout(async () => {
+		try {
+			const snap = await getJson("/api/workbench/snapshot");
+			store.workbench = {
+				cards: snap.cards ?? [],
+				routes: snap.routes ?? [],
+				reviews: snap.reviews ?? [],
+				races: snap.races ?? [],
+			};
+			emit("workbench");
 		} catch {
 			/* 忽略 */
 		}
@@ -228,6 +247,7 @@ export function connect() {
 		store.jobs = [];
 		store.dispatches = [];
 		store.changes = [];
+		store.workbench = { cards: [], routes: [], reviews: [], races: [] };
 		store.state = null;
 		calls.clear();
 		mergeItems(items);
@@ -237,6 +257,7 @@ export function connect() {
 		refreshState();
 		refreshDispatches();
 		refreshChanges();
+		refreshWorkbench();
 		emit("snapshot");
 	});
 	// 目标或分工表变了
@@ -252,7 +273,20 @@ export function connect() {
 	// 改动记录变了：派工收尾、终端里 /apply /drop /clean
 	es.addEventListener("change", () => {
 		refreshChanges(150);
+		refreshWorkbench(200);
 		refreshState(400);
+	});
+	// 协作决策卡片实时事件（路由 / 盲审 / 并行竞速）
+	es.addEventListener("workbench_card", (e) => {
+		const card = JSON.parse(e.data);
+		const cards = [card, ...(store.workbench?.cards ?? [])].slice(0, 40);
+		store.workbench = {
+			cards,
+			routes: cards.filter((c) => c.kind === "route"),
+			reviews: cards.filter((c) => c.kind === "blind_review"),
+			races: cards.filter((c) => c.kind === "race"),
+		};
+		emit("workbench", card);
 	});
 	// 后台派工开工 / 结束
 	es.addEventListener("jobs", (e) => {

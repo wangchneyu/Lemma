@@ -896,7 +896,7 @@ export function rankRaceCandidates(candidates: RaceCandidateOutcome[]): { winner
 	return { winner: top && isPassing(top) ? top : undefined, ranked };
 }
 
-function createRouteCodingTaskTool(config: AppConfig) {
+function createRouteCodingTaskTool(config: AppConfig, hub?: JobHub) {
 	return defineTool({
 		name: "route_coding_task",
 		description:
@@ -909,16 +909,31 @@ function createRouteCodingTaskTool(config: AppConfig) {
 		replay: "safe",
 		execute: async (args: { task: string; cwd?: string; budget_mode?: CodingRouteBudgetMode }) => {
 			const targetDir = args.cwd?.trim() || config.workdir;
-			const rec = recommendCodingRoute(targetDir, args.task, { budgetMode: args.budget_mode ?? "balanced" });
+			const budgetMode = args.budget_mode ?? "balanced";
+			const rec = recommendCodingRoute(targetDir, args.task, { budgetMode });
+			hub?.recordCard({
+				kind: "route",
+				at: Date.now(),
+				task: clip(args.task, 160),
+				route: rec.route,
+				complexityScore: rec.complexityScore,
+				budgetMode,
+				reasons: rec.reasons,
+				riskSignals: rec.riskSignals,
+				astProbe: {
+					cyclomaticDensity: rec.astProbe.probeCyclomaticDensity,
+					maxNestingNorm: rec.astProbe.probeMaxNestingNorm,
+				},
+			});
 			const summary = [
-				`[Ego-Graph Zero-Token Route] ${rec.route} (score=${rec.complexityScore.toFixed(4)}, budget=${args.budget_mode ?? "balanced"})`,
+				`[Ego-Graph Zero-Token Route] ${rec.route} (score=${rec.complexityScore.toFixed(4)}, budget=${budgetMode})`,
 				`理由：${rec.reasons.join("；")}`,
 				`信号：${rec.riskSignals.join(", ") || "none"}`,
 				`JSON: ${JSON.stringify(rec)}`,
 			].join("\n");
 			return {
 				output: [{ type: "text" as const, text: summary }],
-				details: rec as unknown as JsonObject,
+				details: { ...rec, budgetMode, task: clip(args.task, 160) } as unknown as JsonObject,
 			};
 		},
 	});
@@ -1129,13 +1144,36 @@ export function createLocalAgentsExtension(
 			const costLabel = c.costUsd !== undefined ? ` $${c.costUsd.toFixed(4)}` : "";
 			return `${rankIdx + 1}. [${tag}] #${c.changeId ?? "-"} ${c.member}${c.model ? `(${c.model})` : ""} · ${checkLabel} · ${diffLabel}${costLabel}${c.hint ? ` · hint: ${c.hint}` : ""}`;
 		});
+		hub.recordCard({
+			kind: "race",
+			at: Date.now(),
+			task: clip(trimmed, 160),
+			winnerChangeId: winner?.changeId ?? null,
+			droppedIds,
+			candidates: ranked.map((c) => ({
+				index: c.index,
+				member: c.member,
+				...(c.model ? { model: c.model } : {}),
+				...(c.hint ? { hint: c.hint } : {}),
+				...(c.changeId ? { changeId: c.changeId } : {}),
+				...(c.branch ? { branch: c.branch } : {}),
+				isError: c.isError,
+				filesCount: c.filesCount,
+				add: c.add,
+				del: c.del,
+				checksConfigured: c.checksConfigured,
+				...(c.verificationPassed !== undefined ? { verificationPassed: c.verificationPassed } : {}),
+				...(c.costUsd !== undefined ? { costUsd: c.costUsd } : {}),
+				...(c.dropped !== undefined ? { dropped: c.dropped } : {}),
+			})),
+		});
 		return { winner, ranked, droppedIds, summary: [header, "", ...rows].join("\n") };
 	};
 	const tools = [
 		...integrations.tools,
 		createReadResultTool(),
 		createWorkflowGuideTool(),
-		createRouteCodingTaskTool(config),
+		createRouteCodingTaskTool(config, hub),
 		createRaceCodingTaskTool(runRace),
 		createTaskReviewTool(project, config, changes),
 		createTaskRecoveryTool(project, config, changes),
@@ -1310,6 +1348,20 @@ export function createLocalAgentsExtension(
 		let effectiveBlindReview = Boolean(options.blindReview);
 		if (options.autoRoute && !options.readonly) {
 			routing = recommendCodingRoute(options.cwd ?? config.workdir, trimmed, { budgetMode: options.budgetMode });
+			hub.recordCard({
+				kind: "route",
+				at: Date.now(),
+				task: clip(trimmed, 160),
+				route: routing.route,
+				complexityScore: routing.complexityScore,
+				budgetMode: options.budgetMode ?? "balanced",
+				reasons: routing.reasons,
+				riskSignals: routing.riskSignals,
+				astProbe: {
+					cyclomaticDensity: routing.astProbe.probeCyclomaticDensity,
+					maxNestingNorm: routing.astProbe.probeMaxNestingNorm,
+				},
+			});
 			if (routing.route === "full_orchestration") {
 				return {
 					member: kind,
@@ -1467,6 +1519,22 @@ export function createLocalAgentsExtension(
 					break;
 				}
 			}
+		}
+
+		if (blindReview) {
+			const coderModel = options.model ?? config.agents[kind]?.defaultModel;
+			const reviewerModel = config.agents[blindReview.member]?.defaultModel;
+			hub.recordCard({
+				kind: "blind_review",
+				at: Date.now(),
+				member: blindReview.member,
+				verdict: blindReview.verdict,
+				reworks: blindReview.reworks,
+				evidence: blindReview.evidence,
+				sameModelFamily: blindReview.member !== kind && isSameModelFamily(coderModel, reviewerModel),
+				probeTriggered: /反例/.test(blindReview.evidence),
+				...(changeId ? { changeId } : {}),
+			});
 		}
 
 		let applied: boolean | undefined;

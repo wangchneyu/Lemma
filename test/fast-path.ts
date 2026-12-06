@@ -5,12 +5,14 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openApp } from "../src/app.ts";
+import { startAdmin } from "../src/admin.ts";
 import { memberProvider } from "../src/api-member.ts";
 import { snapshot } from "../src/git.ts";
 import { check, fauxOrchestrator, testConfig, toolResults } from "./helpers.ts";
 import { getWorkflowGuide, WORKFLOW_GUIDES, type WorkflowGuideTopic } from "../src/workflow-guides.ts";
 import { detectModelFamily, isSameModelFamily, runAdversarialProbe, verifyCheckerVerdictWithProbe } from "../src/task-workflow.ts";
 import { rankRaceCandidates } from "../src/tools.ts";
+import { formatBlindReviewCard, formatRaceCard, formatRouteCard } from "../src/workbench-cards.ts";
 
 const context = BACKGROUND_CONTEXT;
 const toolNames = (ctx: any): string[] =>
@@ -454,6 +456,109 @@ try {
 			readFileSync(join(repo, "app.ts"), "utf8") === mainBeforeRace,
 			"并行竞速胜出后不绕过人工合并闸门，主工作区保持原状",
 		);
+
+		// 11. 终端结构化展示卡片 + 独立工作台标准只读数据接口（lemma.workbench.v1）
+		const routeCardText = formatRouteCard({
+			route: "fast_path_blind_review",
+			complexityScore: 0.62,
+			budgetMode: "balanced",
+			reasons: ["涉及跨文件依赖"],
+			riskSignals: ["cross_module"],
+			astProbe: { cyclomaticDensity: 0.35, maxNestingNorm: 0.25 },
+		}, { plain: true });
+		check(routeCardText.includes("[V3 零 Token 路由]") && routeCardText.includes("[fast_path_blind_review]") && routeCardText.includes("score=0.620"), "formatRouteCard 渲染结构化路由框与关键指标");
+
+		const reviewCardText = formatBlindReviewCard({
+			member: "codex",
+			verdict: "rework",
+			reworks: 1,
+			evidence: "同源对抗：可执行反例推翻 accept",
+			sameModelFamily: true,
+			probeTriggered: true,
+			changeId: "abc123",
+		}, { plain: true });
+		check(reviewCardText.includes("[黑盒盲审]") && reviewCardText.includes("[REWORK]") && reviewCardText.includes("同源对抗") && reviewCardText.includes("可执行反例"), "formatBlindReviewCard 突出同源对抗、可执行反例与裁决状态");
+
+		const raceCardText = formatRaceCard({
+			winnerChangeId: raceOut.winner?.changeId ?? null,
+			droppedIds: raceOut.droppedIds,
+			candidates: raceOut.ranked,
+		}, { plain: true });
+		check(raceCardText.includes("[并行 Best-of-N 竞速]") && raceCardText.includes("WINNER") && raceCardText.includes("DROPPED") && raceCardText.includes("/apply"), "formatRaceCard 渲染对齐竞速对比表与审批指引");
+
+		const cards = raceApp.jobs.recentCards();
+		check(cards.some((c) => c.kind === "race" && c.winnerChangeId === raceOut.winner?.changeId), "JobHub 记录并行竞速结构化卡片事件");
+
+		const wbAdmin = await startAdmin({
+			app: raceApp,
+			config: raceCfg,
+			configPath: "test-only.json",
+			orchestrator: { ...orch, describe: "faux" },
+			port: 0,
+			context,
+		});
+		try {
+			const snapRes = await fetch(`${wbAdmin.url}/api/workbench/snapshot`);
+			const snapJson = await snapRes.json() as any;
+			check(
+				snapRes.status === 200 && snapJson.schema === "lemma.workbench.v1" && snapJson.races.length >= 1 && snapJson.changes.length >= 1,
+				`GET /api/workbench/snapshot 返回标准 lemma.workbench.v1 数据契约（races=${snapJson.races.length}, changes=${snapJson.changes.length}）`,
+			);
+			const winId = raceOut.winner!.changeId!;
+			const chRes = await fetch(`${wbAdmin.url}/api/workbench/changes/${encodeURIComponent(winId)}`);
+			const chJson = await chRes.json() as any;
+			check(
+				chRes.status === 200 && chJson.schema === "lemma.workbench.v1" && chJson.change?.id === winId && typeof chJson.diff?.text === "string" && chJson.diff.text.includes("version = 9"),
+				"GET /api/workbench/changes/:id 返回完整改动详情、质量摘要与客观 Diff",
+			);
+
+			const wsRes = await fetch(`${wbAdmin.url}/workspace`);
+			const wsHtml = await wsRes.text();
+			check(
+				wsRes.status === 200 && wsHtml.includes("Lemma Workspace") && wsHtml.includes("/js/workspace.js"),
+				"GET /workspace 返回独立可视化研发外壳页面",
+			);
+
+			const evilRunRes = await fetch(`${wbAdmin.url}/api/workbench/run`, {
+				method: "POST",
+				headers: { "content-type": "application/json", origin: "https://evil.example" },
+				body: JSON.stringify({ mode: "auto", task: "x" }),
+			});
+			check(evilRunRes.status === 403, "POST /api/workbench/run 拒绝跨站 Origin 请求 (403)");
+
+			const emptyRunRes = await fetch(`${wbAdmin.url}/api/workbench/run`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ mode: "auto", task: "   ", expectedSession: "default" }),
+			});
+			check(emptyRunRes.status === 400, "POST /api/workbench/run 拦截空任务提交 (400)");
+
+			raceProvA.setResponses([
+				() => fauxAssistantMessage([fauxToolCall("write", { path: "app.ts", content: "export const version = 0;\n" }, { id: "rc-a2" })], { stopReason: "toolUse" }),
+				() => fauxAssistantMessage(fauxText("A failed")),
+			]);
+			raceProvB.setResponses([
+				() => fauxAssistantMessage([fauxToolCall("write", { path: "app.ts", content: "export const version = 9;\nexport function greet(name: string) { return `hi ${name}`; }\n" }, { id: "rc-b2" })], { stopReason: "toolUse" }),
+				() => fauxAssistantMessage(fauxText("B passed")),
+			]);
+			const apiRaceRes = await fetch(`${wbAdmin.url}/api/workbench/run`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					mode: "race",
+					task: "Update app.ts version to 9",
+					candidates: [{ member: "deepseek" }, { member: "codex" }],
+					expectedSession: "default",
+				}),
+			});
+			const apiRaceJson = await apiRaceRes.json() as any;
+			check(
+				apiRaceRes.status === 200 && apiRaceJson.ok === true && apiRaceJson.outcome?.winner?.member === "codex",
+				`POST /api/workbench/run(mode=race) 端到端完成竞速并选出 winner=${apiRaceJson.outcome?.winner?.member}`,
+			);
+		} finally {
+			await wbAdmin.close();
+		}
 	} finally {
 		await raceApp.harness.close(context);
 		delete process.env.OPENAI_API_KEY;

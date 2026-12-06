@@ -11,6 +11,7 @@ import type { EntryRecord } from "@earendil-works/pi-durable";
 import { agentAdapter } from "./agents.ts";
 import { memberKey, memberToolNames } from "./api-member.ts";
 import { applyChange, buildChangeDeliveryDraft, cleanChanges, dropChange, formatChangeRevisionPrompt } from "./change-ops.ts";
+import { buildWorkbenchSnapshot, WORKBENCH_SCHEMA_VERSION } from "./workbench-cards.ts";
 import {
 	buildIssueAutonomousPrompt,
 	buildMorningBrief,
@@ -54,7 +55,7 @@ import { AgentSessions, RunBudget } from "./tools.ts";
 import { UxTelemetry, appendUxEvent, computeUxMetrics } from "./ux-telemetry.ts";
 import { distillReviewLessons, Learning } from "./learning.ts";
 import { runDoctorCheck } from "./doctor.ts";
-import { applyWorkflowProfile, isWorkflowProfileId, WORKFLOW_PROFILES } from "./profiles.ts";
+import { applyWorkflowProfile, isWorkflowProfileId, profileToRoutingBudgetMode, WORKFLOW_PROFILES } from "./profiles.ts";
 import { addRepoMemory, loadRepoMemory, removeRepoMemory, type RepoMemoryKind } from "./repo-memory.ts";
 import { Integrations, integrationSummary } from "./integrations.ts";
 import { readyTasks } from "./task-readiness.ts";
@@ -520,9 +521,11 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 		void refreshJobs().then(() => broadcast("jobs", Object.values(jobs))).catch(() => {});
 	};
 	const onJobOutput = (id: string, line: string) => broadcast("job-output", { id, line });
+	const onCard = (card: unknown) => broadcast("workbench_card", card);
 	app.jobs.on("change", onJobs);
 	app.jobs.on("output", onJobOutput);
-	cleanup.push(() => { app.jobs.off("change", onJobs); app.jobs.off("output", onJobOutput); });
+	app.jobs.on("card", onCard);
+	cleanup.push(() => { app.jobs.off("change", onJobs); app.jobs.off("output", onJobOutput); app.jobs.off("card", onCard); });
 	const ping = setInterval(() => {
 		for (const res of clients) res.write(": ping\n\n");
 	}, 20_000);
@@ -1025,7 +1028,7 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 	};
 	let changingConversation = false;
 	async function serveStatic(pathname: string, res: ServerResponse) {
-		const rel = pathname === "/" ? "index.html" : decodeURIComponent(pathname).slice(1);
+		const rel = pathname === "/" ? "index.html" : pathname === "/workspace" || pathname === "/workspace/" ? "workspace.html" : decodeURIComponent(pathname).slice(1);
 		const file = normalize(join(WEB_DIR, rel));
 		if (!file.startsWith(normalize(WEB_DIR))) return sendJson(res, 403, { error: "forbidden" });
 		try {
@@ -1116,6 +1119,100 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				return;
 			}
 			if (url.pathname === "/api/state" && req.method === "GET") return sendJson(res, 200, await state());
+			if (url.pathname === "/api/workbench/snapshot" && req.method === "GET") {
+				return sendJson(
+					res,
+					200,
+					buildWorkbenchSnapshot({
+						controllerId: String(root.id),
+						workdir: config.workdir,
+						profile: config.profile ?? "economy",
+						changes: changes.list(),
+						cards: app.jobs.recentCards(),
+					}),
+				);
+			}
+			const workbenchChangeMatch = url.pathname.match(/^\/api\/workbench\/changes\/([^/]+)$/);
+			if (workbenchChangeMatch && req.method === "GET") {
+				const ch = changes.get(decodeURIComponent(workbenchChangeMatch[1]!));
+				if (!ch) return sendJson(res, 404, { error: "没有这个改动" });
+				const boardDoc = await harness.snapshot(Board, context);
+				const [from, to] = ch.status === "applied" ? [ch.base, ch.head] : changes.range(ch);
+				const diff = from === to
+					? { text: "", truncated: false }
+					: await diffText(ch.root, from, to).catch((error) => ({ text: "", truncated: false, error: error instanceof Error ? error.message : String(error) }));
+				return sendJson(res, 200, {
+					schema: WORKBENCH_SCHEMA_VERSION,
+					change: ch,
+					quality: summarizeChangeQuality(ch, boardDoc),
+					diff,
+				});
+			}
+			if (url.pathname === "/api/workbench/run" && req.method === "POST") {
+				const body = await readControlBody(req, 32768);
+				const taskText = typeof body.task === "string" ? body.task.trim().slice(0, 8000) : "";
+				if (!taskText) throw new HttpError(400, "请输入要执行的任务描述");
+				const modeRaw = typeof body.mode === "string" ? body.mode.trim() : "auto";
+				if (!["auto", "orchestrate", "fast", "race"].includes(modeRaw)) {
+					throw new HttpError(400, `无效的运行模式：${modeRaw}（支持 auto、fast、race、orchestrate）`);
+				}
+				const mode = modeRaw as "auto" | "fast" | "race" | "orchestrate";
+				const member = typeof body.member === "string" && body.member.trim() ? body.member.trim() : undefined;
+				if (mode === "orchestrate") {
+					await root.submit({ type: "input", content: taskText, whenBusy: "followUp" }, context);
+					options.notify?.(`工作台：已下发全量编排任务`);
+					return sendJson(res, 200, { ok: true, mode, accepted: true });
+				}
+				if (mode === "race") {
+					const rawCandidates = Array.isArray(body.candidates) ? body.candidates : undefined;
+					const resolvedCandidates = rawCandidates
+						? rawCandidates
+								.map((c) => {
+									if (!c || typeof c !== "object") return undefined;
+									const rec = c as Record<string, unknown>;
+									const candMember = typeof rec.member === "string" ? rec.member.trim() : "";
+									if (!candMember) return undefined;
+									return {
+										member: candMember,
+										...(typeof rec.model === "string" && rec.model.trim() ? { model: rec.model.trim() } : {}),
+										...(typeof rec.hint === "string" && rec.hint.trim() ? { hint: rec.hint.trim() } : {}),
+									};
+								})
+								.filter((x): x is NonNullable<typeof x> => Boolean(x))
+						: agents
+								.filter((a) => a.available && config.agents[a.kind]?.workspace !== "none")
+								.slice(0, 2)
+								.map((a, idx) => ({
+									member: a.kind,
+									hint: idx === 0 ? "侧重稳健与严格边界处理" : "侧重最小局部修改与快速通过验收",
+								}));
+					if (resolvedCandidates.length < 2) {
+						throw new HttpError(400, "并行竞速至少需要 2 个可用编码成员（或显式传入 candidates）");
+					}
+					const outcome = await app.raceDispatch(root.id, taskText, {
+						candidates: resolvedCandidates.slice(0, 3),
+						dropLosers: body.dropLosers !== false,
+					});
+					options.notify?.(`工作台：并行竞速完成${outcome.winner?.changeId ? `（胜出 #${outcome.winner.changeId}）` : ""}`);
+					return sendJson(res, 200, { ok: true, mode, outcome });
+				}
+				const autoRoute = mode === "auto";
+				const blindReview = mode === "auto" ? body.blindReview !== false : body.blindReview === true;
+				const outcome = await app.fastDispatch(root.id, taskText, {
+					...(member ? { member } : {}),
+					autoRoute,
+					blindReview,
+					budgetMode: profileToRoutingBudgetMode(config.profile),
+					autoConfirmApply: false,
+				});
+				if (autoRoute && outcome.escalated && outcome.routing?.route === "full_orchestration") {
+					await root.submit({ type: "input", content: taskText, whenBusy: "followUp" }, context);
+					options.notify?.(`工作台：Ego-Graph 路由升级为全量编排并已启动`);
+					return sendJson(res, 200, { ok: true, mode, escalatedToOrchestrator: true, outcome });
+				}
+				options.notify?.(`工作台：${mode === "auto" ? "智能路由" : "单跳快路"}执行完成${outcome.changeId ? `（改动 #${outcome.changeId}）` : ""}`);
+				return sendJson(res, 200, { ok: true, mode, escalatedToOrchestrator: false, outcome });
+			}
 			if (url.pathname === "/api/history" && req.method === "GET") {
 				const before = Number(url.searchParams.get("before"));
 				const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 400, 1), 1000);

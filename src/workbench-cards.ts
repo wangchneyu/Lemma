@@ -1,0 +1,232 @@
+// 终端结构化决策卡片 + 独立 Web 工作台标准化只读数据契约（lemma.workbench.v1）。
+import type { ChangeRecord, ChangeStatus } from "./changes.ts";
+
+export const WORKBENCH_SCHEMA_VERSION = "lemma.workbench.v1" as const;
+
+export interface RouteCardData {
+	kind: "route";
+	at: number;
+	task?: string;
+	route: string;
+	complexityScore: number;
+	budgetMode: string;
+	reasons: string[];
+	riskSignals: string[];
+	astProbe?: { cyclomaticDensity: number; maxNestingNorm: number };
+}
+
+export interface BlindReviewCardData {
+	kind: "blind_review";
+	at: number;
+	member: string;
+	verdict: "accept" | "rework" | "block" | "skipped";
+	reworks: number;
+	evidence: string;
+	sameModelFamily?: boolean;
+	probeTriggered?: boolean;
+	changeId?: string;
+}
+
+export interface RaceCardCandidate {
+	index: number;
+	member: string;
+	model?: string;
+	hint?: string;
+	changeId?: string;
+	branch?: string;
+	isError: boolean;
+	filesCount: number;
+	add: number;
+	del: number;
+	checksConfigured: boolean;
+	verificationPassed?: boolean;
+	costUsd?: number;
+	dropped?: boolean;
+}
+
+export interface RaceCardData {
+	kind: "race";
+	at: number;
+	task?: string;
+	winnerChangeId: string | null;
+	droppedIds: string[];
+	candidates: RaceCardCandidate[];
+}
+
+export type WorkbenchCard = RouteCardData | BlindReviewCardData | RaceCardData;
+
+export interface WorkbenchChangeSummary {
+	id: string;
+	agent: string;
+	model?: string;
+	branch: string;
+	status: ChangeStatus;
+	filesCount: number;
+	add: number;
+	del: number;
+	task: string;
+	verification?: ChangeRecord["verification"];
+	basedOn?: string;
+	createdAt: number;
+	updatedAt: number;
+}
+
+export interface WorkbenchApiSnapshot {
+	schema: typeof WORKBENCH_SCHEMA_VERSION;
+	generatedAt: number;
+	controllerId: string;
+	workdir: string;
+	profile: string;
+	changes: WorkbenchChangeSummary[];
+	cards: WorkbenchCard[];
+	routes: RouteCardData[];
+	reviews: BlindReviewCardData[];
+	races: RaceCardData[];
+}
+
+function paint(plain?: boolean) {
+	if (plain) {
+		const id = (s: string) => s;
+		return { dim: id, cyan: id, yellow: id, green: id, red: id };
+	}
+	return {
+		dim: (s: string) => `\x1b[2m${s}\x1b[0m`,
+		cyan: (s: string) => `\x1b[36m${s}\x1b[0m`,
+		yellow: (s: string) => `\x1b[33m${s}\x1b[0m`,
+		green: (s: string) => `\x1b[32m${s}\x1b[0m`,
+		red: (s: string) => `\x1b[31m${s}\x1b[0m`,
+	};
+}
+
+function clipText(text: string, max: number): string {
+	const clean = text.replace(/\s+/g, " ").trim();
+	return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function padRight(text: string, width: number): string {
+	return text.length >= width ? text : text + " ".repeat(width - text.length);
+}
+
+/** 渲染零 Token Ego-Graph + AST 路由决策卡片 */
+export function formatRouteCard(card: Omit<RouteCardData, "kind" | "at">, opts?: { plain?: boolean }): string {
+	const c = paint(opts?.plain);
+	const badge = card.route === "full_orchestration"
+		? c.yellow(`[${card.route}]`)
+		: card.route === "fast_path_blind_review"
+			? c.cyan(`[${card.route}]`)
+			: c.green(`[${card.route}]`);
+	const astPart = card.astProbe
+		? `  AST(branch=${card.astProbe.cyclomaticDensity.toFixed(2)}, nesting=${card.astProbe.maxNestingNorm.toFixed(2)})`
+		: "";
+	const lines = [
+		c.cyan("┌─ [V3 零 Token 路由] ─────────────────────────────────────"),
+		`│ 路由档位：${badge}  score=${card.complexityScore.toFixed(3)}  budget=${card.budgetMode}${astPart}`,
+		...(card.reasons.length ? [`│ 依据：${clipText(card.reasons.join("；"), 140)}`] : []),
+		`│ 风险信号：${card.riskSignals.length ? card.riskSignals.join(", ") : "none"}`,
+		c.cyan("└──────────────────────────────────────────────────────────"),
+	];
+	return lines.join("\n");
+}
+
+/** 渲染黑盒盲审与可执行反例证据卡片 */
+export function formatBlindReviewCard(
+	card: Omit<BlindReviewCardData, "kind" | "at">,
+	opts?: { plain?: boolean; webUrl?: string },
+): string {
+	const c = paint(opts?.plain);
+	const sameFamily = card.sameModelFamily || /同源/.test(card.evidence);
+	const probe = card.probeTriggered || /反例/.test(card.evidence);
+	const verdictTag = card.verdict === "accept"
+		? c.green("[PASS]")
+		: card.verdict === "block"
+			? c.red("[BLOCK]")
+			: card.verdict === "skipped"
+				? c.dim("[SKIPPED]")
+				: c.yellow("[REWORK]");
+	const tags = [
+		sameFamily ? c.yellow("同源对抗") : "异构独立",
+		...(probe ? [c.cyan("可执行反例")] : []),
+		`返工 ${card.reworks} 次`,
+	];
+	const lines = [
+		c.cyan("┌─ [黑盒盲审] ────────────────────────────────────────────"),
+		`│ 结论：${verdictTag}  审校=${card.member}  模式=${tags.join(" · ")}${card.changeId ? `  改动=#${card.changeId}` : ""}`,
+		`│ 证据：${clipText(card.evidence || "（无说明）", 160)}`,
+		...(card.changeId || opts?.webUrl
+			? [c.dim(`│ 查看：${card.changeId ? `/diff ${card.changeId}` : ""}${opts?.webUrl ? `  工作台：${opts.webUrl}` : ""}`)]
+			: []),
+		c.cyan("└──────────────────────────────────────────────────────────"),
+	];
+	return lines.join("\n");
+}
+
+/** 渲染并行 Best-of-N 隔离竞速结果对比卡片 */
+export function formatRaceCard(
+	card: Omit<RaceCardData, "kind" | "at">,
+	opts?: { plain?: boolean; webUrl?: string },
+): string {
+	const c = paint(opts?.plain);
+	const winner = card.candidates.find((x) => card.winnerChangeId && x.changeId === card.winnerChangeId);
+	const headerStatus = winner
+		? c.green(`胜出：#${winner.changeId} (${winner.member}${winner.model ? `/${winner.model}` : ""}, ${winner.filesCount}f +${winner.add}/-${winner.del})`)
+		: c.yellow("未产生通过验收的胜出方案（已保留全部候选供检查）");
+	const rows = card.candidates.map((cand, idx) => {
+		const isWin = winner && cand.changeId === winner.changeId && cand.index === winner.index;
+		const statusRaw = isWin ? "WINNER" : cand.dropped ? "DROPPED" : cand.isError ? "ERROR" : "LOSER";
+		const statusTag = isWin ? c.green(padRight(statusRaw, 7)) : cand.isError ? c.red(padRight(statusRaw, 7)) : c.dim(padRight(statusRaw, 7));
+		const checkStr = cand.checksConfigured ? (cand.verificationPassed ? "PASS" : "FAIL") : "NONE";
+		const cid = padRight(cand.changeId ? `#${cand.changeId}` : "-", 8);
+		const who = padRight(`${cand.member}${cand.model ? `(${cand.model})` : ""}`, 22);
+		const diffStr = padRight(`${cand.filesCount}f +${cand.add}/-${cand.del}`, 14);
+		const costStr = cand.costUsd !== undefined ? `$${cand.costUsd.toFixed(4)}` : "-";
+		return `│ #${idx + 1} ${statusTag} ${cid} ${who} checks=${padRight(checkStr, 4)} ${diffStr} ${costStr}`;
+	});
+	const footerAction = winner
+		? `主工作区未修改 · 审查：/diff ${winner.changeId} · 合并：/apply ${winner.changeId}${opts?.webUrl ? ` · 工作台：${opts.webUrl}` : ""}`
+		: `请检查上述候选记录或调整任务后重跑${opts?.webUrl ? ` · 工作台：${opts.webUrl}` : ""}`;
+	return [
+		c.cyan("┌─ [并行 Best-of-N 竞速] ─────────────────────────────────"),
+		`│ ${headerStatus}`,
+		"│ 排名 状态    改动     成员(模型)             验收        Diff           花费",
+		...rows,
+		c.dim(`│ ${footerAction}`),
+		c.cyan("└──────────────────────────────────────────────────────────"),
+	].join("\n");
+}
+
+/** 构造独立 Web 工作台（lemma.workbench.v1）标准化只读 JSON 快照 */
+export function buildWorkbenchSnapshot(input: {
+	controllerId: string;
+	workdir: string;
+	profile: string;
+	changes: ChangeRecord[];
+	cards: WorkbenchCard[];
+}): WorkbenchApiSnapshot {
+	const cards = [...input.cards].sort((a, b) => b.at - a.at);
+	return {
+		schema: WORKBENCH_SCHEMA_VERSION,
+		generatedAt: Date.now(),
+		controllerId: input.controllerId,
+		workdir: input.workdir,
+		profile: input.profile,
+		changes: input.changes.map((ch) => ({
+			id: ch.id,
+			agent: ch.agent,
+			...(ch.model ? { model: ch.model } : {}),
+			branch: ch.branch,
+			status: ch.status,
+			filesCount: ch.files.length,
+			add: ch.add,
+			del: ch.del,
+			task: ch.task,
+			...(ch.verification ? { verification: ch.verification } : {}),
+			...(ch.basedOn ? { basedOn: ch.basedOn } : {}),
+			createdAt: ch.createdAt,
+			updatedAt: ch.updatedAt,
+		})),
+		cards,
+		routes: cards.filter((c): c is RouteCardData => c.kind === "route"),
+		reviews: cards.filter((c): c is BlindReviewCardData => c.kind === "blind_review"),
+		races: cards.filter((c): c is RaceCardData => c.kind === "race"),
+	};
+}
