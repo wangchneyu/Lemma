@@ -11,7 +11,7 @@ import type { EntryRecord } from "@earendil-works/pi-durable";
 import { agentAdapter } from "./agents.ts";
 import { memberKey, memberToolNames } from "./api-member.ts";
 import { applyChange, buildChangeDeliveryDraft, cleanChanges, dropChange, formatChangeRevisionPrompt } from "./change-ops.ts";
-import { buildWorkbenchSnapshot, WORKBENCH_SCHEMA_VERSION } from "./workbench-cards.ts";
+import { buildPortableSessionJson, buildWorkbenchSnapshot, renderPortableSessionMarkdown, WORKBENCH_SCHEMA_VERSION } from "./workbench-cards.ts";
 import {
 	buildIssueAutonomousPrompt,
 	buildMorningBrief,
@@ -1131,6 +1131,49 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 						cards: app.jobs.recentCards(),
 					}),
 				);
+			}
+			if (url.pathname === "/api/workbench/export" && req.method === "GET") {
+				const format = url.searchParams.get("format") === "json" ? "json" : "md";
+				const [{ items }, budgetDoc, usage] = await Promise.all([
+					history(500),
+					harness.snapshot(RunBudget, context) as Promise<{ spent?: number } | undefined>,
+					harness.usage(context) as Promise<any>,
+				]);
+				const models = Object.entries<any>(usage?.models ?? {}).filter(([m]) => !m.startsWith("member-"));
+				const totalIn = models.reduce((s, [, u]) => s + Number(u?.input ?? 0), 0);
+				const totalCacheRead = models.reduce((s, [, u]) => s + Number(u?.cacheRead ?? 0), 0);
+				const cacheHitRate = totalCacheRead > 0 && totalIn + totalCacheRead > 0 ? Math.round((totalCacheRead / (totalIn + totalCacheRead)) * 100) : null;
+				const exportInput = {
+					conversationId: String(root.id),
+					sessionTitle: options.session?.title,
+					workdir: config.workdir,
+					profile: config.profile ?? "economy",
+					spentUsd: budgetDoc?.spent ?? 0,
+					budgetLimitUsd: config.budget.perRunUsd,
+					cacheHitRate,
+					items: items as any[],
+					changes: changes.list(),
+					cards: app.jobs.recentCards(),
+				};
+				const safeId = (options.session?.id ?? String(root.id)).replace(/[^a-z0-9_-]/gi, "_");
+				if (format === "json") {
+					const payload = JSON.stringify(buildPortableSessionJson(exportInput), null, 2);
+					res.writeHead(200, {
+						"content-type": "application/json; charset=utf-8",
+						"content-disposition": `attachment; filename="lemma-session-${safeId}.json"`,
+						"cache-control": "no-store",
+					});
+					res.end(payload);
+					return;
+				}
+				const md = renderPortableSessionMarkdown(exportInput);
+				res.writeHead(200, {
+					"content-type": "text/markdown; charset=utf-8",
+					"content-disposition": `attachment; filename="lemma-session-${safeId}.md"`,
+					"cache-control": "no-store",
+				});
+				res.end(md);
+				return;
 			}
 			const workbenchChangeMatch = url.pathname.match(/^\/api\/workbench\/changes\/([^/]+)$/);
 			if (workbenchChangeMatch && req.method === "GET") {

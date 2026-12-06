@@ -12,36 +12,35 @@
 </div>
 <!-- BRAND_END -->
 
-**Lemma（引理）是一个基于 [Pi Durable](https://github.com/earendil-works/pi/tree/main/packages/durable)、面向 coding 场景的多 Agent 协同系统。**
-它将不同能力的模型与 CLI 组织成有明确职责、独立上下文、结构化交接与独立复核机制的工程团队，完成仓库分析、并行开发、盲审返工、多分支联合集成、自动验收与人工确认合并。
+**Lemma（引理）是一个延续 [Pi](https://earendil.com/posts/pi-1-0/) 与 [Pi Durable](https://github.com/earendil-works/pi/tree/main/packages/durable) 工程哲学的本地优先多智能体研发工作台（Multi-Agent Coding Harness）。**
 
-执行与会话状态由 Pi Durable + SQLite 持久化；终端负责下发任务与人工决策，本地后台网页（默认 `http://127.0.0.1:8787`）同步提供实时进度、图谱、代码改动与用量观测。
+> **不做“角色扮演聊天群”，也不做泛化通用多 Agent 框架。**  
+> 真实代码仓库里唯一能被机器客观验证的，是 Git 分支隔离、依赖拓扑、Diff 行数、自动化测试与可执行反例。Lemma 将 Claude / Codex / Gemini CLI 与任意兼容 API 组织成受物理契约约束的研发小队，把所有思考过程、失败恢复与花费状态持久化在 SQLite 中——**既可无头跑在终端里，也可通过独立可视化外壳 `/workspace` 直接发令、对比竞速并拍板合并。**
 
-## 核心创新与差异化设计
+## 4 个核心原语（The 4 Primitives）
 
-不同于把多个 Agent 塞进同一个聊天室“靠 Prompt 自觉协作”的通用框架，Lemma 针对真实 **coding 工程闭环**的痛点（编排税、上下文污染、自我吹嘘幻觉、越界改测试、提前交白卷与多分支冲突）设计了一套可物理强制执行、可断点续跑的工程机制：
-
-| 常见多 Agent 编码痛点 | Lemma 的工程解法 | 核心收益 |
+| 原语 | 解决的真实痛点 | Lemma 的确定性机制 |
 |---|---|---|
-| **小改也走完整编排，协调税比写代码还贵** | **V3 零 Token 路由 + 自适应快慢双通路**<br>内置零 Token 1-hop Ego-Graph + 只读 AST 控制流/定位探针路由器（`route_coding_task` 工具、Git `HEAD + 脏文件` 内存缓存）；`/fast --auto` 联动 `/profile` 档位自动分流，简单单文件预内联目标文件直出并复用 `HEAD` | 消除简单任务的编排开销，10 仓跨语言实证 AUDC 显著超越纯 Prompt 基线 |
-| **执行者"既当运动员又当裁判"，自述掩盖边界 bug** | **剥离自述的客观盲审（Blind Review）**<br>`reviewer: { member, blind: true }` 屏蔽执行者总结，由 [task-workflow.ts](src/task-workflow.ts) 预内联客观 `git_diff` 并 `readonly: true` 直接复用原 worktree（零新建审查副本），一次往返结构化裁决返工 | 消灭虚假通过，显著提升中大型算法/边界任务闭环通过率 |
-| **靠 Prompt 约束“别改测试目录”形同虚设** | **工具层硬契约拦截（API Scope Guardrails）**<br>任务级 `scope: { allow, forbid }` 在工具执行前（`beforeTool`）物理拒绝越界 `write`/`edit`，叠加收尾硬校验与写后即时语法诊断 | 真实多模块压测连续拦截越界篡改并驱动模型自愈（`selfHealed`） |
-| **模型推理中途偷懒提前结束、或死循环卡死** | **Pre-Flight Gate 门禁 + 心跳/死循环熔断（评测 Harness）**<br>交卷前强制校验所有子任务状态、非空 `git_diff`、联合集成落盘与本地语法检查；连续两次同参数报错立即熔断 `LOOP_DETECTED`，活跃流式推理期间心跳延展 | 杜绝提前交卷（`PREMATURE_STOP`）与工具死循环空转 |
-| **并行改完代码手动合并冲突灾难** | **多 Worktree 三方联合集成（`wait: true`）**<br>并行任务在独立 Git worktree 推进，通过 `integrate_changes(..., wait: true)` 基于 Pi Durable `sleep`/`checkpoint` 原生阻塞完成三方合流、`autonomy.checks` 联合测试与 `repair_integration` | 将冲突检测与联合验证收束至独立可回退集成分支 |
-| **跑一半崩溃丢状态、或 CLI / API 混用割裂** | **Durable 持久化 + 异构 CLI/API 混编 + 人工闸门**<br>全量状态与 `lemma.delivery.v1` 结构化交接（按需分页 `read_result`）存于 Pi Durable + SQLite；支持重推理总控 + 高吞吐 Flash + 本机 CLI 混编；合并与推送由终端人类拍板 | 进程中断后可通过 `/task inspect\|resume\|supply\|reassign` 无损续接 |
+| **1. Route**<br>V3 零 Token 拓扑路由 | 小改动也走完整编排，协调税比写代码还贵 | 零模型调用先跑 `1-hop Ego-Graph` + 只读 AST 控制流探针（`route_coding_task` + Git `HEAD` 内存缓存），按风险直通快路、挂载盲审或升级全量编排 |
+| **2. Race & Isolate**<br>并行 Best-of-N Worktree 竞速 | 单模型遇到难 Bug 容易钻牛角尖或写出膨胀补丁 | `race_coding_task` 在 2~3 个物理隔离 Git Worktree 中并行探索，按**自动验收通过 > 最小 Diff > 更低花费**客观淘汰并清理落选分支 |
+| **3. Adversarial Review**<br>黑盒盲审 + 可执行只读反例 | 执行者自述掩盖回归；同源模型互相礼貌放水 | 盲审剥离执行者自述、只审客观 `git diff`；自动识别同源模型家族并切入对抗模式，**可执行只读反例探针**失败时强制将 `accept` 翻转为 `rework` |
+| **4. Human Gate & Portability**<br>联合集成 + 人类闸门 + 会话所有权 | 私自改乱主目录、多分支合冲突、被云端黑盒锁定 | 多分支经 `integrate_changes` 联合测试，主工作区仅在人工 `/apply` 或点击确认后合入；支持 `/export [md\|json]` 导出零锁定 `lemma.session.v1` 记录 |
 
-### 生态位对比：为什么选 Lemma？
+<div align="center">
+  <img src="docs/assets/workspace-preview.png" alt="Lemma Workspace 可视化研发外壳" width="920" />
+  <p><sub>独立可视化研发外壳（<code>http://127.0.0.1:8787/workspace</code>）：4 步协作闭环条 · 人话版决策解读 · 并行竞速对比 · 行级彩色 Diff &amp; 人类合并闸门</sub></p>
+</div>
 
-| 维度 | 单个编码 CLI | 桌面多开工作台（ADE） | **Lemma（引理）** |
-|---|---|---|---|
-| **协作方式** | 1 人 ↔ 1 个 Agent | 1 人同时盯 N 个独立窗口、手动拆单 | **1 人 → 总控 → DAG 团队协同**（拆单、并行、盲审、集成） |
-| **可靠性与持久化** | 会话中断易丢上下文 | 依赖前端/PTY 存活 | **Pi Durable 状态机 + SQLite**（断点续跑 + 跨会话仓库记忆） |
-| **代码合并** | 手动合并或直接改工作区 | 独立 worktree + 人工逐个合并 | **独立 worktree + 三方联合集成检查 + 人工拍板合并** |
-| **模型与限流** | 绑定单一订阅或单一厂商 | 手动查看额度并切号 | **内置本地统一网关**（多 Key 粘性轮转、429 冷却降级、跨协议桥接、出站脱敏） |
+### 架构边界：厚内核 × 薄外壳
 
-> 核心架构图示、消融对照见下方**可视化分析**，完整数据记录见 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)。
+- **执行内核（Core / CLI）**：Pi Durable 状态机、前缀缓存友好的极简系统提示（`Progressive Disclosure` + `get_workflow_guide`）、`beforeTool` 路径契约（`scope: { allow, forbid }`）、死循环熔断与预算硬上限。
+- **双网页分工**：
+  - **`/workspace`（研发操作外壳）**：面向日常开发的三栏工作区（智能路由 / 单跳快路 / 并行竞速 / 全量编排一键发令、实时决策卡片、任务分工板、5 项能力互动指南、彩色 Diff 审阅与 Commit/PR 草稿）。
+  - **`/`（只读运营观测后台）**：本地统一模型代理网关观测（TTFT/TPS、Prompt Cache 命中率、429 冷却）、GitLens 提交图谱、DAG 拓扑与协作时间线。
 
-## 60 秒快速开始
+> 完整消融对照与评测数据见下方**可视化分析**与 [分层编码评测记录](docs/benchmarks/tiered-coding-evaluation.md)。
+
+## 30 秒快速开始
 
 - **环境要求**：Node.js ≥ 22.19、Git（worktree 隔离需要）；Windows 建议使用 Windows Terminal + PowerShell 7。
 - **成员支持**：Claude / Codex / Gemini 本机 CLI（提前各自登录），以及任意 OpenAI / Anthropic 兼容 API（DeepSeek、GLM、Kimi、中转站，见 [成员使用说明](docs/custom-agents.md)）。
@@ -50,10 +49,10 @@
 # 1. 全局安装（国内镜像若未同步可加 --registry=https://registry.npmjs.org/）
 npm install -g lemma-agent
 
-# 2. 进入任意项目目录启动（自动打开 ⊢ 终端与本地后台网页，零污染集中隔离数据至 ~/.lemma/）
+# 2. 进入任意项目目录启动（终端自动打印 /workspace 可视化工作区与后台地址，数据集中隔离至 ~/.lemma/）
 cd your-project && lemma
 
-# 3. 首次使用执行底栏向导 /onboarding，↑↓ 选择服务商或导入多把 Key 组成防 429 池即可开干！
+# 3. 浏览器打开 http://127.0.0.1:8787/workspace 直接选模式干活，或在终端执行 /onboarding 快速导入密钥
 ```
 
 <details>
@@ -81,21 +80,12 @@ cd pi-agent && npm install && npm start
 
 | 类别 | 常用命令与快捷键 |
 |---|---|
-| 引导与诊断 | `/onboarding`（多 Key 轮转池 / 云端托管 / 跨协议桥接） `/doctor` `/profile [economy\|strict\|overnight]` `/setup` `/model`（`Ctrl+L`） |
-| 会话与记忆 | `/clear` `/resume`（`Ctrl+K`） `/new` `/sessions` `/session new\|use\|rename` `/memory [list\|add\|forget\|clear]` `/learn [promote [--sync]]` |
+| 引导与诊断 | `/onboarding`（多 Key 轮转池 / 云端托管 / 跨协议桥接） `/doctor` `/profile [economy\|strict\|overnight]` `/setup` `/model`（`Ctrl+L`） `/web` |
+| 会话与导出 | `/clear` `/resume`（`Ctrl+K`） `/export [md\|json]`（导出 `lemma.session.v1`） `/memory [list\|add\|forget\|clear]` `/learn [promote [--sync]]` |
 | 任务与协作 | `/fast [--auto] [--review] [成员ID\|readonly] <任务>` `/issue <ref> \| batch <refs...>` `/tasks` `/ready` `/jobs` `/task inspect\|resume\|supply\|reassign\|cancel` `/goal` |
 | 改动与 PR | `/changes` `/diff <ID>` `/apply [ID\|all]` `/pr [<ID> \| sync <PR#>]` `/drop <ID>` `/clean` `/integrate create\|list\|show\|rerun\|repair\|cancel` |
 | 成员与规范 | `/agents` `/agent add\|edit\|enable\|disable\|model\|key` `/tool` `/mcp` `/rules [init\|sync]` `/limits edit` |
 | 快捷操作 | `Enter` 发送 · `Ctrl+J` 换行 · 滚轮/`PgUp`/`PgDn` 翻阅 · `Alt+End` 回最新 · `Ctrl+K` 会话 · `Ctrl+L` 模型 · `Alt+C` 关系树 · `Ctrl+T` 任务面板 · `Ctrl+E` 展开输出 · `Alt+T` 思考块 · `/exit` 干净退屏 |
-
-## 本地后台网页
-
-网页与终端共享同一套 Harness 状态（仅监听 `127.0.0.1` 并校验 Host/Origin，不可跨站控制）：
-
-- **总览与项目**：总览页实时展示**本地代理网关观测**（TTFT/TPS 中位、缓存命中率、通道健康与 429 冷却倒计时、脱敏审计与本机发现账号）和 CLI 运行子状态（等待输入/需登录/触发限流）；项目页含四格控制台、自适应分工看板、目标与角色分工。
-- **Git 工作台 (`#/changes`)**：GitLens 风格多仓库地铁提交图谱、Diff 代码行 `+` **行级批注一键打回修改**、**质量证据链徽章**（盲审通过/打回、对抗通过、Monitor 升档、集成状态）、**Draft PR / 同步 PR 反馈 / 沉淀经验到 RULES.md**、以及受控推送人工闸门。
-- **可观测与设置**：任务图谱 (`#/dag`)、协作时间线 (`#/topology`)、运行记录、派工明细、成员会话、用量、成员、Agent 规范扫描，以及含首次引导弹窗的配置面板。
-- **可选容器沙盒 & 大仓代码地图**：支持 `isolation.sandbox`（Docker 无特权断网容器执行测试）、跨语言依赖图 `repo_map` + TS/JS 词法去噪检索（`find_symbol`），以及 `pnpm/npm/Cargo/go.work` Monorepo 子包定向诊断（`check_diagnostics`）。
 
 ## 本地统一模型代理网关（可选）
 

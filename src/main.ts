@@ -3,7 +3,7 @@
 //   npm start -- "你的问题"    单次提问，答完退出（不开后台）
 //   npm run tui               新版终端，真实模型；--plain 回到普通模式
 //   --no-web                  不开后台网页
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -38,6 +38,8 @@ import { AgentTerminal, type ApplyPromptDecision, type ApplyPromptRequest } from
 import { conversationWelcome } from "./terminal-layout.ts";
 import { readyTasks, taskReadiness } from "./task-readiness.ts";
 import { detectWorkflowStalls } from "./task-workflow.ts";
+import { toViewItem } from "./view.ts";
+import { buildPortableSessionJson, renderPortableSessionMarkdown } from "./workbench-cards.ts";
 import {
 	buildBatchMorningBrief,
 	buildIssueAutonomousPrompt,
@@ -401,7 +403,10 @@ async function printBanner() {
 		proxyEnabled: Boolean(config.proxy?.enabled),
 	})) log(line);
 	log(c.cyan(`会话：${sessionId} · ${sessionCatalog.get(sessionId).title} · 总控 CID:${root.id}`));
-	if (admin) log(`${c.dim("后台网页：")}${c.cyan(admin.url)}`);
+	if (admin) {
+		log(`${c.dim("可视化工作区：")}${c.cyan(`${admin.url}/workspace`)}`);
+		log(`${c.dim("后台网页：")}${c.cyan(admin.url)}`);
+	}
 	log(c.dim(`总调度：${orchestrator.info?.type ?? config.orchestrator.type} · 配置文件：${configPath} · 会话存储：${config.storage}`));
 	for (const a of agents.filter((item) => !item.available)) {
 		log(`  ${c.red("○")} ${a.label ?? a.kind} (${a.kind}) — ${a.reason}`);
@@ -809,7 +814,32 @@ async function command(line: string): Promise<boolean> {
 		await assertConfigIdle();
 		log(await harness.commit((tx) => resolveOperation(tx, id, outcome as "succeeded" | "not_applied", parts.join(" "), Date.now()), context)); return true;
 	}
-	if (line === "/help") { log(MEMBER_HELP); log(TASK_HELP); log("/fast [成员ID|readonly] <任务> 单跳快路直连 · /projects 项目管理 · /project use|init|remove · /clear 新空会话（旧会话保留在 /resume）· /resume 恢复会话 · /sessions 管理会话 · /tasks 分工 · /jobs 后台任务 · /model 选择当前总控模型 · /web 网页 · /exit 退出"); log("/ready 就绪队列 · /workflow status|pause|resume 协作控制 · Enter 发送 · Ctrl+J 换行 · 滚轮/PgUp/PgDn 翻阅 · Ctrl+Home/End 到顶/最新 · Alt+End 最新 · Ctrl+K 会话 · Alt+C 关系树 · Ctrl+L 模型 · Ctrl+T 任务面板 · Ctrl+E 工具详情 · Alt+T 思考"); log("/history 补载更早记录 · /thinking 展开/收起思考 · Ctrl+Shift+F 搜索已加载记录；思考仅展示服务实际返回的内容。"); return true; }
+	if (/^\/export(?:\s|$)/.test(line)) {
+		const arg = line.slice(7).trim().toLowerCase();
+		if (arg && arg !== "md" && arg !== "json") throw new Error("用法：/export [md|json]");
+		const fmt = arg === "json" ? "json" : "md";
+		const page = await root.entries({}, 500, undefined, context);
+		const items = page.items.map((e) => toViewItem(e)).filter((x): x is NonNullable<typeof x> => Boolean(x));
+		const budgetDoc = (await harness.snapshot(RunBudget, context)) as { spent?: number } | undefined;
+		const exportInput = {
+			conversationId: String(root.id),
+			workdir: config.workdir,
+			profile: config.profile ?? "economy",
+			spentUsd: budgetDoc?.spent ?? 0,
+			budgetLimitUsd: config.budget.perRunUsd,
+			items: items as any[],
+			changes: app.changes.list(),
+			cards: app.jobs.recentCards(),
+		};
+		const exportDir = resolve(config.workdir, ".pi-agent", "exports");
+		mkdirSync(exportDir, { recursive: true });
+		const outFile = resolve(exportDir, `session-${Date.now()}.${fmt}`);
+		const content = fmt === "json" ? JSON.stringify(buildPortableSessionJson(exportInput), null, 2) : renderPortableSessionMarkdown(exportInput);
+		writeFileSync(outFile, content, "utf8");
+		log(c.green(`✓ 已导出可移植会话记录（${fmt.toUpperCase()}）：${outFile}`));
+		return true;
+	}
+	if (line === "/help") { log(MEMBER_HELP); log(TASK_HELP); log("/fast [成员ID|readonly] <任务> 单跳快路直连 · /export [md|json] 导出可移植会话 · /projects 项目管理 · /project use|init|remove · /clear 新空会话（旧会话保留在 /resume）· /resume 恢复会话 · /sessions 管理会话 · /tasks 分工 · /jobs 后台任务 · /model 选择当前总控模型 · /web 网页 · /exit 退出"); log("/ready 就绪队列 · /workflow status|pause|resume 协作控制 · Enter 发送 · Ctrl+J 换行 · 滚轮/PgUp/PgDn 翻阅 · Ctrl+Home/End 到顶/最新 · Alt+End 最新 · Ctrl+K 会话 · Alt+C 关系树 · Ctrl+L 模型 · Ctrl+T 任务面板 · Ctrl+E 工具详情 · Alt+T 思考"); log("/history 补载更早记录 · /thinking 展开/收起思考 · Ctrl+Shift+F 搜索已加载记录；思考仅展示服务实际返回的内容。"); return true; }
 	if (/^\/projects?(?:\s|$)/.test(line)) {
 		const [, sub = "list", ...rest] = line.split(/\s+/);
 		const targetQuery = rest.join(" ").trim();
@@ -1280,7 +1310,7 @@ async function command(line: string): Promise<boolean> {
 			log(MEMBER_HELP);
 			return true;
 		case "/web":
-			log(admin ? `后台网页：${c.cyan(admin.url)}` : c.dim("后台网页没有开启（--no-web 或配置 web.enabled=false）"));
+			log(admin ? `可视化工作区：${c.cyan(`${admin.url}/workspace`)}\n后台网页：${c.cyan(admin.url)}` : c.dim("后台网页没有开启（--no-web 或配置 web.enabled=false）"));
 			return true;
 		case "/usage": {
 			const usage = (await harness.usage(context)) as any;

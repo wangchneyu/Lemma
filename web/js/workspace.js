@@ -227,6 +227,20 @@ function renderTopbar() {
 	const limit = state.appState?.budget?.perRunUsd;
 	$("#wsCostMeter").textContent = limit ? `$${spent.toFixed(2)} / $${Number(limit).toFixed(2)}` : `$${spent.toFixed(2)}`;
 
+	const usageRows = state.appState?.usage ?? [];
+	const totalIn = usageRows.reduce((s, u) => s + Number(u.input ?? 0), 0);
+	const totalCacheRead = usageRows.reduce((s, u) => s + Number(u.cacheRead ?? 0), 0);
+	const cacheEl = $("#wsCacheMeter");
+	if (cacheEl) {
+		if (totalCacheRead > 0 && totalIn + totalCacheRead > 0) {
+			const pct = Math.round((totalCacheRead / (totalIn + totalCacheRead)) * 100);
+			cacheEl.hidden = false;
+			cacheEl.textContent = `Cache ${pct}%`;
+		} else {
+			cacheEl.hidden = true;
+		}
+	}
+
 	const running = state.busyRun || state.live?.busy;
 	$("#wsStatus").dataset.state = running ? "busy" : "idle";
 	$("#wsStatusText").textContent = running ? `执行中${state.live?.turns ? ` · 第 ${state.live.turns + 1} 轮` : ""}` : "待命";
@@ -643,6 +657,8 @@ function buildCommands() {
 		{ label: "切换明暗主题", hint: "theme", run: () => $("#wsThemeBtn").click() },
 		{ label: "新建独立对话会话", hint: "new", run: () => $("#wsNewConvBtn").click() },
 		{ label: "重置模型上下文", hint: "reset", run: () => $("#wsResetBtn").click() },
+		{ label: "导出可移植会话 (Markdown)", hint: "export md", run: () => triggerExport("md") },
+		{ label: "导出可移植会话 (JSON)", hint: "export json", run: () => triggerExport("json") },
 		{ label: "打开只读运营后台", hint: "/", run: () => { location.href = "/"; } },
 	];
 	for (const ch of state.changes.slice(0, 8)) {
@@ -671,6 +687,16 @@ function openPalette() {
 	$("#wsCmdInput").focus();
 }
 
+function triggerExport(format = "md") {
+	const a = document.createElement("a");
+	a.href = `/api/workbench/export?format=${encodeURIComponent(format)}`;
+	a.download = `lemma-session.${format}`;
+	document.body.append(a);
+	a.click();
+	a.remove();
+	toast(`正在导出 ${format.toUpperCase()} 会话记录`);
+}
+$("#wsExportBtn").addEventListener("click", () => triggerExport("md"));
 $("#wsCmdBtn").addEventListener("click", openPalette);
 $("#wsCmdInput").addEventListener("input", () => { state.cmdIndex = 0; renderPalette(); });
 $("#wsCmdList").addEventListener("click", (e) => {

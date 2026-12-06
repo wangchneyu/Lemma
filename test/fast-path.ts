@@ -139,7 +139,7 @@ try {
 		},
 	]);
 	await (await app.root.submit({ type: "input", content: "查一下盲审和对抗测试怎么配" }, context)).wait(context);
-	check(seenSystemText.includes("get_workflow_guide") && !seenSystemText.includes("5g.") && seenSystemText.length < 5500, `总控常驻系统提示文本已瘦身至 ${seenSystemText.length} 字符（Progressive Disclosure）`);
+	check(seenSystemText.includes("get_workflow_guide") && !seenSystemText.includes("5g.") && seenSystemText.length < 4800, `总控常驻系统提示文本已瘦身至 ${seenSystemText.length} 字符（Progressive Disclosure）`);
 	check(loadedGuideText.includes("代码盲审") && loadedGuideText.includes("challenger"), "get_workflow_guide 按需加载完整盲审细则");
 	for (const topic of Object.keys(WORKFLOW_GUIDES) as WorkflowGuideTopic[]) {
 		const g = getWorkflowGuide(topic);
@@ -555,6 +555,20 @@ try {
 			check(
 				apiRaceRes.status === 200 && apiRaceJson.ok === true && apiRaceJson.outcome?.winner?.member === "codex",
 				`POST /api/workbench/run(mode=race) 端到端完成竞速并选出 winner=${apiRaceJson.outcome?.winner?.member}`,
+			);
+
+			const expJsonRes = await fetch(`${wbAdmin.url}/api/workbench/export?format=json`);
+			const expJson = await expJsonRes.json() as any;
+			check(
+				expJsonRes.status === 200 && expJson.schema === "lemma.session.v1" && expJson.cards?.races?.length >= 1 && expJson.changes?.length >= 1,
+				`GET /api/workbench/export?format=json 返回可移植 lemma.session.v1（races=${expJson.cards?.races?.length}）`,
+			);
+
+			const expMdRes = await fetch(`${wbAdmin.url}/api/workbench/export?format=md`);
+			const expMdText = await expMdRes.text();
+			check(
+				expMdRes.status === 200 && (expMdRes.headers.get("content-type") ?? "").includes("text/markdown") && expMdText.includes("# Lemma Session Export") && expMdText.includes("并行 Best-of-N 竞速"),
+				"GET /api/workbench/export?format=md 返回完整可读 Markdown 会话报告",
 			);
 		} finally {
 			await wbAdmin.close();

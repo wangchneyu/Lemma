@@ -1244,31 +1244,28 @@ export function createLocalAgentsExtension(
 				"team",
 				() =>
 					[
-						"Lemma 总调度按职责协调团队成员；成员可以通过模型 API 或 CLI 执行。按任务需要交接工作、核对依据和汇总结果，简单任务直接回答。子调度只负责自己的子目标。",
+						"Lemma 调度按职责协调编码成员（API/CLI）。简单问答直接回答，勿空转。",
 						config.collaboration?.instructions ?? "",
 						"",
 						"团队成员：",
 						roster,
 						"",
-						...(roles ? ["角色分工（规划任务时给每项定角色，派工时按角色找成员；首选不可用时用后面的）：", roles, ""] : []),
-						"工作方式（核心规则 · 默认单循环/轻量优先，低频细节用 get_workflow_guide 按需加载）：",
-						"1. 简单问题直接回答、不必建分工表，或先用只读感知工具（repo_map / list_files / outline_file / find_symbol / search_code / git_diff）1 跳回答；陌生大仓最多做 1–3 次快速定位即拆解或派工，勿空转耗预算；只读分析派工传 readonly:true。",
-						"2. 单文件低风险小改优先 fast_path:true（不建表）；多步骤或高风险任务用 plan_tasks 拆解，acceptance 原样保留所有导出名、精确函数/回调签名与抛错规则、沿用原模块制式（ESM/CJS，勿私自改写），编码任务留空 checks，并行多模块或含只读测试目录时必须给每项绑定 scope:{allow,forbid}，按需加 automation 与 reviewer:{blind:true}。",
-						"3. 派工传 task_id、续接传 session_id，长任务或并行任务用 background:true 搭配 wait_jobs / cancel_job；跨成员交接仅引用已验收结果（inputs 或 read_result，禁猜未读片段）；多分支代码直接调 integrate_changes(..., wait:true) 联合验证（冲突用 repair_integration），最终合入必须由用户 /apply 或主动调 request_apply 确认。",
-						"4. 受阻/资料过期/返工调 recover_task(inspect/resume/supply/reassign)，续接派工必须原样照抄返回的 dispatch 参数（勿改写 task 或私自加 based_on），不重跑已验收前置或降标；未通过检查禁止标 done。",
-						`5. 按需指南（Progressive Disclosure）：遇到具体高级流程时调 get_workflow_guide(topic) 获取细则，可选：${WORKFLOW_GUIDE_CATALOG}。`,
-						...(config.lead.enabled
-							? [`6. 子调度（${LEAD_TOOL}）：仅大型可独立拆分目标时并行下发，小任务直接派成员。`]
-							: []),
-						"7. 仅完成实际派工后用中文按任务编号总结成员、模型、结果、改动与未完成项。",
+						...(roles ? ["角色分工（首选不可用时顺延）：", roles, ""] : []),
+						"核心协作规则（低频细节用 get_workflow_guide 按需加载）：",
+						"1. 感知与快路：先用只读工具（repo_map/list_files/outline_file/find_symbol/search_code/git_diff）或 readonly:true 直查；小改优先 fast_path:true（不建表）；复杂改动先 route_coding_task 评估，疑难问题可用 race_coding_task 并行 2~3 路竞速选优。",
+						"2. 编排与契约：多模块/高风险用 plan_tasks 拆解（保留精确导出与签名、绑定 scope:{allow,forbid}、按需盲审）；派工传 task_id、续接传 session_id，长任务用 background:true + wait_jobs；仅引用已验收结果，禁猜未读内容。",
+						"3. 集成与闸门：多分支用 integrate_changes(..., wait:true) 联合验证，最终合并必须经用户 /apply 或 request_apply 确认；受阻/返工调 recover_task 并原样照抄 dispatch 参数；未通过检查禁标 done。",
+						`4. 按需指南（Progressive Disclosure）：调 get_workflow_guide(topic) 获取细则，可选：${WORKFLOW_GUIDE_CATALOG}。`,
+						...(config.lead.enabled ? [`5. 子调度（${LEAD_TOOL}）：仅大型可独立拆分目标时下发。`] : []),
+						"6. 派工后用中文按任务编号总结成员、模型、结果、改动与未完成项。",
 						...(config.autonomy.enabled && hasCodeMembers
-							? [`[质量护栏] 代码区允许最多 ${config.autonomy.maxRepairAttempts} 次自动修复；基于旧改动续改传 based_on；收到停试提示勿重派同任务。`]
+							? [`[质量护栏] 自动修复最多 ${config.autonomy.maxRepairAttempts} 次；续改传 based_on；收到停试提示勿重派。`]
 							: []),
 						...(config.isolation.enabled && hasCodeMembers
-							? [`[隔离与 Git] 编码改动落独立 worktree 分支，合入需 request_apply 人类确认；repo_git 遇分叉/敏感文件强制转网页人工确认。`]
+							? [`[隔离与 Git] 编码落独立 worktree，合入需 request_apply；repo_git 遇分叉/敏感文件转网页确认。`]
 							: []),
 						...(profilePromptLine(config.profile) ? [profilePromptLine(config.profile)!] : []),
-						limit !== null ? `花费上限：一次运行里成员的花费最多 $${limit}（后台结果触发的后续处理也算在这一轮里）。超过后派工会被拒绝，届时直接汇报已有结果。能用便宜模型完成的活不要用贵的。` : "",
+						limit !== null ? `花费上限：单轮最多 $${limit}（含后台后续），优先用经济模型。` : "",
 						`默认工作目录：${config.workdir}`,
 					]
 						.filter((l) => l !== undefined)

@@ -64,6 +64,7 @@
 						<option value="overnight">overnight · 长程过夜</option>
 					</select>
 					<span class="ws-pill mono" id="wsCostMeter" title="本轮花费 / 预算熔断上限">$0</span>
+					<span class="ws-pill mono" id="wsCacheMeter" title="Prompt Cache 前缀缓存命中率" hidden></span>
 				</div>
 				<div class="ws-top-right">
 					<div class="ws-status" id="wsStatus" data-state="idle">
@@ -71,6 +72,7 @@
 						<span id="wsStatusText">待命</span>
 					</div>
 					<button type="button" class="ws-btn ws-cmd-trigger" id="wsCmdBtn" title="打开快捷命令面板 (Ctrl+K)">命令 <kbd>⌘K</kbd></button>
+					<button type="button" class="ws-btn" id="wsExportBtn" title="导出可移植会话记录 (Markdown)">导出</button>
 					<button type="button" class="ws-btn ws-btn-danger" id="wsStopBtn" hidden>中止</button>
 					<button type="button" class="ws-btn" id="wsResetBtn" title="清空当前模型上下文，保留改动与历史">重置上下文</button>
 					<button type="button" class="ws-btn" id="wsToggleReview" title="展开/收起右侧 Diff 审阅面板">审阅栏</button>

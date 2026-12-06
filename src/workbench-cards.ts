@@ -230,3 +230,123 @@ export function buildWorkbenchSnapshot(input: {
 		races: cards.filter((c): c is RaceCardData => c.kind === "race"),
 	};
 }
+
+export const PORTABLE_SESSION_SCHEMA = "lemma.session.v1" as const;
+
+export interface PortableSessionExportInput {
+	conversationId: string;
+	sessionTitle?: string;
+	workdir: string;
+	profile: string;
+	exportedAt?: number;
+	spentUsd?: number;
+	budgetLimitUsd?: number | null;
+	cacheHitRate?: number | null;
+	items: Array<{ type: string; text?: string; name?: string; isError?: boolean; at?: number }>;
+	changes: ChangeRecord[];
+	cards: WorkbenchCard[];
+}
+
+/** 构造可移植、零供应商锁定的标准化会话导出 JSON（lemma.session.v1） */
+export function buildPortableSessionJson(input: PortableSessionExportInput) {
+	const exportedAt = input.exportedAt ?? Date.now();
+	const cards = [...input.cards].sort((a, b) => a.at - b.at);
+	return {
+		schema: PORTABLE_SESSION_SCHEMA,
+		exportedAt,
+		conversationId: input.conversationId,
+		...(input.sessionTitle ? { sessionTitle: input.sessionTitle } : {}),
+		workdir: input.workdir,
+		profile: input.profile,
+		budget: {
+			spentUsd: Number((input.spentUsd ?? 0).toFixed(4)),
+			perRunLimitUsd: input.budgetLimitUsd ?? null,
+		},
+		cacheHitRate: input.cacheHitRate ?? null,
+		changes: input.changes.map((ch) => ({
+			id: ch.id,
+			agent: ch.agent,
+			...(ch.model ? { model: ch.model } : {}),
+			branch: ch.branch,
+			status: ch.status,
+			filesCount: ch.files.length,
+			add: ch.add,
+			del: ch.del,
+			task: ch.task,
+			...(ch.verification ? { verification: ch.verification } : {}),
+			createdAt: ch.createdAt,
+			updatedAt: ch.updatedAt,
+		})),
+		cards: {
+			routes: cards.filter((c): c is RouteCardData => c.kind === "route"),
+			reviews: cards.filter((c): c is BlindReviewCardData => c.kind === "blind_review"),
+			races: cards.filter((c): c is RaceCardData => c.kind === "race"),
+		},
+		transcript: input.items
+			.filter((it) => it.type === "user" || (it.type === "assistant" && it.text?.trim()) || it.type === "tool" || it.type === "job")
+			.map((it) => ({
+				type: it.type,
+				...(it.at !== undefined ? { at: it.at } : {}),
+				...(it.name ? { toolName: it.name } : {}),
+				...(it.isError !== undefined ? { isError: it.isError } : {}),
+				text: String(it.text ?? ""),
+			})),
+	};
+}
+
+/** 将会话决策卡片、Worktree 改动与对话记录导出为独立可读 Markdown */
+export function renderPortableSessionMarkdown(input: PortableSessionExportInput): string {
+	const data = buildPortableSessionJson(input);
+	const ts = new Date(data.exportedAt).toISOString();
+	const lines: string[] = [
+		`# Lemma Session Export`,
+		"",
+		`- **Schema**: \`${data.schema}\``,
+		`- **Exported At**: ${ts}`,
+		`- **Conversation**: \`${data.conversationId}\`${data.sessionTitle ? ` (${data.sessionTitle})` : ""}`,
+		`- **Workdir**: \`${data.workdir}\``,
+		`- **Profile**: \`${data.profile}\``,
+		`- **Spent / Limit**: $${data.budget.spentUsd.toFixed(4)}${data.budget.perRunLimitUsd !== null ? ` / $${data.budget.perRunLimitUsd.toFixed(2)}` : ""}`,
+		...(data.cacheHitRate !== null ? [`- **Prompt Cache Hit Rate**: ${data.cacheHitRate}%`] : []),
+		"",
+	];
+
+	const allCards = [...input.cards].sort((a, b) => a.at - b.at);
+	lines.push("## Multi-Agent Decision Cards", "");
+	if (!allCards.length) {
+		lines.push("_No routing, blind review, or race cards recorded in this session._", "");
+	} else {
+		for (const card of allCards) {
+			lines.push("```text");
+			if (card.kind === "route") lines.push(formatRouteCard(card, { plain: true }));
+			else if (card.kind === "blind_review") lines.push(formatBlindReviewCard(card, { plain: true }));
+			else lines.push(formatRaceCard(card, { plain: true }));
+			lines.push("```", "");
+		}
+	}
+
+	lines.push("## Isolated Worktree Changes", "");
+	if (!data.changes.length) {
+		lines.push("_No isolated worktree changes recorded._", "");
+	} else {
+		lines.push("| Change | Agent | Branch | Status | Diff | Verification |");
+		lines.push("| :--- | :--- | :--- | :--- | :--- | :--- |");
+		for (const ch of data.changes) {
+			const ver = ch.verification ? (ch.verification.passed ? "PASS" : "FAIL") : "NONE";
+			lines.push(`| #${ch.id} | ${ch.agent}${ch.model ? ` (${ch.model})` : ""} | \`${ch.branch}\` | ${ch.status} | ${ch.filesCount}f +${ch.add}/-${ch.del} | ${ver} |`);
+		}
+		lines.push("");
+	}
+
+	lines.push("## Transcript Excerpts", "");
+	if (!data.transcript.length) {
+		lines.push("_No transcript entries._", "");
+	} else {
+		for (const item of data.transcript.slice(-60)) {
+			const tag = item.type === "user" ? "User" : item.type === "assistant" ? "Orchestrator" : item.toolName ? `Tool(${item.toolName})` : item.type;
+			lines.push(`### ${tag}`, "", item.text.trim() ? item.text.trim().slice(0, 2000) : "_(empty)_", "");
+		}
+	}
+
+	return lines.join("\n");
+}
