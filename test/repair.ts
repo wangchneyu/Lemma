@@ -97,6 +97,7 @@ try {
 	config.autonomy.checks = [{ name: "prepare reassignment failure", command: "node", args: ["-e", "process.exit(1)"] }];
 	config.budget.perRunUsd = 3;
 	const tools = async (name: string, args: any) => { let reply: any; orch.faux.setResponses([fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" }), (request: any) => { reply = toolResults(request).at(-1); return fauxAssistantMessage(fauxText("OK")); }]); await (await app.root.submit({ type: "input", content: name }, context)).wait(context); assert(reply); return reply; };
+	await tools("load_tools", { group: "recovery" });
 	await tools("plan_tasks", { tasks: [{ title: "保留代码成果换成员恢复", acceptance: "original acceptance retained" }] });
 	await tools("ask_claude", { task: "KEEP_CODE_ON_REASSIGN", task_id: "T2" });
 	const { Board } = await import("../src/board.ts");

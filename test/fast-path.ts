@@ -129,18 +129,32 @@ try {
 	check(confirmPrompts === 1 && fast2.applied === undefined, "自动升级后不跳过审查直接弹合并，改动安全保留在独立分支");
 	check(fast2.result.text.includes("快路自动升级"), "返回文本包含明确的快路自动升级提示");
 
-	// 7. Progressive Disclosure：瘦身后系统提示 + get_workflow_guide 按需加载 6 大主题
+	// 7. Progressive Disclosure：瘦身后系统提示 + 延迟工具加载（首轮隐藏高阶工具 + 尾部追加保前缀缓存）
 	let loadedGuideText = "";
+	let turn1Tools: string[] = [];
+	let turn2Tools: string[] = [];
 	orch.faux.setResponses([
-		() => fauxAssistantMessage([fauxToolCall("get_workflow_guide", { topic: "review" }, { id: "gd-1" })], { stopReason: "toolUse" }),
 		(ctx: any) => {
+			turn1Tools = toolNames(ctx);
+			return fauxAssistantMessage([fauxToolCall("get_workflow_guide", { topic: "git" }, { id: "gd-1" })], { stopReason: "toolUse" });
+		},
+		(ctx: any) => {
+			turn2Tools = toolNames(ctx);
 			loadedGuideText = String(toolResults(ctx).at(-1)?.text ?? "");
-			return fauxAssistantMessage(fauxText("已按需获取盲审细则。"));
+			return fauxAssistantMessage(fauxText("已按需获取 Git 细则并加载 repo_git。"));
 		},
 	]);
-	await (await app.root.submit({ type: "input", content: "查一下盲审和对抗测试怎么配" }, context)).wait(context);
+	await (await app.root.submit({ type: "input", content: "查一下 Git 规范和分支推送规则" }, context)).wait(context);
 	check(seenSystemText.includes("get_workflow_guide") && !seenSystemText.includes("5g.") && seenSystemText.length < 4800, `总控常驻系统提示文本已瘦身至 ${seenSystemText.length} 字符（Progressive Disclosure）`);
-	check(loadedGuideText.includes("代码盲审") && loadedGuideText.includes("challenger"), "get_workflow_guide 按需加载完整盲审细则");
+	check(
+		!turn1Tools.includes("repo_git") && !turn1Tools.includes("recover_task") && !turn1Tools.includes("repair_integration") && !turn1Tools.includes("list_jobs"),
+		`首轮工具集已延迟隐藏高阶工具（常驻 ${turn1Tools.length} 个），节省 Prompt Token`,
+	);
+	check(
+		turn2Tools.at(-1) === "repo_git" && JSON.stringify(turn2Tools.slice(0, turn1Tools.length)) === JSON.stringify(turn1Tools),
+		"get_workflow_guide(git) 尾部追加 repo_git 且原有工具前缀顺序 100% 不变（Prefix Cache 友好）",
+	);
+	check(loadedGuideText.includes("repo_git"), "get_workflow_guide 按需加载 Git 细则");
 	for (const topic of Object.keys(WORKFLOW_GUIDES) as WorkflowGuideTopic[]) {
 		const g = getWorkflowGuide(topic);
 		check(g.includes(WORKFLOW_GUIDES[topic].title), `工作流指南主题 ${topic} 可正常按需提取`);

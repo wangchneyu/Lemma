@@ -77,6 +77,7 @@ async function toolCall(name: string, args: JsonObject) {
 }
 
 try {
+	await toolCall("load_tools", { group: "git" });
 	// 1. 多仓库列表、凭证脱敏、越界路径拦截
 	const reposRes = await (await fetch(`${admin.url}/api/git/repos`)).json() as any;
 	assert.equal(reposRes.repos.length, 2);

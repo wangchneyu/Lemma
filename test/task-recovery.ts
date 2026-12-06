@@ -29,6 +29,7 @@ try {
 	await run("ask_claude", { task_id: "T2", task: "COMPUTE_WITH_MISSING_SOURCE" });
 	const failed = (await board())!.tasks.T2!, oldResult = failed.latestResult!, session = failed.lastAttempt!.sessionId!; assert(session); assert(!fakeCalls(config).at(-1)!.prompt.includes("UNRELATED_TASK_DO_NOT_SEND"));
 	await run("review_task", { id: "T2", action: "block", result_id: oldResult, evidence: "NEED_SOURCE_FOR_AMOUNT" });
+	await run("load_tools", { group: "recovery" });
 	const beforePrepare = fakeCalls(config).length;
 	const inspected = JSON.parse(await run("recover_task", { id: "T2", action: "inspect" })); assert.equal(inspected.acceptedDependencies[0].result_id, acceptedId);
 	const plan = JSON.parse(await run("recover_task", { id: "T2", action: "supply", note: "NEW_SUPPLIED_SOURCE record42 amount42", result_id: oldResult }));
@@ -55,7 +56,7 @@ try {
 	await run("recover_task", { id: "T2", action: "reassign", member: "claude", note: "try bypass" }, true);
 	await app.harness.commit(async (tx) => { (await tx.doc(Operations)).operations.unknown!.status = "resolved"; }, ctx);
 	const cancelPlan = JSON.parse(await run("recover_task", { id: "T2", action: "resume", note: "resume after reconciliation" })); await run("recover_task", { id: "T2", action: "cancel", note: "wait for more information" }); await run("ask_codex", cancelPlan.dispatch, true);
-	const other = await app.harness.createConversation({ ownership: { kind: "ownerless" } }, ctx); await other.configure({ model: orch.ref }, ctx); await run("recover_task", { id: "T2", action: "resume", note: "cross owner" }, true, other);
+	const other = await app.harness.createConversation({ ownership: { kind: "ownerless" } }, ctx); await other.configure({ model: orch.ref }, ctx); await run("load_tools", { group: "recovery" }, false, other); await run("recover_task", { id: "T2", action: "resume", note: "cross owner" }, true, other);
 	check(true, "恢复不绕过未知外部操作、总控隔离、重复派工保护与取消计划");
 	let logs: string[] = []; const callsBefore = fakeCalls(config).length;
 	orch.faux.setResponses([fauxAssistantMessage(fauxText("background report received"))]);

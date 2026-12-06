@@ -992,19 +992,72 @@ function createRaceCodingTaskTool(
 	});
 }
 
+export const DEFERRED_TOOL_GROUPS = {
+	git: ["repo_git"],
+	recovery: ["recover_task"],
+	integration: ["repair_integration", "read_integration"],
+	jobs: ["list_jobs"],
+} as const;
+export type DeferredToolGroup = keyof typeof DEFERRED_TOOL_GROUPS;
+const DEFERRED_TOOL_SET = new Set<string>(Object.values(DEFERRED_TOOL_GROUPS).flat());
+
+const GUIDE_AUTO_LOAD_TOOLS: Partial<Record<string, readonly string[]>> = {
+	git: DEFERRED_TOOL_GROUPS.git,
+	recovery: DEFERRED_TOOL_GROUPS.recovery,
+	integration: DEFERRED_TOOL_GROUPS.integration,
+};
+
+function createLoadToolsTool() {
+	return defineTool({
+		name: "load_tools",
+		description: "按需加载延迟注册的高阶工具组（尾部追加，保护 Prompt Cache 前缀不失效）。可选 group：git / recovery / integration / jobs / all，或按 names 指定工具。",
+		parameters: obj({
+			group: opt(oneOf(["git", "recovery", "integration", "jobs", "all"], { description: "要激活的高阶工具分组" })),
+			names: opt(arr(str({ description: "可选指定延迟工具名" }))),
+		}),
+		replay: "safe",
+		execute: async (args: { group?: DeferredToolGroup | "all"; names?: string[] }) => {
+			const picked = new Set<string>();
+			if (args.group === "all") {
+				for (const name of DEFERRED_TOOL_SET) picked.add(name);
+			} else if (args.group && Object.prototype.hasOwnProperty.call(DEFERRED_TOOL_GROUPS, args.group)) {
+				for (const name of DEFERRED_TOOL_GROUPS[args.group]) picked.add(name);
+			}
+			for (const raw of args.names ?? []) {
+				const name = String(raw).trim();
+				if (DEFERRED_TOOL_SET.has(name)) picked.add(name);
+			}
+			const loaded = [...picked];
+			return {
+				output: [{
+					type: "text" as const,
+					text: loaded.length
+						? `已按需加载高阶工具：${loaded.join("、")}（下一轮可直接调用）。`
+						: `未匹配到延迟工具；可用分组：${Object.keys(DEFERRED_TOOL_GROUPS).join(" / ")}。`,
+				}],
+				...(loaded.length ? { control: { addTools: loaded } } : {}),
+			};
+		},
+	});
+}
+
 function createWorkflowGuideTool() {
 	return defineTool({
 		name: "get_workflow_guide",
-		description: `按需加载 Lemma 协作、盲审、恢复、联合集成、Git 推送或分级路由详细规范（Progressive Disclosure）。可选主题：${WORKFLOW_GUIDE_CATALOG}`,
+		description: `按需加载 Lemma 协作、盲审、恢复、联合集成、Git 推送或分级路由详细规范，并自动激活对应高阶工具。可选主题：${WORKFLOW_GUIDE_CATALOG}`,
 		parameters: obj({
 			topic: oneOf(["handoff", "recovery", "review", "integration", "git", "routing"], {
 				description: "指南主题名称",
 			}),
 		}),
 		replay: "safe",
-		execute: async (args: { topic: string }) => ({
-			output: [{ type: "text" as const, text: getWorkflowGuide(args.topic) }],
-		}),
+		execute: async (args: { topic: string }) => {
+			const autoLoad = GUIDE_AUTO_LOAD_TOOLS[args.topic];
+			return {
+				output: [{ type: "text" as const, text: getWorkflowGuide(args.topic) }],
+				...(autoLoad?.length ? { control: { addTools: [...autoLoad] } } : {}),
+			};
+		},
 	});
 }
 
@@ -1169,10 +1222,11 @@ export function createLocalAgentsExtension(
 		});
 		return { winner, ranked, droppedIds, summary: [header, "", ...rows].join("\n") };
 	};
-	const tools = [
+	const rawTools = [
 		...integrations.tools,
 		createReadResultTool(),
 		createWorkflowGuideTool(),
+		createLoadToolsTool(),
 		createRouteCodingTaskTool(config, hub),
 		createRaceCodingTaskTool(runRace),
 		createTaskReviewTool(project, config, changes),
@@ -1186,6 +1240,7 @@ export function createLocalAgentsExtension(
 		// 子调度：只给总调度；子调度自己的对话里会去掉它（只有一层）
 		...(config.lead.enabled ? [createLeadTool(deps)] : []),
 	];
+	const tools = rawTools.map((tool) => (DEFERRED_TOOL_SET.has(tool.name) ? { ...tool, deferred: true as const } : tool));
 	const available = new Set(agents.filter((a) => a.available).map((a) => a.kind));
 	const roster = agents
 		.map((a) => {
@@ -1255,7 +1310,7 @@ export function createLocalAgentsExtension(
 						"1. 感知与快路：先用只读工具（repo_map/list_files/outline_file/find_symbol/search_code/git_diff）或 readonly:true 直查；小改优先 fast_path:true（不建表）；复杂改动先 route_coding_task 评估，疑难问题可用 race_coding_task 并行 2~3 路竞速选优。",
 						"2. 编排与契约：多模块/高风险用 plan_tasks 拆解（保留精确导出与签名、绑定 scope:{allow,forbid}、按需盲审）；派工传 task_id、续接传 session_id，长任务用 background:true + wait_jobs；仅引用已验收结果，禁猜未读内容。",
 						"3. 集成与闸门：多分支用 integrate_changes(..., wait:true) 联合验证，最终合并必须经用户 /apply 或 request_apply 确认；受阻/返工调 recover_task 并原样照抄 dispatch 参数；未通过检查禁标 done。",
-						`4. 按需指南（Progressive Disclosure）：调 get_workflow_guide(topic) 获取细则，可选：${WORKFLOW_GUIDE_CATALOG}。`,
+						`4. 按需指南与工具（Progressive Disclosure）：调 get_workflow_guide(topic) 获取细则（自动激活对应工具），或用 load_tools(group) 显式加载 git/recovery/integration/jobs，可选指南：${WORKFLOW_GUIDE_CATALOG}。`,
 						...(config.lead.enabled ? [`5. 子调度（${LEAD_TOOL}）：仅大型可独立拆分目标时下发。`] : []),
 						"6. 派工后用中文按任务编号总结成员、模型、结果、改动与未完成项。",
 						...(config.autonomy.enabled && hasCodeMembers
