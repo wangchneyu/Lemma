@@ -31,6 +31,7 @@ export interface App {
 	checkAutoHandoff(turns: number, opts?: { autoContinue?: boolean; minIntervalMs?: number }, context?: Context): Promise<{ triggered: boolean; path?: string; threshold: number }>;
 	recoverTask: ReturnType<typeof createLocalAgentsExtension>["recover"];
 	fastDispatch: ReturnType<typeof createLocalAgentsExtension>["fastDispatch"];
+	raceDispatch: ReturnType<typeof createLocalAgentsExtension>["raceDispatch"];
 	/** 可选交互终端确认回调：供 request_apply 弹出同意合并确认 */
 	confirmApply?: ConfirmApplyFn;
 	/** Stage an idle-host update; applying retains the same Harness and conversation IDs. */
@@ -126,7 +127,7 @@ export async function openApp(
 	});
 	let confirmApply: ConfirmApplyFn | undefined;
 	const getConfirmApply = () => confirmApply;
-	let { extension, agents, memberExtensions, recover, fastDispatch, ensureWorkflow, integrations } = createLocalAgentsExtension(config, changes, project, jobs, getConfirmApply, proxy);
+	let { extension, agents, memberExtensions, recover, fastDispatch, raceDispatch, ensureWorkflow, integrations } = createLocalAgentsExtension(config, changes, project, jobs, getConfirmApply, proxy);
 	const registry = createRegistry();
 	registry.install(extension);
 	for (const extra of options.extensions ?? []) registry.install(extra);
@@ -214,7 +215,7 @@ export async function openApp(
 	return { harness, root, agents, changes, project, jobs, proxy,
 		get confirmApply() { return confirmApply; },
 		set confirmApply(fn) { confirmApply = fn; },
-		integrate: (...args) => integrations.start(...args), rerunIntegration: (...args) => integrations.startRerun(...args), repairIntegration: (...args) => integrations.startRepair(...args), cancelIntegration: (...args) => integrations.cancel(...args), recoverTask: (...args) => recover(...args), fastDispatch: (...args) => fastDispatch(...args), async workflow(action, context) {
+		integrate: (...args) => integrations.start(...args), rerunIntegration: (...args) => integrations.startRerun(...args), repairIntegration: (...args) => integrations.startRepair(...args), cancelIntegration: (...args) => integrations.cancel(...args), recoverTask: (...args) => recover(...args), fastDispatch: (...args) => fastDispatch(...args), raceDispatch: (...args) => raceDispatch(...args), async workflow(action, context) {
 		if (action === "status") return { paused: (await harness.snapshot(Workflow, context))?.controllers[String(root.id)]?.paused ?? false };
 		await harness.commit(async (tx) => {
 			const state = await tx.doc(Workflow); state.controllers[String(root.id)] ??= {}; state.controllers[String(root.id)]!.paused = action === "pause";
@@ -246,6 +247,7 @@ export async function openApp(
 			extension = prepared.extension; memberExtensions = prepared.memberExtensions;
 			recover = prepared.recover;
 			fastDispatch = prepared.fastDispatch;
+			raceDispatch = prepared.raceDispatch;
 			ensureWorkflow = prepared.ensureWorkflow;
 			integrations = prepared.integrations;
 			agents.splice(0, agents.length, ...prepared.agents);

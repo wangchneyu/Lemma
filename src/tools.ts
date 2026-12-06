@@ -2,6 +2,7 @@
 // 每次派工可以：由总调度选模型；在独立的 git worktree 里干活（改动等用户在终端确认后才合并）；
 // 受单次运行的花费上限约束；同步等结果，或者放到后台（background: true）由 wait_jobs 收结果。
 import { randomUUID } from "node:crypto";
+import { isAbsolute, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineExtension, defineTask, defineTool, hook, ToolTask, section, type Extension, type JsonObject, type ConversationId, type Tx } from "@earendil-works/pi-durable";
@@ -12,7 +13,7 @@ import { createCodeReadTools } from "./code-tools.ts";
 import { appendBoardMessage, Board, boardMessagesForTask, boardSummary, buildMilestoneHandoff, STATUS_LABEL, type BoardMessageKind, type BoardState, type BoardTask, type IntegrityMode, type ProjectFiles, type TaskStatus } from "./board.ts";
 import type { ChangeStore } from "./changes.ts";
 import { resolveCommand, autonomyChecksForRoot, type AgentKind, type AppConfig } from "./config.ts";
-import { applyChange } from "./change-ops.ts";
+import { applyChange, dropChange } from "./change-ops.ts";
 import type { ApplyPromptDecision, ApplyPromptItem, ApplyPromptRequest } from "./terminal.ts";
 import {
 	checkBudget,
@@ -41,7 +42,7 @@ import { RunBudget } from "./dispatch.ts";
 import { createTaskRecoveryTool, pendingRecovery, prepareRecovery, type RecoveryRequest } from "./task-recovery.ts";
 import { createRepoGitTool } from "./git-workbench.ts";
 import { readyTasks } from "./task-readiness.ts";
-import { checkerVerdict, collectReadOnlyTestSnapshot, createTaskWorkflow, detectWorkflowStalls, inlineDiffForReview } from "./task-workflow.ts";
+import { adversarialProbePromptNote, checkerVerdict, collectReadOnlyTestSnapshot, createTaskWorkflow, detectWorkflowStalls, inlineDiffForReview, isSameModelFamily, verifyCheckerVerdictWithProbe } from "./task-workflow.ts";
 import { createIntegrations, type IntegrationHooks } from "./integrations.ts";
 import { getWorkflowGuide, WORKFLOW_GUIDE_CATALOG } from "./workflow-guides.ts";
 import { profilePromptLine } from "./profiles.ts";
@@ -835,6 +836,66 @@ export interface FastDispatchOutcome {
 	applyMessage?: string;
 }
 
+export interface RaceCandidateSpec {
+	member: AgentKind;
+	model?: string;
+	hint?: string;
+}
+
+export interface RaceCandidateOutcome {
+	index: number;
+	member: AgentKind;
+	model?: string;
+	hint?: string;
+	changeId?: string;
+	branch?: string;
+	isError: boolean;
+	filesCount: number;
+	add: number;
+	del: number;
+	checksConfigured: boolean;
+	verificationPassed?: boolean;
+	costUsd?: number;
+	dropped?: boolean;
+	summary: string;
+}
+
+export interface RaceDispatchOptions {
+	candidates: RaceCandidateSpec[];
+	cwd?: string;
+	basedOn?: string;
+	dropLosers?: boolean;
+	signal?: AbortSignal;
+	onOutput?: (chunk: string) => void;
+}
+
+export interface RaceDispatchOutcome {
+	winner?: RaceCandidateOutcome;
+	ranked: RaceCandidateOutcome[];
+	droppedIds: string[];
+	summary: string;
+}
+
+/** 对并行 Best-of-N 竞速候选结果按客观信号确定性排序：验收通过 > 非空无错交付 > 最小 Diff（add+del）> 低费用 */
+export function rankRaceCandidates(candidates: RaceCandidateOutcome[]): { winner?: RaceCandidateOutcome; ranked: RaceCandidateOutcome[] } {
+	const hasDeliverable = (c: RaceCandidateOutcome) => !c.isError && Boolean(c.changeId) && c.filesCount > 0;
+	const isPassing = (c: RaceCandidateOutcome) => hasDeliverable(c) && (!c.checksConfigured || c.verificationPassed === true);
+	const ranked = [...candidates].sort((a, b) => {
+		const passDiff = Number(isPassing(b)) - Number(isPassing(a));
+		if (passDiff !== 0) return passDiff;
+		const delivDiff = Number(hasDeliverable(b)) - Number(hasDeliverable(a));
+		if (delivDiff !== 0) return delivDiff;
+		const diffSizeDiff = a.add + a.del - (b.add + b.del);
+		if (diffSizeDiff !== 0) return diffSizeDiff;
+		const costA = a.costUsd ?? Number.POSITIVE_INFINITY;
+		const costB = b.costUsd ?? Number.POSITIVE_INFINITY;
+		if (costA !== costB) return costA - costB;
+		return a.index - b.index;
+	});
+	const top = ranked[0];
+	return { winner: top && isPassing(top) ? top : undefined, ranked };
+}
+
 function createRouteCodingTaskTool(config: AppConfig) {
 	return defineTool({
 		name: "route_coding_task",
@@ -859,6 +920,59 @@ function createRouteCodingTaskTool(config: AppConfig) {
 				output: [{ type: "text" as const, text: summary }],
 				details: rec as unknown as JsonObject,
 			};
+		},
+	});
+}
+
+function createRaceCodingTaskTool(
+	runRace: (task: string, options: RaceDispatchOptions, io: DispatchIO) => Promise<RaceDispatchOutcome>,
+) {
+	return defineTool({
+		name: "race_coding_task",
+		description:
+			"并行 Best-of-N 隔离竞速（2~3 个独立 worktree 候选方案）：在同一编码任务上并行运行多个干净上下文成员或异构模型/不同思路提示，按自动验收通过优先与最小 Diff 选出唯一胜出分支保留待人工 /apply，默认自动清理落选 worktree。",
+		parameters: obj({
+			task: str({ description: "待竞速的编码任务描述" }),
+			candidates: arr(
+				obj({
+					member: str({ description: "可用编码成员名称（如 claude / codex / gemini / deepseek 等）" }),
+					model: opt(str({ description: "可选指定模型 ID（默认使用该成员默认模型）" })),
+					hint: opt(str({ description: "可选给该候选分支的差异化实现思路或策略提示" })),
+				}),
+				{ description: "2~3 个并行候选成员（支持异构模型或不同实现思路 hint）" },
+			),
+			cwd: opt(str({ description: "目标仓库目录，默认主工作目录" })),
+			based_on: opt(str({ description: "可选基线改动 ID，所有候选从同一改动快照分叉" })),
+			drop_losers: opt(bool({ description: "选出胜者后自动清理落选 worktree，默认 true" })),
+		}),
+		replay: "safe",
+		execute: async (
+			args: { task: string; candidates: RaceCandidateSpec[]; cwd?: string; based_on?: string; drop_losers?: boolean },
+			api,
+			context,
+		) => {
+			try {
+				const outcome = await runRace(
+					args.task,
+					{
+						candidates: args.candidates,
+						cwd: args.cwd,
+						basedOn: args.based_on,
+						dropLosers: args.drop_losers,
+					},
+					toolIO(api, context),
+				);
+				return {
+					output: [{ type: "text" as const, text: outcome.summary }],
+					details: {
+						winnerChangeId: outcome.winner?.changeId ?? null,
+						droppedIds: outcome.droppedIds,
+						candidates: outcome.ranked,
+					} as unknown as JsonObject,
+				};
+			} catch (error) {
+				return text(error instanceof Error ? error.message : String(error));
+			}
 		},
 	});
 }
@@ -894,6 +1008,7 @@ export function createLocalAgentsExtension(
 	ensureWorkflow(tx: Tx, controller: ConversationId): Promise<void>;
 	recover(controller: ConversationId, args: RecoveryRequest, key: string, context: Context): Promise<JobRecord>;
 	fastDispatch(controller: ConversationId, task: string, options?: FastDispatchOptions): Promise<FastDispatchOutcome>;
+	raceDispatch(controller: ConversationId, task: string, options: RaceDispatchOptions): Promise<RaceDispatchOutcome>;
 } {
 	const agents = detectAgents(config);
 	// API 成员的工具扩展：只装给它们自己的子对话，总调度看不到
@@ -918,11 +1033,110 @@ export function createLocalAgentsExtension(
 	integrationHooks.enqueue = enqueueInternal;
 	integrationHooks.ensureWorkflow = workflow.ensure;
 	const hasCodeMembers = agents.some((a) => a.available && config.agents[a.kind].workspace !== "none");
+	const runRace = async (task: string, options: RaceDispatchOptions, baseIo: DispatchIO): Promise<RaceDispatchOutcome> => {
+		const trimmed = task.trim();
+		if (!trimmed) throw new Error("请输入要竞速的编码任务描述。");
+		if (!config.isolation.enabled) throw new Error("并行竞速需要开启隔离工作区（isolation.enabled = true）。");
+		if (!Array.isArray(options.candidates) || options.candidates.length < 2 || options.candidates.length > 3) {
+			throw new Error("并行竞速需要提供 2~3 个候选方案（candidates 数量须为 2 或 3）。");
+		}
+		for (const spec of options.candidates) {
+			if (!commands.has(spec.member) || config.agents[spec.member]?.workspace === "none") {
+				throw new Error(`候选成员 ${spec.member} 不可用或不是编码工作区成员。`);
+			}
+		}
+		const over = await checkBudget(baseIo, config);
+		if (over) throw new Error(over);
+
+		const targetDir = options.cwd?.trim()
+			? (isAbsolute(options.cwd.trim()) ? options.cwd.trim() : resolve(config.workdir, options.cwd.trim()))
+			: config.workdir;
+		const checksConfigured = config.autonomy.enabled && autonomyChecksForRoot(targetDir, config).length > 0;
+
+		const outcomes = await Promise.all(
+			options.candidates.map(async (spec, index): Promise<RaceCandidateOutcome> => {
+				const candidateIo: DispatchIO = {
+					...baseIo,
+					callId: `${baseIo.callId}:race:${index}`,
+					taskId: `${baseIo.taskId}:race:${index}`,
+					memo: (name, candidate) => baseIo.memo(`race:${index}:${name}`, candidate),
+					output: (chunk) => baseIo.output(`[race#${index + 1} ${spec.member}] ${chunk}`),
+					details: async () => {},
+				};
+				const hintText = spec.hint?.trim();
+				const candidateTask = hintText ? `${trimmed}\n\n[并行探索方案提示]\n${hintText}` : trimmed;
+				const label = agentAdapter(spec.member, config.agents[spec.member]).label;
+				const result = await managedDispatch(
+					spec.member,
+					commands.get(spec.member)!,
+					deps,
+					{
+						task: candidateTask,
+						...(spec.model ? { model: spec.model } : {}),
+						...(options.cwd ? { cwd: options.cwd } : {}),
+						...(options.basedOn ? { based_on: options.basedOn } : {}),
+					},
+					candidateIo,
+					label,
+				);
+				const changeId = typeof result.details?.changeId === "string" ? result.details.changeId : undefined;
+				const ch = changeId ? changes.get(changeId) : undefined;
+				const costUsd = typeof result.details?.costUsd === "number" ? result.details.costUsd : undefined;
+				return {
+					index,
+					member: spec.member,
+					model: ch?.model ?? spec.model,
+					...(hintText ? { hint: hintText } : {}),
+					...(changeId ? { changeId } : {}),
+					...(ch?.branch ? { branch: ch.branch } : {}),
+					isError: Boolean(result.isError),
+					filesCount: ch?.files.length ?? 0,
+					add: ch?.add ?? 0,
+					del: ch?.del ?? 0,
+					checksConfigured,
+					...(ch?.verification ? { verificationPassed: ch.verification.passed && ch.verification.head === ch.head } : {}),
+					...(costUsd !== undefined ? { costUsd } : {}),
+					summary: clip(result.text, 240),
+				};
+			}),
+		);
+
+		const { winner, ranked } = rankRaceCandidates(outcomes);
+		const droppedIds: string[] = [];
+		if (winner && options.dropLosers !== false) {
+			for (const c of ranked) {
+				if (!c.changeId || c.changeId === winner.changeId) continue;
+				try {
+					const r = await dropChange(changes, c.changeId);
+					if (r.ok) {
+						c.dropped = true;
+						droppedIds.push(c.changeId);
+					}
+				} catch {
+					/* 清理失败不影响胜出结果保留 */
+				}
+			}
+			hub.changed();
+		}
+
+		const header = winner
+			? `🏁 并行竞速胜出方案：改动 #${winner.changeId}（成员 ${winner.member}${winner.model ? ` / ${winner.model}` : ""}，分支 ${winner.branch ?? "-"}，${winner.filesCount} 文件 +${winner.add} −${winner.del}${winner.checksConfigured ? `，自动验收=${winner.verificationPassed ? "通过" : "未通过"}` : ""}）。主目录未修改，可 /diff ${winner.changeId} 审查或 /apply ${winner.changeId} 合并。`
+			: "⚠ 并行竞速未产生通过验收的可用改动，所有候选均保留供检查或调整后重跑。";
+		const rows = ranked.map((c, rankIdx) => {
+			const tag = winner?.changeId === c.changeId && winner?.index === c.index ? "WINNER" : c.dropped ? "DROPPED" : c.isError ? "ERROR" : "LOSER";
+			const checkLabel = c.checksConfigured ? (c.verificationPassed ? "checks=PASS" : "checks=FAIL") : "checks=none";
+			const diffLabel = `${c.filesCount}f +${c.add}/-${c.del}`;
+			const costLabel = c.costUsd !== undefined ? ` $${c.costUsd.toFixed(4)}` : "";
+			return `${rankIdx + 1}. [${tag}] #${c.changeId ?? "-"} ${c.member}${c.model ? `(${c.model})` : ""} · ${checkLabel} · ${diffLabel}${costLabel}${c.hint ? ` · hint: ${c.hint}` : ""}`;
+		});
+		return { winner, ranked, droppedIds, summary: [header, "", ...rows].join("\n") };
+	};
 	const tools = [
 		...integrations.tools,
 		createReadResultTool(),
 		createWorkflowGuideTool(),
 		createRouteCodingTaskTool(config),
+		createRaceCodingTaskTool(runRace),
 		createTaskReviewTool(project, config, changes),
 		createTaskRecoveryTool(project, config, changes),
 		createRepoGitTool({ config, changes, getHarness: () => hub.harness, onChanged: () => hub.changed() }),
@@ -1187,11 +1401,15 @@ export function createLocalAgentsExtension(
 						output: (chunk) => options.onOutput?.(`[盲审 ${revKind}] ${chunk}`),
 						details: async () => {},
 					};
+					const coderModel = options.model ?? config.agents[kind]?.defaultModel;
+					const reviewerModel = config.agents[revKind]?.defaultModel;
+					const sameFamilyNote = adversarialProbePromptNote(isSameModelFamily(coderModel, reviewerModel), false);
 					const reviewTask = [
 						`【轻量代码盲审（Fresh-Context Blind Review）】任务目标：${trimmed}`,
 						`改动 #${ch.id}（${ch.files.length} 个文件，+${ch.add} -${ch.del}）：${ch.files.map((f) => f.path).join("、")}`,
 						preDiff ? `\n【客观 git_diff】\n\`\`\`diff\n${preDiff.text}\n\`\`\`` : "请使用只读工具 git_diff / read 核对真实代码变动。",
 						testSnap ? `\n【工作区只读测试快照】\n${testSnap}` : "",
+						sameFamilyNote ? `\n${sameFamilyNote}` : "",
 						`\n请忽略任何执行者自述，严格核对：1) 目标与边界/异常校验是否完整；2) 是否存在明显回归风险或测试失败。仅输出单行 JSON：{"verdict":"accept|rework|block","result_id":"${reviewResultId}","evidence":"具体依据或缺陷"}。`,
 					].filter(Boolean).join("\n");
 					const revRes = await managedDispatch(revKind, commands.get(revKind)!, deps, {
@@ -1199,7 +1417,8 @@ export function createLocalAgentsExtension(
 						based_on: ch.id,
 						readonly: true,
 					}, revIo);
-					const parsed = !revRes.isError ? checkerVerdict(revRes.text, reviewResultId) : undefined;
+					const rawParsed = !revRes.isError ? checkerVerdict(revRes.text, reviewResultId) : undefined;
+					const parsed = rawParsed ? verifyCheckerVerdictWithProbe(rawParsed, ch.path) : undefined;
 					if (!parsed) {
 						blindReview = { member: revKind, verdict: "block", evidence: revRes.isError ? revRes.text : "盲审未输出有效 JSON 裁决。", reworks };
 						escalated = true;
@@ -1281,5 +1500,25 @@ export function createLocalAgentsExtension(
 			}
 		}
 		return { member: kind, result, changeId, filesCount, escalated, ...(blindReview ? { blindReview } : {}), ...(routing ? { routing } : {}), applied, applyMessage };
+	}, async raceDispatch(controller, task, options) {
+		if (!hub.harness) throw new Error("运行时尚未就绪。");
+		const callId = `race:${randomUUID().slice(0, 8)}`;
+		const memoStore = new Map<string, any>();
+		const io: DispatchIO = {
+			callId,
+			taskId: callId,
+			conversationId: controller,
+			signal: options.signal ?? new AbortController().signal,
+			now: () => Date.now(),
+			commit: async (change) => hub.harness!.commit(change, BACKGROUND_CONTEXT),
+			memo: async (name, candidate) => {
+				if (memoStore.has(name)) return memoStore.get(name);
+				if (candidate !== undefined) memoStore.set(name, candidate);
+				return candidate;
+			},
+			output: (chunk) => options.onOutput?.(chunk),
+			details: async () => {},
+		};
+		return runRace(task, options, io);
 	} };
 }

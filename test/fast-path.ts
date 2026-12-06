@@ -9,6 +9,8 @@ import { memberProvider } from "../src/api-member.ts";
 import { snapshot } from "../src/git.ts";
 import { check, fauxOrchestrator, testConfig, toolResults } from "./helpers.ts";
 import { getWorkflowGuide, WORKFLOW_GUIDES, type WorkflowGuideTopic } from "../src/workflow-guides.ts";
+import { detectModelFamily, isSameModelFamily, runAdversarialProbe, verifyCheckerVerdictWithProbe } from "../src/task-workflow.ts";
+import { rankRaceCandidates } from "../src/tools.ts";
 
 const context = BACKGROUND_CONTEXT;
 const toolNames = (ctx: any): string[] =>
@@ -251,6 +253,209 @@ try {
 		check(brBlock.blindReview?.verdict === "block" && brBlock.escalated === true && revApplyPrompts === 1 && brBlock.applied === undefined, "轻量盲审判定 block 时自动升级拦截，禁止跳过直接弹出合并");
 	} finally {
 		await revApp.harness.close(context);
+		delete process.env.OPENAI_API_KEY;
+	}
+
+	// 9. 同源模型家族检测 + 可执行只读反例探针验证（单元 + 端到端集成）
+	check(detectModelFamily("deepseek-chat") === "deepseek" && detectModelFamily("claude-sonnet-4-6") === "claude", "detectModelFamily 准确识别主流模型家族");
+	check(isSameModelFamily("deepseek-chat", "deepseek-reasoner") === true && isSameModelFamily("deepseek-chat", "claude-sonnet-4-6") === false, "isSameModelFamily 准确识别同源与异构模型组合");
+
+	const acceptWithFailProbe = verifyCheckerVerdictWithProbe(
+		{
+			verdict: "accept",
+			result_id: "fast:test",
+			evidence: "表面看似通过",
+			probe: { lang: "node", code: "import assert from 'node:assert/strict'; import { version } from './app.ts'; function checkVer(v) { assert.equal(v, 999); } checkVer(version);" },
+		},
+		repo,
+	);
+	check(
+		acceptWithFailProbe.verdict === "rework" && acceptWithFailProbe.evidence.includes("可执行反例推翻 accept"),
+		`当 accept 裁决附带的可执行反例探针实际失败时，Harness 强制翻转为 rework (${acceptWithFailProbe.verdict})`,
+	);
+
+	const reworkWithPassProbe = verifyCheckerVerdictWithProbe(
+		{
+			verdict: "rework",
+			result_id: "fast:test2",
+			evidence: "怀疑返回值不是数字",
+			probe: { lang: "node", code: "import assert from 'node:assert/strict'; import { version } from './app.ts'; assert.equal(typeof version, 'number');" },
+		},
+		repo,
+	);
+	check(reworkWithPassProbe.verdict === "rework" && reworkWithPassProbe.evidence.includes("反例探针退出码 0，未复现该假设缺陷"), "探针退出码 0 时如实标注未复现并保留其余意见");
+
+	const unsafeProbe = runAdversarialProbe(repo, { lang: "node", code: "import { writeFileSync } from 'node:fs'; writeFileSync('pwned.txt', '1');" });
+	check(unsafeProbe.status === "rejected_unsafe", "包含写入/删改/外联的探针被安全拦截（rejected_unsafe）");
+
+	const sameFamCfg = testConfig(repo);
+	sameFamCfg.agents.deepseek = {
+		enabled: true,
+		name: "DeepSeekCoder",
+		description: "编码",
+		workspace: "code",
+		extraArgs: [],
+		models: [{ id: "deepseek-chat", tier: "economy" }],
+		defaultModel: "deepseek-chat",
+		timeoutMinutes: 1,
+		maxOutputChars: 8000,
+		api: { type: "openai-compatible", baseUrl: "http://fixture.invalid", apiKeyEnv: ["DEEPSEEK_API_KEY"], tools: ["read", "write"], bash: "off", bashAllow: [], maxTurns: 4, maxTokens: 4096 },
+	};
+	sameFamCfg.agents.codex = {
+		enabled: true,
+		name: "DeepSeekAuditor",
+		description: "同源审查",
+		workspace: "code",
+		extraArgs: [],
+		models: [{ id: "deepseek-reasoner", tier: "standard" }],
+		defaultModel: "deepseek-reasoner",
+		timeoutMinutes: 1,
+		maxOutputChars: 8000,
+		api: { type: "openai-compatible", baseUrl: "http://fixture.invalid", apiKeyEnv: ["OPENAI_API_KEY"], tools: ["read"], bash: "off", bashAllow: [], maxTurns: 4, maxTokens: 4096 },
+	};
+	process.env.OPENAI_API_KEY = "test-placeholder-not-a-real-key";
+	const dsChat = fauxProvider({ provider: memberProvider("deepseek"), models: [{ id: "deepseek-chat" }] });
+	const dsAuditor = fauxProvider({ provider: memberProvider("codex"), models: [{ id: "deepseek-reasoner" }] });
+	const sameFamApp = await openApp(sameFamCfg, orch, context);
+	orch.models.setProvider(dsChat.provider);
+	orch.models.setProvider(dsAuditor.provider);
+	let sameFamApplyPrompts = 0;
+	sameFamApp.confirmApply = async (req) => {
+		sameFamApplyPrompts++;
+		return { approvedIds: req.items.map((x) => x.id) };
+	};
+	try {
+		let sawSameFamilyWarning = false;
+		dsChat.setResponses([
+			() => fauxAssistantMessage([fauxToolCall("write", { path: "app.ts", content: "export const version = 5;\n" }, { id: "sf-c1" })], { stopReason: "toolUse" }),
+			() => fauxAssistantMessage(fauxText("已将 version 改为 5。")),
+		]);
+		dsAuditor.setResponses([
+			(ctx: any) => {
+				const allText = (ctx.messages ?? []).map((m: any) => typeof m.content === "string" ? m.content : (m.content ?? []).map((b: any) => b.text ?? "").join("")).join("\n");
+				sawSameFamilyWarning = allText.includes("同源对抗模式");
+				const cidMatch = allText.match(/"result_id":"(fast:[^"]+)"/);
+				return fauxAssistantMessage(
+					fauxText(
+						JSON.stringify({
+							verdict: "accept",
+							result_id: cidMatch?.[1] ?? "fast:0",
+							evidence: "先尝试给通过但附带边界断言探针",
+							probe: { lang: "node", code: "import assert from 'node:assert/strict'; import { version } from './app.ts'; assert.equal(version, 999);" },
+						}),
+					),
+				);
+			},
+		]);
+		const sfOutcome = await sameFamApp.fastDispatch(sameFamApp.root.id, "升级 app.ts version", {
+			member: "deepseek",
+			blindReview: true,
+			reviewer: "codex",
+			maxReworks: 0,
+		});
+		check(sawSameFamilyWarning, "检测到执行者与盲审同属 deepseek 家族时自动激活同源对抗模式提示");
+		check(
+			sfOutcome.blindReview?.verdict === "rework" && sfOutcome.blindReview.evidence.includes("可执行反例推翻 accept") && sfOutcome.escalated === true && sameFamApplyPrompts === 0,
+			`同源盲审端到端触发可执行反例翻转为 rework 并拦截误合并 (verdict=${sfOutcome.blindReview?.verdict})`,
+		);
+	} finally {
+		await sameFamApp.harness.close(context);
+		delete process.env.OPENAI_API_KEY;
+	}
+
+	// 10. 并行 Best-of-N 隔离竞速（rankRaceCandidates 排序 + app.raceDispatch 端到端胜出与落选清理）
+	{
+		const rankedPass = rankRaceCandidates([
+			{ index: 0, member: "claude", isError: false, changeId: "c-fail", filesCount: 1, add: 1, del: 0, checksConfigured: true, verificationPassed: false, summary: "fail" },
+			{ index: 1, member: "codex", isError: false, changeId: "c-bloat", filesCount: 1, add: 40, del: 15, checksConfigured: true, verificationPassed: true, costUsd: 0.01, summary: "bloat" },
+			{ index: 2, member: "gemini", isError: false, changeId: "c-min", filesCount: 1, add: 2, del: 1, checksConfigured: true, verificationPassed: true, costUsd: 0.02, summary: "minimal" },
+		]);
+		check(
+			rankedPass.winner?.changeId === "c-min" && rankedPass.ranked[1]?.changeId === "c-bloat" && rankedPass.ranked[2]?.changeId === "c-fail",
+			"rankRaceCandidates 优先选中验收通过且 Diff 最小的非空候选，淘汰大改与未通过候选",
+		);
+		const rankedNone = rankRaceCandidates([
+			{ index: 0, member: "claude", isError: true, changeId: "c-err", filesCount: 1, add: 1, del: 0, checksConfigured: false, summary: "err" },
+			{ index: 1, member: "codex", isError: false, filesCount: 0, add: 0, del: 0, checksConfigured: false, summary: "empty" },
+		]);
+		check(rankedNone.winner === undefined, "所有候选均报错或空改动时，rankRaceCandidates 不强行选出 winner");
+	}
+
+	const raceCfg = testConfig(repo);
+	raceCfg.autonomy.enabled = true;
+	raceCfg.autonomy.maxRepairAttempts = 0;
+	raceCfg.autonomy.checks = [
+		{
+			name: "verify-app-fixed",
+			command: "node",
+			args: ["-e", "const fs=require('node:fs'); if(!fs.readFileSync('app.ts','utf8').includes('version = 9')) process.exit(1)"],
+			timeoutSeconds: 15,
+		},
+	];
+	raceCfg.agents.deepseek = {
+		enabled: true,
+		name: "CandidateA",
+		description: "编码候选 A",
+		workspace: "code",
+		extraArgs: [],
+		models: [{ id: "race-a", tier: "economy" }],
+		defaultModel: "race-a",
+		timeoutMinutes: 1,
+		maxOutputChars: 8000,
+		api: { type: "openai-compatible", baseUrl: "http://fixture.invalid", apiKeyEnv: ["DEEPSEEK_API_KEY"], tools: ["read", "write"], bash: "off", bashAllow: [], maxTurns: 4, maxTokens: 4096 },
+	};
+	raceCfg.agents.codex = {
+		enabled: true,
+		name: "CandidateB",
+		description: "编码候选 B",
+		workspace: "code",
+		extraArgs: [],
+		models: [{ id: "race-b", tier: "standard" }],
+		defaultModel: "race-b",
+		timeoutMinutes: 1,
+		maxOutputChars: 8000,
+		api: { type: "openai-compatible", baseUrl: "http://fixture.invalid", apiKeyEnv: ["OPENAI_API_KEY"], tools: ["read", "write"], bash: "off", bashAllow: [], maxTurns: 4, maxTokens: 4096 },
+	};
+	process.env.OPENAI_API_KEY = "test-placeholder-not-a-real-key";
+	const raceProvA = fauxProvider({ provider: memberProvider("deepseek"), models: [{ id: "race-a" }] });
+	const raceProvB = fauxProvider({ provider: memberProvider("codex"), models: [{ id: "race-b" }] });
+	const raceApp = await openApp(raceCfg, orch, context);
+	orch.models.setProvider(raceProvA.provider);
+	orch.models.setProvider(raceProvB.provider);
+	try {
+		raceProvA.setResponses([
+			() => fauxAssistantMessage([fauxToolCall("write", { path: "app.ts", content: "export const version = 0;\nexport function broken() { return true; }\n" }, { id: "rc-a1" })], { stopReason: "toolUse" }),
+			() => fauxAssistantMessage(fauxText("候选 A 写入 version = 0。")),
+		]);
+		raceProvB.setResponses([
+			() => fauxAssistantMessage([fauxToolCall("write", { path: "app.ts", content: "export const version = 9;\nexport function greet(name: string) { return `hi ${name}`; }\n" }, { id: "rc-b1" })], { stopReason: "toolUse" }),
+			() => fauxAssistantMessage(fauxText("候选 B 写入 version = 9。")),
+		]);
+		const mainBeforeRace = readFileSync(join(repo, "app.ts"), "utf8");
+		const raceOut = await raceApp.raceDispatch(raceApp.root.id, "Update app.ts version to 9", {
+			candidates: [
+				{ member: "deepseek", hint: "approach A" },
+				{ member: "codex", hint: "approach B" },
+			],
+			dropLosers: true,
+		});
+		const loser = raceOut.ranked.find((c) => c.member === "deepseek");
+		const winnerChange = raceOut.winner?.changeId ? raceApp.changes.get(raceOut.winner.changeId) : undefined;
+		const loserChange = loser?.changeId ? raceApp.changes.get(loser.changeId) : undefined;
+		check(
+			raceOut.winner?.member === "codex" && raceOut.winner?.verificationPassed === true,
+			`raceDispatch 选中通过自动验收的候选 codex（winner=${raceOut.winner?.member}, verified=${raceOut.winner?.verificationPassed}）`,
+		);
+		check(
+			raceOut.droppedIds.length === 1 && loserChange?.status === "dropped" && winnerChange?.status === "pending",
+			`dropLosers 自动清理落选 worktree（dropped=${raceOut.droppedIds.length}, loserStatus=${loserChange?.status}）并保留胜者待 /apply（winnerStatus=${winnerChange?.status}）`,
+		);
+		check(
+			readFileSync(join(repo, "app.ts"), "utf8") === mainBeforeRace,
+			"并行竞速胜出后不绕过人工合并闸门，主工作区保持原状",
+		);
+	} finally {
+		await raceApp.harness.close(context);
 		delete process.env.OPENAI_API_KEY;
 	}
 

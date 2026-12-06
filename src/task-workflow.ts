@@ -19,7 +19,8 @@ import { appendUxEvent } from "./ux-telemetry.ts";
 
 export const Workflow = defineDoc<{ controllers: Record<string, { taskId?: string; paused?: boolean; summaryKey?: string; stallKey?: string }> }>({ kind: "lemma.task-workflow", version: 1, scope: "session", initial: () => ({ controllers: {} }), checkpointWhen: () => false });
 export type EnqueueWorkflowJob = (tx: Tx, controller: ConversationId, key: string, member: string, args: DispatchArgs, model?: string) => Promise<JobRecord>;
-export type CheckerVerdict = { verdict: "accept" | "rework" | "block"; evidence: string; result_id: string };
+export type AdversarialProbe = { lang: "node" | "python"; code: string };
+export type CheckerVerdict = { verdict: "accept" | "rework" | "block"; evidence: string; result_id: string; probe?: AdversarialProbe };
 export type WorkflowStall = {
 	kind: "loop" | "stale_lock" | "idle_wait";
 	taskId: string;
@@ -126,13 +127,145 @@ export function checkerVerdict(text: string, resultId: string): CheckerVerdict |
 		try {
 			const value = JSON.parse(candidate);
 			if (value && ["accept", "rework", "block"].includes(value.verdict) && value.result_id === resultId && typeof value.evidence === "string" && value.evidence.trim() && value.evidence.length <= 6000) {
-				return { verdict: value.verdict, evidence: value.evidence.trim(), result_id: value.result_id };
+				const rawProbe = value.probe;
+				const probe: AdversarialProbe | undefined =
+					rawProbe &&
+					(rawProbe.lang === "node" || rawProbe.lang === "python") &&
+					typeof rawProbe.code === "string" &&
+					rawProbe.code.trim().length > 0 &&
+					rawProbe.code.length <= 2000
+						? { lang: rawProbe.lang, code: rawProbe.code }
+						: undefined;
+				return { verdict: value.verdict, evidence: value.evidence.trim(), result_id: value.result_id, ...(probe ? { probe } : {}) };
 			}
 		} catch {
 			/* 尝试下一个候选 JSON 片段 */
 		}
 	}
 	return undefined;
+}
+
+const MODEL_FAMILY_RULES: Array<[RegExp, string]> = [
+	[/deepseek/i, "deepseek"],
+	[/claude/i, "claude"],
+	[/\b(?:gpt|o1|o3|o4|codex)\b|chatgpt/i, "openai"],
+	[/gemini/i, "gemini"],
+	[/qwen/i, "qwen"],
+	[/glm/i, "glm"],
+	[/kimi|moonshot/i, "kimi"],
+	[/llama/i, "llama"],
+	[/mistral|codestral/i, "mistral"],
+];
+
+/** 识别底层模型家族，用于同源模型碰撞检测（反同源趋同与回音室） */
+export function detectModelFamily(modelId?: string): string | undefined {
+	const text = (modelId ?? "").trim();
+	if (!text) return undefined;
+	for (const [re, family] of MODEL_FAMILY_RULES) {
+		if (re.test(text)) return family;
+	}
+	return undefined;
+}
+
+export function isSameModelFamily(a?: string, b?: string): boolean {
+	const fa = detectModelFamily(a);
+	const fb = detectModelFamily(b);
+	return Boolean(fa && fb && fa === fb);
+}
+
+const UNSAFE_PROBE_RE =
+	/\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|rmSync|rmdir(?:Sync)?|unlink(?:Sync)?|mkdir(?:Sync)?|rename(?:Sync)?|copyFile(?:Sync)?|createWriteStream|child_process|execSync|execFile(?:Sync)?|spawn(?:Sync)?|subprocess|os\.system|os\.popen|shutil\.|write_text|write_bytes|urllib|socket|process\.env)\b|\b(?:eval|new\s+Function)\s*\(|\bopen\s*\([^)]*['"][wax+]+['"]|\bfetch\s*\(|\bhttps?\.(?:request|get)\s*\(/i;
+
+export type ProbeRunResult = {
+	status: "failed_as_counterexample" | "passed" | "rejected_unsafe" | "unavailable";
+	exitCode?: number;
+	output: string;
+};
+
+/** 在被审查的独立隔离副本内运行只读反例探针（无 shell、剥离密钥环境变量、严格拦截写入/外联） */
+export function runAdversarialProbe(worktreePath: string, probe: AdversarialProbe): ProbeRunResult {
+	if (!probe.code.trim() || probe.code.length > 2000 || UNSAFE_PROBE_RE.test(probe.code)) {
+		return { status: "rejected_unsafe", output: "探针代码包含非只读操作或超出 2000 字符上限，已拒绝执行。" };
+	}
+	const safeEnv: Record<string, string> = {
+		CI: "true",
+		NO_COLOR: "1",
+		...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+		...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+		...(process.env.WINDIR ? { WINDIR: process.env.WINDIR } : {}),
+		...(process.env.COMSPEC ? { COMSPEC: process.env.COMSPEC } : {}),
+		...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
+		...(process.env.TMP ? { TMP: process.env.TMP } : {}),
+		...(process.env.HOME ? { HOME: process.env.HOME } : {}),
+		...(process.env.USERPROFILE ? { USERPROFILE: process.env.USERPROFILE } : {}),
+	};
+	const cmd = probe.lang === "node" ? process.execPath : "python";
+	const args = probe.lang === "node" ? ["--no-warnings", "--input-type=module", "-e", probe.code] : ["-I", "-c", probe.code];
+	try {
+		const out = execFileSync(cmd, args, {
+			cwd: worktreePath,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+			maxBuffer: 128 * 1024,
+			timeout: 4000,
+			windowsHide: true,
+			env: safeEnv,
+		}).trim();
+		return { status: "passed", exitCode: 0, output: out.slice(-400) };
+	} catch (err: any) {
+		if (err?.code === "ENOENT") {
+			return { status: "unavailable", output: `${cmd} 不可用，跳过探针。` };
+		}
+		if (err?.killed || err?.signal || /ETIMEDOUT/i.test(String(err?.code ?? err?.message ?? ""))) {
+			return { status: "unavailable", output: "反例探针执行超时（4s），未采用。" };
+		}
+		const combined = `${String(err?.stdout ?? "")}\n${String(err?.stderr ?? err?.message ?? "")}`.trim();
+		return {
+			status: "failed_as_counterexample",
+			exitCode: typeof err?.status === "number" ? err.status : 1,
+			output: combined.slice(-600) || "assertion failed",
+		};
+	}
+}
+
+/** 用客观只读反例探针校验盲审/对抗裁决：accept 若探针实际失败则自动翻转为 rework，消除同源放水 */
+export function verifyCheckerVerdictWithProbe(verdict: CheckerVerdict, worktreePath?: string): CheckerVerdict {
+	if (!verdict.probe || !worktreePath) return verdict;
+	const res = runAdversarialProbe(worktreePath, verdict.probe);
+	if (verdict.verdict === "accept" && res.status === "failed_as_counterexample") {
+		return {
+			...verdict,
+			verdict: "rework",
+			evidence: `${verdict.evidence} [可执行反例推翻 accept（exitCode=${res.exitCode}）] ${res.output}`.slice(0, 6000),
+		};
+	}
+	if (verdict.verdict === "rework" && res.status === "failed_as_counterexample") {
+		return {
+			...verdict,
+			evidence: `${verdict.evidence} [可执行反例已复现（exitCode=${res.exitCode}）] ${res.output}`.slice(0, 6000),
+		};
+	}
+	if (verdict.verdict === "rework" && res.status === "passed") {
+		return {
+			...verdict,
+			evidence: `${verdict.evidence} [反例探针退出码 0，未复现该假设缺陷]`.slice(0, 6000),
+		};
+	}
+	if (res.status === "rejected_unsafe") {
+		return {
+			...verdict,
+			evidence: `${verdict.evidence} [反例探针因含非只读操作被安全拦截]`.slice(0, 6000),
+		};
+	}
+	return verdict;
+}
+
+export function adversarialProbePromptNote(sameFamily: boolean, isChallenger: boolean): string {
+	if (!sameFamily && !isChallenger) return "";
+	const tag = sameFamily ? "【同源对抗模式（Devil's Advocate）】你与执行者属于同一底层模型家族，请先预设 2 个最可能击穿实现的边界/异常输入逐行核对。" : "";
+	const probeHint =
+		`如需系统在只读隔离副本代为实跑一条只读复现探针，可在 JSON 中附可选字段 "probe":{"lang":"node|python","code":"import assert..."}（仅限只读导入与断言，禁止写文件/删改/外联）。`;
+	return [tag, probeHint].filter(Boolean).join(" ");
 }
 
 export function inlineDiffForReview(root: string, from: string, to: string, maxChars = 12_000): { text: string; truncated: boolean } | undefined {
@@ -282,7 +415,9 @@ export function createTaskWorkflow(deps: DispatchDeps, available: Set<string>, e
 				const report = job ? (await tx.doc(Results, controller, `dispatch:${job.piTask}`, null)).result : null;
 				if (item.latestResult !== check.sourceResultId || item.status !== "review") { check.status = "failed"; check.evidence = "交付版本或任务状态已变化，旧复核不生效。"; continue; }
 				if (check.sourceChangeId && changes.get(check.sourceChangeId)?.head !== check.sourceHead) { check.status = "failed"; check.evidence = "代码版本已变化，当前复核作废。"; item.status = "blocked"; item.notes.push(check.evidence); continue; }
-				const verdict = job?.status === "done" && report?.status === "done" ? checkerVerdict(report.text, check.sourceResultId) : undefined;
+				const rawVerdict = job?.status === "done" && report?.status === "done" ? checkerVerdict(report.text, check.sourceResultId) : undefined;
+				const sourceChange = check.sourceChangeId ? changes.get(check.sourceChangeId) : undefined;
+				const verdict = rawVerdict ? verifyCheckerVerdictWithProbe(rawVerdict, sourceChange?.path) : undefined;
 				if (report) check.resultId = report.id;
 				const reviewChange = job?.changeId ? changes.get(job.changeId) : undefined;
 				if (!verdict || reviewChange && (reviewChange.head !== reviewChange.base || !!reviewChange.message)) {
@@ -317,7 +452,9 @@ export function createTaskWorkflow(deps: DispatchDeps, available: Set<string>, e
 					appendBoardMessage(board, { controllerId: String(controller), taskId: item.id, from: `challenger:${ch.member}`, to: item.id, kind: "blocker", text: ch.evidence, at });
 					continue;
 				}
-				const verdict = job?.status === "done" && report?.status === "done" ? checkerVerdict(report.text, ch.sourceResultId) : undefined;
+				const rawVerdict = job?.status === "done" && report?.status === "done" ? checkerVerdict(report.text, ch.sourceResultId) : undefined;
+				const chSourceChange = ch.sourceChangeId ? changes.get(ch.sourceChangeId) : undefined;
+				const verdict = rawVerdict ? verifyCheckerVerdictWithProbe(rawVerdict, chSourceChange?.path) : undefined;
 				if (report) ch.resultId = report.id;
 				const chChange = job?.changeId ? changes.get(job.changeId) : undefined;
 				if (!verdict || chChange && (chChange.head !== chChange.base || !!chChange.message)) {
@@ -377,8 +514,12 @@ export function createTaskWorkflow(deps: DispatchDeps, available: Set<string>, e
 				const summary = changed?.files.length
 					? `\n代码改动 #${changed.id}（共 ${changed.files.length} 个文件，+${changed.add} -${changed.del}）：${preDiff ? `\n\`\`\`diff\n${preDiff.text}\n\`\`\`` : ""}${testSnapshot ? `\n\n【只读测试实跑快照】\n${testSnapshot}` : ""}`
 					: "";
+				const coderModel = item.lastAttempt?.model ?? config.agents[source.member]?.defaultModel;
+				const challengerModel = item.challenger.model ?? config.agents[member]?.defaultModel;
+				const challengerSameFamily = isSameModelFamily(coderModel, challengerModel);
+				const probeNote = adversarialProbePromptNote(challengerSameFamily, true);
 				const args: DispatchArgs = {
-					task: `对抗测试（Challenger）任务 ${item.id}：${item.title}。你的职责不是附和执行者，而是主动构造极端/边界/异常/并发/单位混淆反例去推翻实现。\n验收标准：${item.acceptance ?? "逐条验证边界条件、参数校验与异常行为"}${summary}\n请严格只读核查真实实现与测试反例；发现可复现漏洞即判 rework 并写出清晰复现条件；全部边界健壮则判 accept。仅输出单行 JSON：{"verdict":"accept|rework|block","result_id":"${source.id}","evidence":"具体边界验证结论或可复现反例"}。`,
+					task: `对抗测试（Challenger）任务 ${item.id}：${item.title}。你的职责不是附和执行者，而是主动构造极端/边界/异常/并发/单位混淆反例去推翻实现。\n验收标准：${item.acceptance ?? "逐条验证边界条件、参数校验与异常行为"}${summary}\n${probeNote ? `${probeNote}\n` : ""}请严格只读核查真实实现与测试反例；发现可复现漏洞即判 rework 并写出清晰复现条件；全部边界健壮则判 accept。仅输出单行 JSON：{"verdict":"accept|rework|block","result_id":"${source.id}","evidence":"具体边界验证结论或可复现反例"}。`,
 					...(inputs.length ? { inputs } : {}),
 					...(changed?.files.length ? { based_on: changed.id, readonly: true } : { readonly: true }),
 					...(item.challenger.model ? { model: item.challenger.model } : {}),
@@ -413,9 +554,13 @@ export function createTaskWorkflow(deps: DispatchDeps, available: Set<string>, e
 				const codeSummary = changed?.files.length
 					? `\n代码改动 #${changed.id}（${changes.range(changed)[0].slice(0, 12)}..${changed.head.slice(0, 12)}，共 ${changed.files.length} 个文件，+${changed.add} -${changed.del}）：\n${changed.files.slice(0, 30).map((f) => `  - ${f.path} (+${f.add} -${f.del})`).join("\n")}${changed.files.length > 30 ? `\n  - …共 ${changed.files.length} 个文件` : ""}${preDiff ? `\n\n【预提取客观 git_diff】\n\`\`\`diff\n${preDiff.text}\n\`\`\`\n${preDiff.truncated ? "diff 已截断，可按需调用 git_diff / read 查看其余文件。" : "以上已是完整改动补丁；请直接对照验收标准做出精炼单行 JSON 裁决，无需再调用 read / list_files / git_diff。"}` : "\n请结合工作区只读检查（git_diff / outline_file / find_symbol / search_code / list_files / read）核对真实代码实现与边界情况，不要仅凭执行者自述判断。"}${testSnapshot ? `\n\n【工作区只读测试实跑快照】\n${testSnapshot}` : ""}`
 					: "";
+				const coderModel = item.lastAttempt?.model ?? config.agents[source.member]?.defaultModel;
+				const reviewerModel = item.reviewer.model ?? config.agents[member]?.defaultModel;
+				const reviewerSameFamily = isSameModelFamily(coderModel, reviewerModel);
+				const reviewProbeNote = adversarialProbePromptNote(reviewerSameFamily, false);
 				const blindNote = blindReview
-					? `\n【代码盲审模式（Blind Review）】为消除迎合偏见（Sycophancy），系统已隐去执行者的主观自述解释。请按验收标准逐条核对清单：① 每项功能与返回结构字段；② 所有参数范围校验、异常抛错条件与边界输入（缺失校验分支必须判 rework）；③ 百分比 Pct（0..100 需/100）与小数比例 Rate（>=0 直接乘）等单位口径不得混淆（误除100或误乘100必须判 rework）；④ 若存在或要求同步更新既有测试，测试必须实际全部通过（快照失败必须判 rework）。信息充足时直接一步输出单行 JSON 裁决；当前待签名交付版本为 result_id="${source.id}"。`
-					: "\n核对引用中的完整交付和证据；资料不足应 block，发现缺陷应 rework。";
+					? `\n【代码盲审模式（Blind Review）】为消除迎合偏见（Sycophancy），系统已隐去执行者的主观自述解释。请按验收标准逐条核对清单：① 每项功能与返回结构字段；② 所有参数范围校验、异常抛错条件与边界输入（缺失校验分支必须判 rework）；③ 百分比 Pct（0..100 需/100）与小数比例 Rate（>=0 直接乘）等单位口径不得混淆（误除100或误乘100必须判 rework）；④ 若存在或要求同步更新既有测试，测试必须实际全部通过（快照失败必须判 rework）。${reviewProbeNote ? ` ${reviewProbeNote}` : ""} 信息充足时直接一步输出单行 JSON 裁决；当前待签名交付版本为 result_id="${source.id}"。`
+					: `\n核对引用中的完整交付和证据；资料不足应 block，发现缺陷应 rework。${reviewProbeNote ? ` ${reviewProbeNote}` : ""}`;
 				const args: DispatchArgs = { task: `独立复核任务 ${item.id}：${item.title}。你不是执行者，不得修改交付或代码，不得降低验收标准。\n验收标准：${item.acceptance ?? "逐项核对结论与证据"}${scopeNote}\n机器规则：${JSON.stringify(item.checks ?? [])}${codeSummary}${blindNote}\n仅输出简明单行 JSON（不要长篇分析）：{"verdict":"accept|rework|block","result_id":"${source.id}","evidence":"一句话依据或具体缺口"}。`, ...(reviewInputs.length ? { inputs: reviewInputs } : {}), ...(changed?.files.length ? { based_on: changed.id, readonly: true } : {}), ...(item.reviewer.model ? { model: item.reviewer.model } : {}) };
 				const job = await enqueue(tx, controller, `checker:${item.id}:${source.id}`, member, args, item.reviewer.model);
 				item.checksByMember ??= []; item.checksByMember.push({ sourceResultId: source.id, member, status: "running", jobId: job.id, at, ...(changed?.files.length ? { sourceChangeId: changed.id, sourceHead: changed.head } : {}) });
