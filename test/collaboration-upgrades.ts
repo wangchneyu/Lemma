@@ -104,6 +104,40 @@ const ctx = BACKGROUND_CONTEXT;
 
 	const md = buildMilestoneHandoff("# 目标\n重构核心", board, "1", "Phase 1 完毕");
 	check(md.includes("Phase 1 完毕") && md.includes("T1") && md.includes("ready_tasks"), "buildMilestoneHandoff 输出完整结构化阶段接力简报");
+
+	const enrichedMd = buildMilestoneHandoff("# 目标\n重构核心", board, "1", "Phase 2 接力", {
+		modifiedChanges: [
+			{
+				id: "chg-auth",
+				agent: "codex",
+				model: "gpt-5.4",
+				branch: "pi-agent/chg-auth",
+				status: "pending",
+				add: 42,
+				del: 7,
+				verificationPassed: true,
+				files: [{ path: "src/auth.ts", add: 42, del: 7 }],
+			},
+		],
+		recentDecisions: [
+			"[竞速] 胜出 #chg-auth（共 2 路，已淘汰 #chg-b） · 登录幂等改造",
+			"[盲审] claude -> accept (#chg-auth) · 边界与重试测试均通过",
+		],
+		verbatimTail: [
+			{ role: "user", text: "请优先保证幂等性，不要改动数据库表结构。" },
+			{ role: "assistant", text: "收到，已在 src/auth.ts 采用请求幂等键实现。" },
+			{ role: "user", text: "超长上下文压力测试：" + "细节约束".repeat(400) },
+		],
+	});
+	check(
+		enrichedMd.includes("隔离分支与修改文件账本") &&
+			enrichedMd.includes("src/auth.ts") &&
+			enrichedMd.includes("[竞速]") &&
+			enrichedMd.includes("请优先保证幂等性") &&
+			enrichedMd.includes("ready_tasks") &&
+			enrichedMd.length <= 6000,
+		"buildMilestoneHandoff 保留修改文件账本、决策摘要与对话原文尾部并严格守住 6000 字符上限",
+	);
 }
 
 // 2. 端到端集成测试：shards 分片、strict 严格度、post_board_message 协作公告、challenger 对抗返工闭环、/api/handoff
@@ -276,18 +310,50 @@ else { out({ type: "thread.started", thread_id: id }); out({ type: "item.complet
 		const stateJson = (await stateRes.json()) as any;
 		check(Array.isArray(stateJson.boardMessages) && Array.isArray(stateJson.workflowStalls), "/api/state 下发 boardMessages 与 workflowStalls");
 
+		app.jobs.recordCard({
+			kind: "route",
+			at: Date.now(),
+			task: "核心分片与对抗验收",
+			route: "fast_path_blind_review",
+			complexityScore: 0.72,
+			budgetMode: "balanced",
+			reasons: ["跨文件改动"],
+			riskSignals: ["auth"],
+		});
+		app.changes.upsert({
+			id: "handoff-c1",
+			agent: "codex",
+			callId: "call-handoff-1",
+			task: "实现支付幂等校验",
+			root: config.workdir,
+			subdir: ".",
+			path: join(config.workdir, ".fake-wt-handoff-c1"),
+			branch: "pi-agent/handoff-c1",
+			base: "HEAD",
+			head: "HEAD",
+			files: [{ path: "src/payment-idempotency.ts", add: 18, del: 2 }],
+			add: 18,
+			del: 2,
+			status: "pending",
+			verification: { head: "HEAD", passed: true, at: Date.now(), checks: ["typecheck"] },
+			createdAt: Date.now(),
+			updatedAt: Date.now(),
+		});
 		const handoffRes = await fetch(`${admin.url}/api/handoff`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ reason: "核心分片与对抗验收阶段完成", autoContinue: false }),
 		});
 		const handoffJson = (await handoffRes.json()) as any;
+		const handoffMd = existsSync(app.project.handoffPath) ? readFileSync(app.project.handoffPath, "utf8") : "";
 		check(
 			handoffRes.status === 200 &&
 				handoffJson.ok === true &&
-				existsSync(app.project.handoffPath) &&
-				readFileSync(app.project.handoffPath, "utf8").includes("核心分片与对抗验收阶段完成"),
-			"POST /api/handoff 固化 HANDOFF.md、写入 sentinel 公告并保留 Board 状态",
+				handoffMd.includes("核心分片与对抗验收阶段完成") &&
+				handoffMd.includes("src/payment-idempotency.ts") &&
+				handoffMd.includes("[路由]") &&
+				handoffMd.includes("最近对话原文摘录"),
+			"POST /api/handoff 固化 HANDOFF.md（含文件账本、决策摘要与对话原文尾部）、写入 sentinel 公告并保留 Board 状态",
 		);
 		const boardAfterHandoff = (await app.harness.snapshot(Board, ctx))!;
 		check(

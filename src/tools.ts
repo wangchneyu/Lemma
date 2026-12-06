@@ -48,6 +48,8 @@ import { getWorkflowGuide, WORKFLOW_GUIDE_CATALOG } from "./workflow-guides.ts";
 import { profilePromptLine } from "./profiles.ts";
 import { appendUxEvent } from "./ux-telemetry.ts";
 import { recommendCodingRoute, type CodingRouteBudgetMode, type CodingRouteRecommendation } from "./lagrangian-router.ts";
+import { extractVerbatimTail } from "./view.ts";
+import { buildHandoffExtra } from "./workbench-cards.ts";
 
 export { AgentSessions, estimateCost, RunBudget } from "./dispatch.ts";
 
@@ -709,7 +711,14 @@ function createBoardTools(config: AppConfig, project: ProjectFiles, changes: Cha
 		replay: "safe",
 		execute: async (args: { reason?: string }, api, context) => {
 			const board = await api.snapshot(Board, context);
-			const md = buildMilestoneHandoff(project.goal(), board ?? undefined, String(api.conversationId), args.reason);
+			const conv = hub?.harness ? await hub.harness.conversation(api.conversationId, context).catch(() => undefined) : undefined;
+			const entriesPage = conv ? await conv.entries({}, 60, undefined, context).catch(() => undefined) : undefined;
+			const extra = buildHandoffExtra({
+				changes: changes.list(),
+				cards: hub?.recentCards() ?? [],
+				verbatimTail: extractVerbatimTail(entriesPage?.items ?? []),
+			});
+			const md = buildMilestoneHandoff(project.goal(), board ?? undefined, String(api.conversationId), args.reason, extra);
 			const { path } = project.writeHandoff(md);
 			await commitBoard(project, toolIO(api, context), (b) => {
 				appendBoardMessage(b, {
@@ -1299,7 +1308,7 @@ export function createLocalAgentsExtension(
 				"team",
 				() =>
 					[
-						"Lemma 调度按职责协调编码成员（API/CLI）。简单问答直接回答，勿空转。",
+						"Lemma 调度按职责协调编码成员（API/CLI）。简单问题直接回答、不必建分工表，勿空转。",
 						config.collaboration?.instructions ?? "",
 						"",
 						"团队成员：",
@@ -1308,7 +1317,7 @@ export function createLocalAgentsExtension(
 						...(roles ? ["角色分工（首选不可用时顺延）：", roles, ""] : []),
 						"核心协作规则（低频细节用 get_workflow_guide 按需加载）：",
 						"1. 感知与快路：先用只读工具（repo_map/list_files/outline_file/find_symbol/search_code/git_diff）或 readonly:true 直查；小改优先 fast_path:true（不建表）；复杂改动先 route_coding_task 评估，疑难问题可用 race_coding_task 并行 2~3 路竞速选优。",
-						"2. 编排与契约：多模块/高风险用 plan_tasks 拆解（保留精确导出与签名、绑定 scope:{allow,forbid}、按需盲审）；派工传 task_id、续接传 session_id，长任务用 background:true + wait_jobs；仅引用已验收结果，禁猜未读内容。",
+						"2. 编排与契约：多模块/高风险用 plan_tasks 拆解（保留精确导出与签名、绑定 scope:{allow,forbid}、按需盲审）；派工传 task_id、续接传 session_id，长任务用 background:true + wait_jobs；仅引用已验收结果，标注资料过期，禁猜未读内容。",
 						"3. 集成与闸门：多分支用 integrate_changes(..., wait:true) 联合验证，最终合并必须经用户 /apply 或 request_apply 确认；受阻/返工调 recover_task 并原样照抄 dispatch 参数；未通过检查禁标 done。",
 						`4. 按需指南与工具（Progressive Disclosure）：调 get_workflow_guide(topic) 获取细则（自动激活对应工具），或用 load_tools(group) 显式加载 git/recovery/integration/jobs，可选指南：${WORKFLOW_GUIDE_CATALOG}。`,
 						...(config.lead.enabled ? [`5. 子调度（${LEAD_TOOL}）：仅大型可独立拆分目标时下发。`] : []),
@@ -1348,8 +1357,10 @@ export function createLocalAgentsExtension(
 					...(() => {
 						if (!board) return [];
 						const handoff = project.handoff();
-						return handoff && boardSummary(board) !== "（当前没有项目任务；普通对话无需创建分工表。）"
-							? ["", "最近阶段接力简报（.pi-agent/HANDOFF.md）：", handoff.slice(0, 1800)]
+						const hasBoardTasks = boardSummary(board) !== "（当前没有项目任务；普通对话无需创建分工表。）";
+						const hasSessionHandoff = boardMessagesForTask(board, String(input.conversationId), undefined, 5).some((m) => m.kind === "handoff");
+						return handoff && (hasBoardTasks || hasSessionHandoff)
+							? ["", "最近阶段接力简报（.pi-agent/HANDOFF.md）：", handoff.slice(0, 3200)]
 							: [];
 					})(),
 					...(running.length || unread.length

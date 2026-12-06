@@ -20,6 +20,8 @@ import type { AppConfig } from "./config.ts";
 import { createLocalAgentsExtension, type AgentAvailability, type ConfirmApplyFn } from "./tools.ts";
 import { Workflow } from "./task-workflow.ts";
 import { Integrations } from "./integrations.ts";
+import { extractVerbatimTail } from "./view.ts";
+import { buildHandoffExtra } from "./workbench-cards.ts";
 
 export interface App {
 	integrate: ReturnType<typeof createLocalAgentsExtension>["integrations"]["start"];
@@ -187,7 +189,13 @@ export async function openApp(
 	let lastAutoHandoffAt = 0;
 	const doHandoff = async (reason?: string, opts?: { autoContinue?: boolean }, ctx = BACKGROUND_CONTEXT) => {
 		const boardBefore = (await harness.snapshot(Board, ctx)) as BoardState | undefined;
-		const md = buildMilestoneHandoff(project.goal(), boardBefore, String(root.id), reason);
+		const entriesPage = await root.entries({}, 60, undefined, ctx).catch(() => ({ items: [] }));
+		const extra = buildHandoffExtra({
+			changes: changes.list(),
+			cards: jobs.recentCards(),
+			verbatimTail: extractVerbatimTail(entriesPage.items),
+		});
+		const md = buildMilestoneHandoff(project.goal(), boardBefore, String(root.id), reason, extra);
 		const { path } = project.writeHandoff(md);
 		await harness.commit(async (tx) => {
 			const doc = await tx.doc(Board);

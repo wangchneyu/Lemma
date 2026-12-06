@@ -1,5 +1,6 @@
 // 终端结构化决策卡片 + 独立 Web 工作台标准化只读数据契约（lemma.workbench.v1）。
 import type { ChangeRecord, ChangeStatus } from "./changes.ts";
+import type { HandoffVerbatimTurn, MilestoneHandoffExtra } from "./board.ts";
 
 export const WORKBENCH_SCHEMA_VERSION = "lemma.workbench.v1" as const;
 
@@ -349,4 +350,43 @@ export function renderPortableSessionMarkdown(input: PortableSessionExportInput)
 	}
 
 	return lines.join("\n");
+}
+
+/** 将单张决策卡片压缩为阶段接力简报的单行摘要 */
+export function summarizeCardForHandoff(card: WorkbenchCard): string {
+	if (card.kind === "route") {
+		return `[路由] ${card.route} (score=${card.complexityScore.toFixed(2)}, mode=${card.budgetMode})${card.task ? ` · ${clipText(card.task, 80)}` : ""}`;
+	}
+	if (card.kind === "blind_review") {
+		return `[盲审] ${card.member} -> ${card.verdict}${card.changeId ? ` (#${card.changeId})` : ""}${card.probeTriggered ? " · 探针拦截" : ""} · ${clipText(card.evidence, 110)}`;
+	}
+	return `[竞速] 胜出 ${card.winnerChangeId ? `#${card.winnerChangeId}` : "无（待人工裁决）"}（共 ${card.candidates.length} 路${card.droppedIds.length ? `，已淘汰 ${card.droppedIds.map((x) => `#${x}`).join(",")}` : ""}）${card.task ? ` · ${clipText(card.task, 80)}` : ""}`;
+}
+
+/** 汇总当前会话的活跃改动文件账本、最近决策摘要与对话原文尾部，供 buildMilestoneHandoff 消费 */
+export function buildHandoffExtra(input: {
+	changes: ChangeRecord[];
+	cards: WorkbenchCard[];
+	verbatimTail?: HandoffVerbatimTurn[];
+}): MilestoneHandoffExtra {
+	const modifiedChanges = input.changes
+		.filter((c) => c.status !== "dropped" && c.status !== "empty")
+		.slice(0, 8)
+		.map((c) => ({
+			id: c.id,
+			agent: c.agent,
+			...(c.model ? { model: c.model } : {}),
+			branch: c.branch,
+			status: c.status,
+			add: c.add,
+			del: c.del,
+			...(c.verification ? { verificationPassed: c.verification.passed } : {}),
+			files: c.files.map((f) => ({ path: f.path, add: f.add, del: f.del })),
+		}));
+	const recentDecisions = [...input.cards]
+		.sort((a, b) => a.at - b.at)
+		.slice(-6)
+		.map(summarizeCardForHandoff);
+	const verbatimTail = input.verbatimTail?.slice(-6) ?? [];
+	return { modifiedChanges, recentDecisions, verbatimTail };
 }

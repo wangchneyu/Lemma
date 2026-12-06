@@ -185,3 +185,21 @@ export function toViewLive(live: any, inbox?: any): ViewLive {
 			.map((i: any) => ({ mode: i.mode, text: typeof i.content === "string" ? i.content : textOf(i.content?.content ?? i.content) })),
 	};
 }
+
+/** 提取最近若干轮用户与总控的非空对话原文（跳过历史阶段接力信封，避免递归嵌套） */
+export function extractVerbatimTail(
+	entries: readonly EntryRecord[],
+	maxTurns = 6,
+	maxCharsPerTurn = 360,
+): Array<{ role: "user" | "assistant"; text: string }> {
+	const sorted = [...entries].sort((a, b) => Number(a.id) - Number(b.id));
+	const out: Array<{ role: "user" | "assistant"; text: string }> = [];
+	for (const entry of sorted) {
+		const item = toViewItem(entry);
+		if (!item || (item.type !== "user" && item.type !== "assistant")) continue;
+		const text = item.text.trim();
+		if (!text || text.startsWith("【里程碑阶段接力】")) continue;
+		out.push({ role: item.type, text: text.slice(0, maxCharsPerTurn) });
+	}
+	return out.slice(-maxTurns);
+}

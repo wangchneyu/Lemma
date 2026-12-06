@@ -315,8 +315,37 @@ export function boardSummary(board: BoardState | undefined): string {
 		.join("\n");
 }
 
+export interface HandoffModifiedChange {
+	id: string;
+	agent: string;
+	model?: string;
+	branch: string;
+	status: string;
+	add: number;
+	del: number;
+	verificationPassed?: boolean;
+	files: Array<{ path: string; add: number; del: number }>;
+}
+
+export interface HandoffVerbatimTurn {
+	role: "user" | "assistant";
+	text: string;
+}
+
+export interface MilestoneHandoffExtra {
+	modifiedChanges?: HandoffModifiedChange[];
+	recentDecisions?: string[];
+	verbatimTail?: HandoffVerbatimTurn[];
+}
+
 /** 生成阶段接力文档（Sentinel Milestone Handoff），供总控清空上下文后零负担续跑 */
-export function buildMilestoneHandoff(goal: string | undefined, board: BoardState | undefined, controllerId?: string, reason?: string): string {
+export function buildMilestoneHandoff(
+	goal: string | undefined,
+	board: BoardState | undefined,
+	controllerId?: string,
+	reason?: string,
+	extra?: MilestoneHandoffExtra,
+): string {
 	const tasks = boardTasks(board).filter((t) => t.status !== "dropped" && (!controllerId || !t.controllerId || t.controllerId === controllerId));
 	const done = tasks.filter((t) => t.status === "done");
 	const review = tasks.filter((t) => t.status === "review");
@@ -324,13 +353,14 @@ export function buildMilestoneHandoff(goal: string | undefined, board: BoardStat
 	const blocked = tasks.filter((t) => t.status === "blocked");
 	const todo = tasks.filter((t) => t.status === "todo");
 	const msgs = boardMessagesForTask(board, controllerId, undefined, 10);
+	const hasExtra = Boolean(extra?.modifiedChanges?.length || extra?.recentDecisions?.length || extra?.verbatimTail?.length);
 	const lines: string[] = [
 		"# 里程碑阶段接力简报（HANDOFF）",
 		"",
 		reason ? `> 触发原因：${reason.trim()}` : "> 由 Sentinel 阶段接力自动沉淀；旧上下文已重置，分工表（Board）、派工结果（Results）与隔离改动分支均完整保留。",
 		"",
 	];
-	if (goal) lines.push("## 最终目标（GOAL.md）", goal.slice(0, 1500), "");
+	if (goal) lines.push("## 最终目标（GOAL.md）", goal.slice(0, hasExtra ? 1200 : 1500), "");
 	lines.push("## 当前任务进度总览");
 	lines.push(`- 已完成 ${done.length} / 进行中 ${active.length} / 待验收 ${review.length} / 待办 ${todo.length} / 受阻 ${blocked.length}`, "");
 	if (done.length) {
@@ -368,8 +398,60 @@ export function buildMilestoneHandoff(goal: string | undefined, board: BoardStat
 		}
 		lines.push("");
 	}
-	lines.push("## 接续指令", "先调用 `ready_tasks` 确认可执行或待验收项；已有 `result_id` / `done` 成果直接复用，不要重复派发已完成任务。");
-	return `${lines.join("\n").trimEnd()}\n`;
+
+	const footer = [
+		"## 接续指令",
+		"先调用 `ready_tasks` 确认可执行或待验收项；已有 `result_id` / `done` 成果与隔离分支改动直接复用，不要重复派发已完成任务。",
+	].join("\n");
+	const maxBodyLen = HANDOFF_LIMIT - footer.length - 32;
+	let bodyLen = lines.join("\n").length;
+	const pushSection = (header: string, itemLines: string[]) => {
+		if (!itemLines.length) return;
+		const headerCost = header.length + 2;
+		if (bodyLen + headerCost >= maxBodyLen) return;
+		const accepted: string[] = [];
+		let cost = headerCost;
+		for (const line of itemLines) {
+			const nextCost = cost + line.length + 1;
+			if (bodyLen + nextCost > maxBodyLen) break;
+			accepted.push(line);
+			cost = nextCost;
+		}
+		if (!accepted.length) return;
+		lines.push(header, ...accepted, "");
+		bodyLen += cost + 1;
+	};
+
+	if (extra?.modifiedChanges?.length) {
+		const changeLines = extra.modifiedChanges.slice(0, 8).map((ch) => {
+			const ver = ch.verificationPassed === true ? " · 检查通过" : ch.verificationPassed === false ? " · 检查未过" : "";
+			const files = ch.files ?? [];
+			const fileList = files
+				.slice(0, 12)
+				.map((f) => `\`${f.path}\`(+${f.add}/-${f.del})`)
+				.join(", ") + (files.length > 12 ? ` 等 ${files.length} 个文件` : "");
+			return `- #${ch.id} [${ch.status}] ${ch.agent}${ch.model ? `/${ch.model}` : ""} · \`${ch.branch}\` (+${ch.add}/-${ch.del}${ver})${fileList ? ` · 文件：${fileList}` : ""}`;
+		});
+		pushSection("## 隔离分支与修改文件账本（Tracked File Ledger）", changeLines);
+	}
+	if (extra?.recentDecisions?.length) {
+		const decisionLines = extra.recentDecisions.slice(-6).map((item) => `- ${item.replace(/\s+/g, " ").trim().slice(0, 220)}`);
+		pushSection("## 最近路由 / 盲审 / 竞速决策摘要", decisionLines);
+	}
+	if (extra?.verbatimTail?.length) {
+		const tailLines = extra.verbatimTail.slice(-6).map((turn) => {
+			const label = turn.role === "user" ? "用户" : "总控";
+			const cleanText = turn.text.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, 360);
+			return `- **[${label}]**：${cleanText.replace(/\n/g, " ⏎ ")}`;
+		});
+		pushSection("## 最近对话原文摘录（Verbatim Tail）", tailLines);
+	}
+
+	let body = lines.join("\n").trimEnd();
+	if (body.length > maxBodyLen) {
+		body = `${body.slice(0, Math.max(0, maxBodyLen - 20)).trimEnd()}\n…（正文过长已裁剪）`;
+	}
+	return `${body}\n\n${footer}\n`;
 }
 
 /** 派工时放在成员任务前面的上下文：共同目标 + 这项任务 + 分工全貌（成员据此理解自己在全局里的位置） */
