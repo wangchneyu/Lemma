@@ -147,8 +147,16 @@ try {
 	await (await app.root.submit({ type: "input", content: "查一下 Git 规范和分支推送规则" }, context)).wait(context);
 	check(seenSystemText.includes("get_workflow_guide") && !seenSystemText.includes("5g.") && seenSystemText.length < 4800, `总控常驻系统提示文本已瘦身至 ${seenSystemText.length} 字符（Progressive Disclosure）`);
 	check(
-		!turn1Tools.includes("repo_git") && !turn1Tools.includes("recover_task") && !turn1Tools.includes("repair_integration") && !turn1Tools.includes("list_jobs"),
-		`首轮工具集已延迟隐藏高阶工具（常驻 ${turn1Tools.length} 个），节省 Prompt Token`,
+		!turn1Tools.includes("repo_git") &&
+			!turn1Tools.includes("recover_task") &&
+			!turn1Tools.includes("repair_integration") &&
+			!turn1Tools.includes("list_jobs") &&
+			!turn1Tools.includes("cancel_job") &&
+			!turn1Tools.includes("post_board_message") &&
+			!turn1Tools.includes("save_handoff") &&
+			!turn1Tools.includes("check_diagnostics") &&
+			turn1Tools.length <= 24,
+		`首轮工具集已延迟隐藏 9 个高阶工具（常驻 ${turn1Tools.length} 个），节省 Prompt Token`,
 	);
 	check(
 		turn2Tools.at(-1) === "repo_git" && JSON.stringify(turn2Tools.slice(0, turn1Tools.length)) === JSON.stringify(turn1Tools),
@@ -215,9 +223,12 @@ try {
 		return { approvedIds: req.items.map((x) => x.id) };
 	};
 	try {
+		mkdirSync(join(repo, ".pi-agent"), { recursive: true });
+		writeFileSync(join(repo, ".pi-agent", "review-rules.md"), "- CUSTOM_RULE_INVARIANT: 禁止删除公共导出函数 greet\n");
 		const coderProseMarker = "CODER_SECRET_PROSE_NEVER_SHOWN_TO_BLIND_REVIEWER";
 		let reviewerSawProse = false;
 		let reviewerSawDiff = false;
+		let reviewerSawProjectRules = false;
 		ds.setResponses([
 			() => fauxAssistantMessage([fauxToolCall("write", { path: "app.ts", content: "export const version = 3;\n" }, { id: "br-c1" })], { stopReason: "toolUse" }),
 			() => fauxAssistantMessage(fauxText(`初稿完成（${coderProseMarker}）。`)),
@@ -229,6 +240,7 @@ try {
 				const allText = (ctx.messages ?? []).map((m: any) => typeof m.content === "string" ? m.content : (m.content ?? []).map((b: any) => b.text ?? "").join("")).join("\n");
 				if (allText.includes(coderProseMarker)) reviewerSawProse = true;
 				if (allText.includes("git_diff")) reviewerSawDiff = true;
+				if (allText.includes("CUSTOM_RULE_INVARIANT")) reviewerSawProjectRules = true;
 				const cidMatch = allText.match(/"result_id":"(fast:[^"]+)"/);
 				return fauxAssistantMessage(fauxText(JSON.stringify({ verdict: "rework", result_id: cidMatch?.[1] ?? "fast:0", evidence: "遗漏了 greet 导出函数" })));
 			},
@@ -245,6 +257,7 @@ try {
 			maxReworks: 1,
 		});
 		check(!reviewerSawProse && reviewerSawDiff, "轻量盲审快路仅传客观 git_diff，绝不透传执行者自述（消除迎合偏见）");
+		check(reviewerSawProjectRules, "项目级 .pi-agent/review-rules.md 自动注入盲审员审查清单");
 		check(brOk.blindReview?.verdict === "accept" && brOk.blindReview.reworks === 1, `轻量盲审快路支持驳回返工 1 次后复审通过 (got: ${JSON.stringify(brOk.blindReview)}, result=${brOk.result.text.slice(0, 120)})`);
 		check(revApplyPrompts === 1 && brOk.applied === true && readFileSync(join(repo, "app.ts"), "utf8").includes("version = 4"), "轻量盲审通过后直接弹出 confirmApply 并合入最终修复版本");
 

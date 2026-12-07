@@ -127,7 +127,10 @@ orch.faux.setResponses([
 			],
 			{ stopReason: "toolUse" },
 		),
-	() => fauxAssistantMessage([fauxToolCall("ask_claude", { task: "也很慢", task_id: "T3", background: true }, { id: "b7" })], { stopReason: "toolUse" }),
+	() => fauxAssistantMessage([
+		fauxToolCall("ask_claude", { task: "也很慢", task_id: "T3", background: true }, { id: "b7" }),
+		fauxToolCall("load_tools", { group: "jobs" }, { id: "lj1" }),
+	], { stopReason: "toolUse" }),
 	async () => {
 		await sleep(400);
 		return fauxAssistantMessage([fauxToolCall("cancel_job", { id: "J6" }, { id: "c1" })], { stopReason: "toolUse" });

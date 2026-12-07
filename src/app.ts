@@ -22,6 +22,16 @@ import { Workflow } from "./task-workflow.ts";
 import { Integrations } from "./integrations.ts";
 import { extractVerbatimTail } from "./view.ts";
 import { buildHandoffExtra } from "./workbench-cards.ts";
+import { inspectConversationContext, resolveForkEntryId, type ContextLensSnapshot } from "./context-lens.ts";
+
+export interface ForkConversationResult {
+	conversation: Conversation;
+	fromId: string;
+	toId: string;
+	entryId: number;
+	preview: string;
+	pendingChanges: Array<{ id: string; agent: string; branch: string; status: string; add: number; del: number }>;
+}
 
 export interface App {
 	integrate: ReturnType<typeof createLocalAgentsExtension>["integrations"]["start"];
@@ -31,6 +41,8 @@ export interface App {
 	workflow(action: "status" | "pause" | "resume", context: Context): Promise<{ paused: boolean }>;
 	handoff(reason?: string, opts?: { autoContinue?: boolean }, context?: Context): Promise<{ path: string; summary: string }>;
 	checkAutoHandoff(turns: number, opts?: { autoContinue?: boolean; minIntervalMs?: number }, context?: Context): Promise<{ triggered: boolean; path?: string; threshold: number }>;
+	inspectContext(context?: Context): Promise<ContextLensSnapshot>;
+	forkConversation(opts?: { rewindTurns?: number; atEntryId?: number; switchToFork?: boolean }, context?: Context): Promise<ForkConversationResult>;
 	recoverTask: ReturnType<typeof createLocalAgentsExtension>["recover"];
 	fastDispatch: ReturnType<typeof createLocalAgentsExtension>["fastDispatch"];
 	raceDispatch: ReturnType<typeof createLocalAgentsExtension>["raceDispatch"];
@@ -171,13 +183,13 @@ export async function openApp(
 		() => { unsubscribeProxy(); releaseLock(); },
 	);
 
-	const root = await harness.root(context, {
+	let activeRoot = await harness.root(context, {
 		agent: { model: orchestrator.ref, maxTurns: config.orchestrator.maxTurns ?? 40, cwd: config.workdir },
 	});
 	if (!options.readOnly) {
 		// 配置文件改了模型时，让已存在的会话跟着更新
-		await restoreControllerModel(harness, root, orchestrator.models, orchestrator.ref, context);
-		await root.configure({ maxTurns: config.orchestrator.maxTurns ?? 40, cwd: config.workdir }, context);
+		await restoreControllerModel(harness, activeRoot, orchestrator.models, orchestrator.ref, context);
+		await activeRoot.configure({ maxTurns: config.orchestrator.maxTurns ?? 40, cwd: config.workdir }, context);
 		const board = await harness.snapshot(Board, context);
 		if (board) try { project.writeAssign(board); } catch { writeLine("分工数据已恢复，ASSIGN.md 暂时无法导出。"); }
 	}
@@ -185,22 +197,22 @@ export async function openApp(
 	if (!options.readOnly) for (const record of Object.values((await harness.snapshot(Integrations, context))?.records ?? {})) {
 		if (!["applied", "dropped"].includes(changes.get(record.id)?.status ?? "")) try { changes.upsert(record); } catch { writeLine("集成状态已保存，改动索引暂时无法导出。"); }
 	}
-	if (!options.readOnly) await harness.commit((tx) => ensureWorkflow(tx, root.id), context);
+	if (!options.readOnly) await harness.commit((tx) => ensureWorkflow(tx, activeRoot.id), context);
 	let lastAutoHandoffAt = 0;
 	const doHandoff = async (reason?: string, opts?: { autoContinue?: boolean }, ctx = BACKGROUND_CONTEXT) => {
 		const boardBefore = (await harness.snapshot(Board, ctx)) as BoardState | undefined;
-		const entriesPage = await root.entries({}, 60, undefined, ctx).catch(() => ({ items: [] }));
+		const entriesPage = await activeRoot.entries({}, 60, undefined, ctx).catch(() => ({ items: [] }));
 		const extra = buildHandoffExtra({
 			changes: changes.list(),
 			cards: jobs.recentCards(),
 			verbatimTail: extractVerbatimTail(entriesPage.items),
 		});
-		const md = buildMilestoneHandoff(project.goal(), boardBefore, String(root.id), reason, extra);
+		const md = buildMilestoneHandoff(project.goal(), boardBefore, String(activeRoot.id), reason, extra);
 		const { path } = project.writeHandoff(md);
 		await harness.commit(async (tx) => {
 			const doc = await tx.doc(Board);
 			appendBoardMessage(doc, {
-				controllerId: String(root.id),
+				controllerId: String(activeRoot.id),
 				from: "sentinel",
 				to: "all",
 				kind: "handoff",
@@ -211,26 +223,70 @@ export async function openApp(
 		}, ctx);
 		const boardAfter = (await harness.snapshot(Board, ctx)) as BoardState | undefined;
 		if (boardAfter) try { project.writeAssign(boardAfter); } catch {}
-		await root.reset(undefined, ctx);
+		await activeRoot.reset(undefined, ctx);
 		if (opts?.autoContinue) {
-			await root.submit(
+			await activeRoot.submit(
 				{ type: "input", content: `【里程碑阶段接力】旧上下文已重置，以下是最新的固化简报，请接续推进：\n\n${md}` },
 				ctx,
 			);
 		}
 		return { path, summary: md };
 	};
-	return { harness, root, agents, changes, project, jobs, proxy,
+	const inspectContext = (ctx = BACKGROUND_CONTEXT) =>
+		inspectConversationContext({ conversation: activeRoot, harness, project, changes, config, context: ctx });
+	const forkConversation = async (
+		opts?: { rewindTurns?: number; atEntryId?: number; switchToFork?: boolean },
+		ctx = BACKGROUND_CONTEXT,
+	): Promise<ForkConversationResult> => {
+		const ctxView = await activeRoot.context(ctx);
+		const entries = ctxView.entries.length
+			? ctxView.entries
+			: (await activeRoot.entries({}, 200, undefined, ctx)).items;
+		const target = resolveForkEntryId(entries, { rewindTurns: opts?.rewindTurns, atEntryId: opts?.atEntryId });
+		if (!target) {
+			if (opts?.rewindTurns) {
+				throw new Error(`当前活跃历史不足以回退 ${opts.rewindTurns} 轮；若要清空全部上下文请使用 /new。`);
+			}
+			if (opts?.atEntryId !== undefined) {
+				throw new Error(`找不到条目 #${opts.atEntryId}，无法从该节点分叉。`);
+			}
+			throw new Error("当前会话还没有可分叉的对话记录。");
+		}
+		const prevId = String(activeRoot.id);
+		const forked = await activeRoot.fork(target.entryId, { ownership: { kind: "ownerless" } }, ctx);
+		if (opts?.switchToFork !== false) {
+			activeRoot = forked;
+			if (!options.readOnly) {
+				await harness.commit((tx) => ensureWorkflow(tx, forked.id), ctx);
+			}
+		}
+		const pendingChanges = changes
+			.list()
+			.filter((ch) => ch.status === "pending" || ch.status === "conflict")
+			.slice(0, 8)
+			.map((ch) => ({ id: ch.id, agent: ch.agent, branch: ch.branch, status: ch.status, add: ch.add, del: ch.del }));
+		return {
+			conversation: forked,
+			fromId: prevId,
+			toId: String(forked.id),
+			entryId: target.entryNum,
+			preview: target.preview,
+			pendingChanges,
+		};
+	};
+	return { harness,
+		get root() { return activeRoot; },
+		agents, changes, project, jobs, proxy,
 		get confirmApply() { return confirmApply; },
 		set confirmApply(fn) { confirmApply = fn; },
 		integrate: (...args) => integrations.start(...args), rerunIntegration: (...args) => integrations.startRerun(...args), repairIntegration: (...args) => integrations.startRepair(...args), cancelIntegration: (...args) => integrations.cancel(...args), recoverTask: (...args) => recover(...args), fastDispatch: (...args) => fastDispatch(...args), raceDispatch: (...args) => raceDispatch(...args), async workflow(action, context) {
-		if (action === "status") return { paused: (await harness.snapshot(Workflow, context))?.controllers[String(root.id)]?.paused ?? false };
+		if (action === "status") return { paused: (await harness.snapshot(Workflow, context))?.controllers[String(activeRoot.id)]?.paused ?? false };
 		await harness.commit(async (tx) => {
-			const state = await tx.doc(Workflow); state.controllers[String(root.id)] ??= {}; state.controllers[String(root.id)]!.paused = action === "pause";
-			if (action === "resume") await ensureWorkflow(tx, root.id);
+			const state = await tx.doc(Workflow); state.controllers[String(activeRoot.id)] ??= {}; state.controllers[String(activeRoot.id)]!.paused = action === "pause";
+			if (action === "resume") await ensureWorkflow(tx, activeRoot.id);
 		}, context);
 		harness.resume(); return { paused: action === "pause" };
-	}, handoff: doHandoff, async checkAutoHandoff(turns, opts, ctx = BACKGROUND_CONTEXT) {
+	}, handoff: doHandoff, inspectContext, forkConversation, async checkAutoHandoff(turns, opts, ctx = BACKGROUND_CONTEXT) {
 		const maxTurns = config.orchestrator.maxTurns ?? 40;
 		const threshold = Math.max(8, Math.floor(maxTurns * 0.75));
 		const now = Date.now();
@@ -239,7 +295,7 @@ export async function openApp(
 			return { triggered: false, threshold };
 		}
 		const board = (await harness.snapshot(Board, ctx)) as BoardState | undefined;
-		const hasPending = Object.values(board?.tasks ?? {}).some((t) => (!t.controllerId || t.controllerId === String(root.id)) && ["todo", "doing", "review", "blocked"].includes(t.status));
+		const hasPending = Object.values(board?.tasks ?? {}).some((t) => (!t.controllerId || t.controllerId === String(activeRoot.id)) && ["todo", "doing", "review", "blocked"].includes(t.status));
 		if (!hasPending) return { triggered: false, threshold };
 		lastAutoHandoffAt = now;
 		const out = await doHandoff(`轮次达到 ${turns}/${maxTurns}（自动阶段接力）`, { autoContinue: opts?.autoContinue !== false }, ctx);

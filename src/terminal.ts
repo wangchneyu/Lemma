@@ -66,6 +66,11 @@ export const TERMINAL_COMMANDS = [
 	["brief", "生成并查看晨间简报（.pi-agent/MORNING-BRIEF.md）"],
 	["pr", "推送隔离分支并创建带证据链的 Draft PR（/pr [ID] [--dry-run]）"],
 	["handoff", "固化阶段接力简报并重置上下文"],
+	["context", "玻璃箱上下文与缓存命中率透视"],
+	["fork", "从当前或指定条目无损分叉新对话"],
+	["rewind", "无损回退最近 N 轮对话上下文"],
+	["race", "多 Worktree 并行竞速选优"],
+	["export", "导出可移植会话记录（md / json）"],
 	["drop", "丢弃改动"],
 	["clean", "清理工作副本"],
 	["new", "同会话重置模型上下文（保留历史/分工表/改动）"],
@@ -102,6 +107,7 @@ export interface ApplyPromptItem {
 	del: number;
 	task: string;
 	isIntegration?: boolean;
+	diffPreview?: string;
 }
 
 export interface ApplyPromptRequest {
@@ -238,6 +244,8 @@ export interface TerminalStatus {
 	spent: number;
 	budget: number | null;
 	pending: number;
+	profile?: string;
+	cacheHitRate?: number | null;
 	proxy?: { enabled: boolean; cooled: number; retries: number; blocked: number };
 }
 export interface TerminalBinding {
@@ -483,6 +491,8 @@ export class AgentTerminal {
 		const tools = (this.view?.tools ?? this.view?.live.tools ?? []).filter((tool) => !["done", "error", "aborted", "interrupted"].includes(tool.status)), queued = tools.filter((tool) => ["waiting", "sleeping", "pending"].includes(tool.status)).length;
 		const inbox = this.view?.live.inbox.length ?? 0;
 		const activity = `${tools.length ? ` · 工具 ${tools.length}${queued ? `（等待 ${queued}）` : ""}` : ""}${inbox ? ` · 待处理消息 ${inbox}` : ""}${s.jobs.length ? ` · 后台 ${s.jobs.map((job) => terminalLabel(job)).join(" / ")}` : ""}`;
+		const profileTag = s.profile ? `[${s.profile}] ` : "";
+		const cacheTag = s.cacheHitRate != null ? ` · ${c.green(`Cache ${s.cacheHitRate}%`)}` : "";
 		const proxyHint = s.proxy?.enabled
 			? s.proxy.cooled > 0
 				? ` · ${c.yellow(`冷却 ${s.proxy.cooled}`)}`
@@ -490,7 +500,7 @@ export class AgentTerminal {
 					? ` · 切流 ${s.proxy.retries}`
 					: ""
 			: "";
-		return terminalRow(` ${state}${activity}`, `成员 ${budget} · 待合并 ${s.pending}${proxyHint}`, width);
+		return terminalRow(` ${state}${activity}`, `${profileTag}${budget}${cacheTag} · 待合并 ${s.pending}${proxyHint}`, width);
 	}
 	start(): void {
 		if (this.started || this.stopped) return;
@@ -772,6 +782,16 @@ export class AgentTerminal {
 		for (const item of req.items) {
 			const repoName = item.root.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || item.root;
 			lines.push(`• #${item.id} (${item.isIntegration ? "联合集成" : item.agent}) · ${repoName} · ${item.filesCount} 文件 +${item.add} −${item.del} · ${plain(item.task, 64)}`);
+			if (req.items.length === 1 && item.diffPreview) {
+				const diffLines = item.diffPreview.split(/\r?\n/).slice(0, 12);
+				for (const dl of diffLines) {
+					const safe = plain(dl, 110);
+					if (dl.startsWith("+++") || dl.startsWith("---") || dl.startsWith("@@")) lines.push(`  ${c.cyan(safe)}`);
+					else if (dl.startsWith("+")) lines.push(`  ${c.green(safe)}`);
+					else if (dl.startsWith("-")) lines.push(`  ${c.red(safe)}`);
+					else lines.push(`  ${c.dim(safe)}`);
+				}
+			}
 		}
 		const choices: SelectItem[] = [
 			...(req.items.length > 1

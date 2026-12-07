@@ -107,7 +107,21 @@ export function boardTasks(board: BoardState | undefined): BoardTask[] {
 
 const GOAL_LIMIT = 6000;
 const HANDOFF_LIMIT = 6000;
+const REVIEW_RULES_LIMIT = 3000;
 const MAX_BOARD_MESSAGES = 60;
+
+/** 读取仓库级自定义盲审规则（.pi-agent/review-rules.md）；存在时自动注入所有黑盒盲审提示词 */
+export function readProjectReviewRules(workdir: string): string | undefined {
+	const file = join(workdir, ".pi-agent", "review-rules.md");
+	if (!existsSync(file)) return undefined;
+	try {
+		const text = readFileSync(file, "utf8").trim();
+		if (!text) return undefined;
+		return text.length > REVIEW_RULES_LIMIT ? `${text.slice(0, REVIEW_RULES_LIMIT)}\n…（review-rules.md 已截断）` : text;
+	} catch {
+		return undefined;
+	}
+}
 
 export function appendBoardMessage(board: BoardState, msg: Omit<BoardMessage, "id"> & { id?: string }): BoardMessage {
 	board.messages ??= [];
@@ -156,6 +170,7 @@ export class ProjectFiles extends EventEmitter {
 	readonly assignPath: string;
 	readonly handoffPath: string;
 	readonly morningBriefPath: string;
+	readonly reviewRulesPath: string;
 	constructor(workdir: string, stateDir?: string) {
 		super();
 		this.dir = join(workdir, ".pi-agent");
@@ -163,6 +178,14 @@ export class ProjectFiles extends EventEmitter {
 		this.assignPath = join(stateDir ?? this.dir, "ASSIGN.md");
 		this.handoffPath = join(stateDir ?? this.dir, "HANDOFF.md");
 		this.morningBriefPath = join(stateDir ?? this.dir, "MORNING-BRIEF.md");
+		this.reviewRulesPath = join(this.dir, "review-rules.md");
+	}
+
+	reviewRules(): string | undefined {
+		if (!existsSync(this.reviewRulesPath)) return undefined;
+		const text = readFileSync(this.reviewRulesPath, "utf8").trim();
+		if (!text) return undefined;
+		return text.length > REVIEW_RULES_LIMIT ? `${text.slice(0, REVIEW_RULES_LIMIT)}\n…（review-rules.md 已截断）` : text;
 	}
 
 	handoff(): string | undefined {

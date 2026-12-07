@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { defineDoc, defineTask, type ConversationId, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import { createHash } from "node:crypto";
 import { memberToolNames } from "./api-member.ts";
-import { appendBoardMessage, Board, type BoardState, type BoardTask } from "./board.ts";
+import { appendBoardMessage, Board, readProjectReviewRules, type BoardState, type BoardTask } from "./board.ts";
 import type { ChangeStore } from "./changes.ts";
 import type { DispatchArgs, DispatchDeps } from "./dispatch.ts";
 import { Jobs, JOB_REQUEST_PREFIX, JOB_REPORT_ENTRY, type JobRecord, type JobsState } from "./jobs.ts";
@@ -558,9 +558,11 @@ export function createTaskWorkflow(deps: DispatchDeps, available: Set<string>, e
 				const reviewerModel = item.reviewer.model ?? config.agents[member]?.defaultModel;
 				const reviewerSameFamily = isSameModelFamily(coderModel, reviewerModel);
 				const reviewProbeNote = adversarialProbePromptNote(reviewerSameFamily, false);
+				const projectRules = readProjectReviewRules(changed?.root ?? config.workdir);
+				const projectRulesBlock = projectRules ? `\n【项目自定义盲审规则（.pi-agent/review-rules.md）】\n${projectRules}` : "";
 				const blindNote = blindReview
-					? `\n【代码盲审模式（Blind Review）】为消除迎合偏见（Sycophancy），系统已隐去执行者的主观自述解释。请按验收标准逐条核对清单：① 每项功能与返回结构字段；② 所有参数范围校验、异常抛错条件与边界输入（缺失校验分支必须判 rework）；③ 百分比 Pct（0..100 需/100）与小数比例 Rate（>=0 直接乘）等单位口径不得混淆（误除100或误乘100必须判 rework）；④ 若存在或要求同步更新既有测试，测试必须实际全部通过（快照失败必须判 rework）。${reviewProbeNote ? ` ${reviewProbeNote}` : ""} 信息充足时直接一步输出单行 JSON 裁决；当前待签名交付版本为 result_id="${source.id}"。`
-					: `\n核对引用中的完整交付和证据；资料不足应 block，发现缺陷应 rework。${reviewProbeNote ? ` ${reviewProbeNote}` : ""}`;
+					? `\n【代码盲审模式（Blind Review）】为消除迎合偏见（Sycophancy），系统已隐去执行者的主观自述解释。请按验收标准逐条核对清单：① 每项功能与返回结构字段；② 所有参数范围校验、异常抛错条件与边界输入（缺失校验分支必须判 rework）；③ 百分比 Pct（0..100 需/100）与小数比例 Rate（>=0 直接乘）等单位口径不得混淆（误除100或误乘100必须判 rework）；④ 若存在或要求同步更新既有测试，测试必须实际全部通过（快照失败必须判 rework）。${reviewProbeNote ? ` ${reviewProbeNote}` : ""}${projectRulesBlock} 信息充足时直接一步输出单行 JSON 裁决；当前待签名交付版本为 result_id="${source.id}"。`
+					: `\n核对引用中的完整交付和证据；资料不足应 block，发现缺陷应 rework。${reviewProbeNote ? ` ${reviewProbeNote}` : ""}${projectRulesBlock}`;
 				const args: DispatchArgs = { task: `独立复核任务 ${item.id}：${item.title}。你不是执行者，不得修改交付或代码，不得降低验收标准。\n验收标准：${item.acceptance ?? "逐项核对结论与证据"}${scopeNote}\n机器规则：${JSON.stringify(item.checks ?? [])}${codeSummary}${blindNote}\n仅输出简明单行 JSON（不要长篇分析）：{"verdict":"accept|rework|block","result_id":"${source.id}","evidence":"一句话依据或具体缺口"}。`, ...(reviewInputs.length ? { inputs: reviewInputs } : {}), ...(changed?.files.length ? { based_on: changed.id, readonly: true } : {}), ...(item.reviewer.model ? { model: item.reviewer.model } : {}) };
 				const job = await enqueue(tx, controller, `checker:${item.id}:${source.id}`, member, args, item.reviewer.model);
 				item.checksByMember ??= []; item.checksByMember.push({ sourceResultId: source.id, member, status: "running", jobId: job.id, at, ...(changed?.files.length ? { sourceChangeId: changed.id, sourceHead: changed.head } : {}) });

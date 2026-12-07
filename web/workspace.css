@@ -510,6 +510,15 @@ html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); 
 .primary-btn.danger { background: var(--danger); border-color: var(--danger); }
 .icon-btn { padding: 4px 6px; display: inline-flex; align-items: center; }
 
+.ws-pill-btn { cursor: pointer; transition: border-color .15s, color .15s; }
+.ws-pill-btn:hover { border-color: var(--signal); color: var(--ink); }
+.ws-ctx-dialog { width: min(620px, 94vw); }
+.ws-ctx-body { padding: 14px 16px; }
+.ws-ctx-grid { display: grid; gap: 8px; }
+.ws-ctx-row { display: flex; justify-content: space-between; gap: 14px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); font-size: 12px; }
+.ws-ctx-row span { color: var(--ink-3); flex-shrink: 0; }
+.ws-ctx-row strong { color: var(--ink); font-weight: 500; text-align: right; word-break: break-word; }
+
 @media (max-width: 1120px) {
 	.ws-shell { grid-template-columns: 220px minmax(0, 1fr); }
 	.ws-review { display: none; }

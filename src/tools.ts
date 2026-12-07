@@ -10,7 +10,7 @@ import { arr, bool, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema"
 import { agentAdapter } from "./agents.ts";
 import { createMemberTools, memberAvailability, pathRefusal } from "./api-member.ts";
 import { createCodeReadTools } from "./code-tools.ts";
-import { appendBoardMessage, Board, boardMessagesForTask, boardSummary, buildMilestoneHandoff, STATUS_LABEL, type BoardMessageKind, type BoardState, type BoardTask, type IntegrityMode, type ProjectFiles, type TaskStatus } from "./board.ts";
+import { appendBoardMessage, Board, boardMessagesForTask, boardSummary, buildMilestoneHandoff, readProjectReviewRules, STATUS_LABEL, type BoardMessageKind, type BoardState, type BoardTask, type IntegrityMode, type ProjectFiles, type TaskStatus } from "./board.ts";
 import type { ChangeStore } from "./changes.ts";
 import { resolveCommand, autonomyChecksForRoot, type AgentKind, type AppConfig } from "./config.ts";
 import { applyChange, dropChange } from "./change-ops.ts";
@@ -767,6 +767,7 @@ function createRequestApplyTool(config: AppConfig, changes: ChangeStore, getConf
 				} else if (config.autonomy.enabled && autonomyChecksForRoot(ch.root, config).length > 0 && (!ch.verification?.passed || ch.verification.head !== ch.head)) {
 					return fail(`改动 #${id} 尚未通过配置的代码验收检查，不能发起合并。`);
 				}
+				const previewDiff = ch.files.length ? inlineDiffForReview(ch.root, changes.range(ch)[0], ch.head, 2400) : undefined;
 				items.push({
 					id: ch.id,
 					agent: ch.agent,
@@ -777,6 +778,7 @@ function createRequestApplyTool(config: AppConfig, changes: ChangeStore, getConf
 					del: ch.del,
 					task: ch.task,
 					isIntegration: !!ch.integration,
+					...(previewDiff?.text ? { diffPreview: previewDiff.text } : {}),
 				});
 			}
 			const confirm = getConfirmApply?.();
@@ -1005,7 +1007,9 @@ export const DEFERRED_TOOL_GROUPS = {
 	git: ["repo_git"],
 	recovery: ["recover_task"],
 	integration: ["repair_integration", "read_integration"],
-	jobs: ["list_jobs"],
+	jobs: ["list_jobs", "cancel_job"],
+	handoff: ["post_board_message", "save_handoff"],
+	diagnostics: ["check_diagnostics"],
 } as const;
 export type DeferredToolGroup = keyof typeof DEFERRED_TOOL_GROUPS;
 const DEFERRED_TOOL_SET = new Set<string>(Object.values(DEFERRED_TOOL_GROUPS).flat());
@@ -1014,14 +1018,15 @@ const GUIDE_AUTO_LOAD_TOOLS: Partial<Record<string, readonly string[]>> = {
 	git: DEFERRED_TOOL_GROUPS.git,
 	recovery: DEFERRED_TOOL_GROUPS.recovery,
 	integration: DEFERRED_TOOL_GROUPS.integration,
+	handoff: DEFERRED_TOOL_GROUPS.handoff,
 };
 
 function createLoadToolsTool() {
 	return defineTool({
 		name: "load_tools",
-		description: "按需加载延迟注册的高阶工具组（尾部追加，保护 Prompt Cache 前缀不失效）。可选 group：git / recovery / integration / jobs / all，或按 names 指定工具。",
+		description: "按需加载延迟注册的高阶工具组（尾部追加，保护 Prompt Cache 前缀不失效）。可选 group：git / recovery / integration / jobs / handoff / diagnostics / all，或按 names 指定工具。",
 		parameters: obj({
-			group: opt(oneOf(["git", "recovery", "integration", "jobs", "all"], { description: "要激活的高阶工具分组" })),
+			group: opt(oneOf(["git", "recovery", "integration", "jobs", "handoff", "diagnostics", "all"], { description: "要激活的高阶工具分组" })),
 			names: opt(arr(str({ description: "可选指定延迟工具名" }))),
 		}),
 		replay: "safe",
@@ -1319,7 +1324,7 @@ export function createLocalAgentsExtension(
 						"1. 感知与快路：先用只读工具（repo_map/list_files/outline_file/find_symbol/search_code/git_diff）或 readonly:true 直查；小改优先 fast_path:true（不建表）；复杂改动先 route_coding_task 评估，疑难问题可用 race_coding_task 并行 2~3 路竞速选优。",
 						"2. 编排与契约：多模块/高风险用 plan_tasks 拆解（保留精确导出与签名、绑定 scope:{allow,forbid}、按需盲审）；派工传 task_id、续接传 session_id，长任务用 background:true + wait_jobs；仅引用已验收结果，标注资料过期，禁猜未读内容。",
 						"3. 集成与闸门：多分支用 integrate_changes(..., wait:true) 联合验证，最终合并必须经用户 /apply 或 request_apply 确认；受阻/返工调 recover_task 并原样照抄 dispatch 参数；未通过检查禁标 done。",
-						`4. 按需指南与工具（Progressive Disclosure）：调 get_workflow_guide(topic) 获取细则（自动激活对应工具），或用 load_tools(group) 显式加载 git/recovery/integration/jobs，可选指南：${WORKFLOW_GUIDE_CATALOG}。`,
+						`4. 按需指南与工具（Progressive Disclosure）：调 get_workflow_guide(topic) 获取细则（自动激活对应工具），或用 load_tools(group) 显式加载 git/recovery/integration/jobs/handoff/diagnostics，可选指南：${WORKFLOW_GUIDE_CATALOG}。`,
 						...(config.lead.enabled ? [`5. 子调度（${LEAD_TOOL}）：仅大型可独立拆分目标时下发。`] : []),
 						"6. 派工后用中文按任务编号总结成员、模型、结果、改动与未完成项。",
 						...(config.autonomy.enabled && hasCodeMembers
@@ -1519,12 +1524,14 @@ export function createLocalAgentsExtension(
 					const coderModel = options.model ?? config.agents[kind]?.defaultModel;
 					const reviewerModel = config.agents[revKind]?.defaultModel;
 					const sameFamilyNote = adversarialProbePromptNote(isSameModelFamily(coderModel, reviewerModel), false);
+					const projectRules = readProjectReviewRules(ch.root);
 					const reviewTask = [
 						`【轻量代码盲审（Fresh-Context Blind Review）】任务目标：${trimmed}`,
 						`改动 #${ch.id}（${ch.files.length} 个文件，+${ch.add} -${ch.del}）：${ch.files.map((f) => f.path).join("、")}`,
 						preDiff ? `\n【客观 git_diff】\n\`\`\`diff\n${preDiff.text}\n\`\`\`` : "请使用只读工具 git_diff / read 核对真实代码变动。",
 						testSnap ? `\n【工作区只读测试快照】\n${testSnap}` : "",
 						sameFamilyNote ? `\n${sameFamilyNote}` : "",
+						projectRules ? `\n【项目自定义盲审规则（.pi-agent/review-rules.md）】\n${projectRules}` : "",
 						`\n请忽略任何执行者自述，严格核对：1) 目标与边界/异常校验是否完整；2) 是否存在明显回归风险或测试失败。仅输出单行 JSON：{"verdict":"accept|rework|block","result_id":"${reviewResultId}","evidence":"具体依据或缺陷"}。`,
 					].filter(Boolean).join("\n");
 					const revRes = await managedDispatch(revKind, commands.get(revKind)!, deps, {

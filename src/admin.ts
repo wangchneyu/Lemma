@@ -1028,7 +1028,12 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 	};
 	let changingConversation = false;
 	async function serveStatic(pathname: string, res: ServerResponse) {
-		const rel = pathname === "/" ? "index.html" : pathname === "/workspace" || pathname === "/workspace/" ? "workspace.html" : decodeURIComponent(pathname).slice(1);
+		const rel =
+			pathname === "/" || pathname === "/ops" || pathname === "/ops/"
+				? "index.html"
+				: pathname === "/workspace" || pathname === "/workspace/"
+					? "workspace.html"
+					: decodeURIComponent(pathname).slice(1);
 		const file = normalize(join(WEB_DIR, rel));
 		if (!file.startsWith(normalize(WEB_DIR))) return sendJson(res, 403, { error: "forbidden" });
 		try {
@@ -1124,13 +1129,42 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 					res,
 					200,
 					buildWorkbenchSnapshot({
-						controllerId: String(root.id),
+						controllerId: String(app.root.id),
 						workdir: config.workdir,
 						profile: config.profile ?? "economy",
 						changes: changes.list(),
 						cards: app.jobs.recentCards(),
 					}),
 				);
+			}
+			if (url.pathname === "/api/workbench/context" && req.method === "GET") {
+				return sendJson(res, 200, await app.inspectContext(context));
+			}
+			if (url.pathname === "/api/workbench/fork" && req.method === "POST") {
+				const body = await readControlBody(req, 4096);
+				const rewindTurns =
+					typeof body.rewindTurns === "number" && Number.isInteger(body.rewindTurns) && body.rewindTurns >= 1 && body.rewindTurns <= 50
+						? body.rewindTurns
+						: undefined;
+				const atEntryId =
+					typeof body.atEntryId === "number" && Number.isInteger(body.atEntryId) && body.atEntryId >= 1
+						? body.atEntryId
+						: undefined;
+				const switchToFork = body.switchToFork === true;
+				try {
+					const forked = await app.forkConversation({ rewindTurns, atEntryId, switchToFork }, context);
+					options.notify?.(`工作台：已从 CID:${forked.fromId} 分叉至 CID:${forked.toId}（锚点 #${forked.entryId}）`);
+					return sendJson(res, 200, {
+						ok: true,
+						fromId: forked.fromId,
+						toId: forked.toId,
+						entryId: forked.entryId,
+						preview: forked.preview,
+						pendingChanges: forked.pendingChanges,
+					});
+				} catch (error) {
+					throw new HttpError(409, error instanceof Error ? error.message : String(error));
+				}
 			}
 			if (url.pathname === "/api/workbench/export" && req.method === "GET") {
 				const format = url.searchParams.get("format") === "json" ? "json" : "md";

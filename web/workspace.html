@@ -64,7 +64,7 @@
 						<option value="overnight">overnight · 长程过夜</option>
 					</select>
 					<span class="ws-pill mono" id="wsCostMeter" title="本轮花费 / 预算熔断上限">$0</span>
-					<span class="ws-pill mono" id="wsCacheMeter" title="Prompt Cache 前缀缓存命中率" hidden></span>
+					<button type="button" class="ws-pill ws-pill-btn mono" id="wsCacheMeter" title="点击打开玻璃箱上下文透视 (/context)">上下文</button>
 				</div>
 				<div class="ws-top-right">
 					<div class="ws-status" id="wsStatus" data-state="idle">
@@ -193,6 +193,19 @@
 			<kbd class="ws-kbd">Esc</kbd>
 		</div>
 		<div class="ws-cmd-list" id="wsCmdList"></div>
+	</dialog>
+
+	<dialog id="wsContextDialog" class="ws-cmd-dialog ws-ctx-dialog" aria-label="上下文透视">
+		<div class="ws-cmd-head">
+			<strong class="mono">上下文透视 · /context</strong>
+			<div style="display:flex;gap:8px;align-items:center;">
+				<button type="button" class="ws-btn" id="wsCtxForkBtn" title="从当前最新节点无损分叉新对话">分叉会话 (/fork)</button>
+				<button type="button" class="ws-btn" id="wsCtxCloseBtn">关闭</button>
+			</div>
+		</div>
+		<div class="ws-ctx-body" id="wsCtxBody">
+			<div class="ws-diff-placeholder">正在读取上下文构成…</div>
+		</div>
 	</dialog>
 
 	<div class="toast" id="toast" role="status" aria-live="polite"></div>

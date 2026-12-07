@@ -63,6 +63,7 @@ import { findRepoRoot, initProjectConfig, ProjectCatalog, projectIdForPath, reso
 import { liveDigest, storedDigest } from "./digest.ts";
 import { formatDoctorReport, runDoctorCheck } from "./doctor.ts";
 import { applyWorkflowProfile, isWorkflowProfileId, profileToRoutingBudgetMode, WORKFLOW_PROFILES } from "./profiles.ts";
+import { formatContextLens } from "./context-lens.ts";
 
 const APP_VERSION = (() => {
 	try { return String(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version ?? "1.1.4"); }
@@ -404,8 +405,8 @@ async function printBanner() {
 	})) log(line);
 	log(c.cyan(`会话：${sessionId} · ${sessionCatalog.get(sessionId).title} · 总控 CID:${root.id}`));
 	if (admin) {
-		log(`${c.dim("可视化工作区：")}${c.cyan(`${admin.url}/workspace`)}`);
-		log(`${c.dim("后台网页：")}${c.cyan(admin.url)}`);
+		log(`${c.dim("工作区（主入口）：")}${c.cyan(`${admin.url}/workspace`)}`);
+		log(`${c.dim("运维后台（观测）：")}${c.dim(`${admin.url}/ops`)}`);
 	}
 	log(c.dim(`总调度：${orchestrator.info?.type ?? config.orchestrator.type} · 配置文件：${configPath} · 会话存储：${config.storage}`));
 	for (const a of agents.filter((item) => !item.available)) {
@@ -839,7 +840,19 @@ async function command(line: string): Promise<boolean> {
 		log(c.green(`✓ 已导出可移植会话记录（${fmt.toUpperCase()}）：${outFile}`));
 		return true;
 	}
-	if (line === "/help") { log(MEMBER_HELP); log(TASK_HELP); log("/fast [成员ID|readonly] <任务> 单跳快路直连 · /export [md|json] 导出可移植会话 · /projects 项目管理 · /project use|init|remove · /clear 新空会话（旧会话保留在 /resume）· /resume 恢复会话 · /sessions 管理会话 · /tasks 分工 · /jobs 后台任务 · /model 选择当前总控模型 · /web 网页 · /exit 退出"); log("/ready 就绪队列 · /workflow status|pause|resume 协作控制 · Enter 发送 · Ctrl+J 换行 · 滚轮/PgUp/PgDn 翻阅 · Ctrl+Home/End 到顶/最新 · Alt+End 最新 · Ctrl+K 会话 · Alt+C 关系树 · Ctrl+L 模型 · Ctrl+T 任务面板 · Ctrl+E 工具详情 · Alt+T 思考"); log("/history 补载更早记录 · /thinking 展开/收起思考 · Ctrl+Shift+F 搜索已加载记录；思考仅展示服务实际返回的内容。"); return true; }
+	if (line === "/help" || line === "/help all") {
+		if (line === "/help") {
+			log(c.cyan("核心高频命令（输入 /help all 查看完整命令与快捷键）："));
+			log("  /fast [成员|readonly] <任务>  单跳快路直连     /race <任务>        多 Worktree 并行竞速");
+			log("  /diff [编号] · /apply <编号>  审阅与确认合并   /changes            查看待审隔离分支");
+			log("  /context                      上下文与缓存透视 /fork · /rewind [n] 会话分叉与无损回退");
+			log("  /handoff [原因]               里程碑阶段接力   /export [md|json]   导出可移植会话");
+			log("  /web                          打开工作区地址   /model · /exit      切换模型或退出");
+			log(c.dim("  快捷键：Enter 发送 · Ctrl+J 换行 · Ctrl+K 切换会话 · Ctrl+L 模型 · Ctrl+T 任务 · Ctrl+C 中止"));
+			return true;
+		}
+		log(MEMBER_HELP); log(TASK_HELP); log("/fast [成员ID|readonly] <任务> 单跳快路直连 · /context 上下文与缓存透视 · /fork [#条目] 分叉会话 · /rewind [轮数] 无损回退 · /export [md|json] 导出可移植会话 · /projects 项目管理 · /clear 新空会话 · /resume 恢复会话 · /sessions 管理会话 · /tasks 分工 · /jobs 后台任务 · /model 选择模型 · /web 网页 · /exit 退出"); log("/ready 就绪队列 · /workflow status|pause|resume 协作控制 · Enter 发送 · Ctrl+J 换行 · 滚轮/PgUp/PgDn 翻阅 · Ctrl+Home/End 到顶/最新 · Alt+End 最新 · Ctrl+K 会话 · Alt+C 关系树 · Ctrl+L 模型 · Ctrl+T 任务面板 · Ctrl+E 工具详情 · Alt+T 思考"); log("/history 补载更早记录 · /thinking 展开/收起思考 · Ctrl+Shift+F 搜索已加载记录；思考仅展示服务实际返回的内容。"); return true;
+	}
 	if (/^\/projects?(?:\s|$)/.test(line)) {
 		const [, sub = "list", ...rest] = line.split(/\s+/);
 		const targetQuery = rest.join(" ").trim();
@@ -1091,6 +1104,42 @@ async function command(line: string): Promise<boolean> {
 		await compactNow(arg || undefined);
 		return true;
 	}
+	if (head === "/context") {
+		const snap = await app.inspectContext(context);
+		log(formatContextLens(snap));
+		return true;
+	}
+	if (head === "/fork" || head === "/rewind") {
+		await assertConfigIdle();
+		let opts: { rewindTurns?: number; atEntryId?: number; switchToFork: boolean };
+		if (head === "/rewind") {
+			const turns = arg ? Number.parseInt(arg, 10) : 1;
+			if (!Number.isInteger(turns) || turns < 1 || turns > 50) throw new Error("用法：/rewind [回退轮数]，例如 /rewind 或 /rewind 2");
+			opts = { rewindTurns: turns, switchToFork: true };
+		} else {
+			const clean = arg.replace(/^#/, "").trim();
+			const atEntryId = clean ? Number.parseInt(clean, 10) : undefined;
+			if (clean && (!Number.isInteger(atEntryId) || (atEntryId ?? 0) < 1)) throw new Error("用法：/fork [#条目编号]，例如 /fork 或 /fork #12");
+			opts = { ...(atEntryId !== undefined ? { atEntryId } : {}), switchToFork: true };
+		}
+		const res = await app.forkConversation(opts, context);
+		root = app.root;
+		terminalConversation = undefined;
+		if (terminalUI) {
+			await startTui();
+		} else {
+			await stopFollowing();
+			stopFollowing = await follow(root, context, { replay: true });
+		}
+		if (admin) await startWeb();
+		const actionLabel = head === "/rewind" ? `已无损回退并切换至分支对话 CID:${res.toId}` : `已从 CID:${res.fromId} 分叉并切换至分支对话 CID:${res.toId}`;
+		log(c.green(`✓ ${actionLabel}（锚点 #${res.entryId}：${res.preview}）`));
+		log(c.dim(`原对话 CID:${res.fromId} 完整保留，随时可通过 Ctrl+K 或 /conversations 查看。`));
+		if (res.pendingChanges.length) {
+			log(c.yellow(`注意：当前仍有 ${res.pendingChanges.length} 项未合入隔离改动（${res.pendingChanges.slice(0, 3).map((x) => `#${x.id}`).join("、")}），代码分支不会自动丢弃，请按需 /diff 或 /drop。`));
+		}
+		return true;
+	}
 	if (head === "/handoff") {
 		const out = await app.handoff(arg || undefined, { autoContinue: false }, context);
 		log(c.green(`已生成阶段接力简报（${out.path}）并重置总控上下文（分工表与成果完整保留）。`));
@@ -1310,7 +1359,7 @@ async function command(line: string): Promise<boolean> {
 			log(MEMBER_HELP);
 			return true;
 		case "/web":
-			log(admin ? `可视化工作区：${c.cyan(`${admin.url}/workspace`)}\n后台网页：${c.cyan(admin.url)}` : c.dim("后台网页没有开启（--no-web 或配置 web.enabled=false）"));
+			log(admin ? `工作区（主入口）：${c.cyan(`${admin.url}/workspace`)}\n运维后台（观测）：${c.dim(`${admin.url}/ops`)}` : c.dim("后台网页没有开启（--no-web 或配置 web.enabled=false）"));
 			return true;
 		case "/usage": {
 			const usage = (await harness.usage(context)) as any;
@@ -1535,9 +1584,9 @@ async function startTui() {
 						if (closing || generation !== terminalGeneration) return;
 						if (switchingSession && text !== "/exit" && text !== "/quit") return log(c.dim("正在切换，命令未执行，请稍后重试。"));
 						// Task-owned 子对话由原派工管理，只允许查看或返回，不改变它的执行。
-						const readCommand = /^(?:\/help|\/history|\/thinking|\/ready|\/main|\/clear|\/resume|\/conversations|\/tree|\/taskgraph|\/conversation|\/id|\/projects?|\/sessions?|\/members|\/tasks|\/goal|\/jobs|\/changes|\/diff|\/usage|\/agents|\/web|\/learn|\/memory(?:\s+list)?|\/repair|\/exit|\/quit)(?:\s|$)/.test(text) && !/^\/jobs\s+(?:cancel|respond)/.test(text);
+						const readCommand = /^(?:\/help|\/context|\/history|\/thinking|\/ready|\/main|\/clear|\/resume|\/conversations|\/tree|\/taskgraph|\/conversation|\/id|\/projects?|\/sessions?|\/members|\/tasks|\/goal|\/jobs|\/changes|\/diff|\/usage|\/agents|\/web|\/learn|\/memory(?:\s+list)?|\/repair|\/exit|\/quit)(?:\s|$)/.test(text) && !/^\/jobs\s+(?:cancel|respond)/.test(text);
 						if (readingChild && !readCommand) return log(c.yellow("子对话为只读查看；请先 /main 返回总控再执行控制命令。"));
-						const bindsView = /^\/(?:sessions?|conversations|tree|main|clear|resume)(?:\s|$)/.test(text);
+						const bindsView = /^\/(?:sessions?|conversations|tree|main|clear|resume|fork|rewind)(?:\s|$)/.test(text);
 						if (!bindsView) activeTerminalCommands++;
 						try { if (!(await command(text))) log(c.red(`未知命令：${text}`)); } catch (error) { report(error); }
 						finally { if (!bindsView) activeTerminalCommands--; }
@@ -1622,8 +1671,16 @@ async function startTui() {
 		try {
 			do {
 				refreshAgain = false;
-				const [jobs, budget] = await Promise.all([activeApp.harness.snapshot(Jobs, context), activeApp.harness.snapshot(RunBudget, context)]);
+				const [jobs, budget, usage] = await Promise.all([
+					activeApp.harness.snapshot(Jobs, context),
+					activeApp.harness.snapshot(RunBudget, context),
+					activeApp.harness.usage(context).catch(() => undefined) as Promise<any>,
+				]);
 				if (!current()) return;
+				const models = Object.entries<any>(usage?.models ?? {}).filter(([m]) => !m.startsWith("member-"));
+				const totalIn = models.reduce((s, [, u]) => s + Number(u?.input ?? 0), 0);
+				const totalCacheRead = models.reduce((s, [, u]) => s + Number(u?.cacheRead ?? 0), 0);
+				const cacheHitRate = totalCacheRead > 0 && totalIn + totalCacheRead > 0 ? Math.round((totalCacheRead / (totalIn + totalCacheRead)) * 100) : null;
 				const proxySnap = activeApp.proxy.snapshot();
 				ui.setStatus({
 					busy,
@@ -1637,6 +1694,8 @@ async function startTui() {
 					spent: budget?.spent ?? 0,
 					budget: config.budget.perRunUsd,
 					pending: pendingChanges(activeApp.changes).length,
+					profile: config.profile ?? "economy",
+					cacheHitRate,
 					proxy: {
 						enabled: proxySnap.enabled,
 						cooled: proxySnap.pool.cooledKeys.length,

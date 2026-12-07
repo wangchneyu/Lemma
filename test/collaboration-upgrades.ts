@@ -235,6 +235,7 @@ else { out({ type: "thread.started", thread_id: id }); out({ type: "item.complet
 				],
 				{ stopReason: "toolUse" },
 			),
+			fauxAssistantMessage([fauxToolCall("load_tools", { group: "handoff" })], { stopReason: "toolUse" }),
 			fauxAssistantMessage([fauxToolCall("post_board_message", { kind: "contract", to: "T2", task_id: "T1", text: "CONTRACT_BROADCAST: 统一返回 ErrorCode" })], { stopReason: "toolUse" }),
 			fauxAssistantMessage([fauxToolCall("ask_claude", { task: "执行计费分片", task_id: "T2" })], { stopReason: "toolUse" }),
 			fauxAssistantMessage(fauxText("SHARD_DONE")),

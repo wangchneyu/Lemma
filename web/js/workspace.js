@@ -234,10 +234,9 @@ function renderTopbar() {
 	if (cacheEl) {
 		if (totalCacheRead > 0 && totalIn + totalCacheRead > 0) {
 			const pct = Math.round((totalCacheRead / (totalIn + totalCacheRead)) * 100);
-			cacheEl.hidden = false;
-			cacheEl.textContent = `Cache ${pct}%`;
+			cacheEl.textContent = `Cache ${pct}% · 上下文`;
 		} else {
-			cacheEl.hidden = true;
+			cacheEl.textContent = "上下文";
 		}
 	}
 
@@ -657,6 +656,8 @@ function buildCommands() {
 		{ label: "切换明暗主题", hint: "theme", run: () => $("#wsThemeBtn").click() },
 		{ label: "新建独立对话会话", hint: "new", run: () => $("#wsNewConvBtn").click() },
 		{ label: "重置模型上下文", hint: "reset", run: () => $("#wsResetBtn").click() },
+		{ label: "查看上下文透视 (/context)", hint: "context", run: () => void openContextDialog() },
+		{ label: "分叉当前会话 (/fork)", hint: "fork", run: () => void triggerFork() },
 		{ label: "导出可移植会话 (Markdown)", hint: "export md", run: () => triggerExport("md") },
 		{ label: "导出可移植会话 (JSON)", hint: "export json", run: () => triggerExport("json") },
 		{ label: "打开只读运营后台", hint: "/", run: () => { location.href = "/"; } },
@@ -687,6 +688,48 @@ function openPalette() {
 	$("#wsCmdInput").focus();
 }
 
+async function openContextDialog() {
+	const dlg = $("#wsContextDialog");
+	const body = $("#wsCtxBody");
+	body.innerHTML = `<div class="ws-diff-placeholder">正在读取上下文构成…</div>`;
+	if (typeof dlg.showModal === "function" && !dlg.open) dlg.showModal();
+	try {
+		const res = await fetch("/api/workbench/context");
+		const snap = await res.json();
+		if (!res.ok) throw new Error(snap.error || "读取失败");
+		const cacheText = snap.cache.hitRate !== null
+			? `${snap.cache.hitRate}%（读缓存 ${snap.cache.cacheReadTokens} / 新输入 ${snap.cache.inputTokens} / 写缓存 ${snap.cache.cacheWriteTokens}）`
+			: `暂无缓存命中（新输入 ${snap.cache.inputTokens} / 输出 ${snap.cache.outputTokens}）`;
+		body.innerHTML = `
+			<div class="ws-ctx-grid mono">
+				<div class="ws-ctx-row"><span>会话 / 模型</span><strong>CID:${esc(snap.conversationId)} · ${esc(snap.model)} (${esc(snap.profile)})</strong></div>
+				<div class="ws-ctx-row"><span>工具前缀</span><strong>常驻 ${snap.tools.activeCount} 个 · 延迟待载 ${snap.tools.deferredCount} 个</strong></div>
+				<div class="ws-ctx-row"><span>项目文档</span><strong>GOAL ${snap.projectDocs.goalChars} 字 · 分工 ${snap.projectDocs.boardTasks} 项 · HANDOFF ${snap.projectDocs.handoffChars} 字</strong></div>
+				<div class="ws-ctx-row"><span>活跃对话</span><strong>${snap.transcript.activeEntries} 条（用户 ${snap.transcript.userTurns} · 总控 ${snap.transcript.assistantTurns} · 工具 ${snap.transcript.toolResults}）≈ ${snap.transcript.estimatedTokens} tok</strong></div>
+				<div class="ws-ctx-row"><span>Prompt Cache</span><strong>${esc(cacheText)}</strong></div>
+				<div class="ws-ctx-row"><span>花费 / 改动</span><strong>$${Number(snap.cache.spentUsd).toFixed(4)}${snap.cache.limitUsd ? ` / $${Number(snap.cache.limitUsd).toFixed(2)}` : ""} · 待审分支 ${snap.pendingChanges.length} 项</strong></div>
+			</div>
+		`;
+	} catch (err) {
+		body.innerHTML = `<div class="ws-diff-placeholder">${esc(err instanceof Error ? err.message : String(err))}</div>`;
+	}
+}
+
+async function triggerFork() {
+	try {
+		const res = await fetch("/api/workbench/fork", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ switchToFork: false }),
+		});
+		const data = await res.json();
+		if (!res.ok) throw new Error(data.error || "分叉失败");
+		toast(`已分叉新分支 CID:${data.toId}（锚点 #${data.entryId}）`);
+	} catch (err) {
+		toast(err instanceof Error ? err.message : String(err), "err");
+	}
+}
+
 function triggerExport(format = "md") {
 	const a = document.createElement("a");
 	a.href = `/api/workbench/export?format=${encodeURIComponent(format)}`;
@@ -696,6 +739,12 @@ function triggerExport(format = "md") {
 	a.remove();
 	toast(`正在导出 ${format.toUpperCase()} 会话记录`);
 }
+$("#wsCacheMeter")?.addEventListener("click", () => void openContextDialog());
+$("#wsCtxCloseBtn")?.addEventListener("click", () => $("#wsContextDialog").close());
+$("#wsCtxForkBtn")?.addEventListener("click", () => void triggerFork());
+$("#wsContextDialog")?.addEventListener("click", (e) => {
+	if (e.target === $("#wsContextDialog")) $("#wsContextDialog").close();
+});
 $("#wsExportBtn").addEventListener("click", () => triggerExport("md"));
 $("#wsCmdBtn").addEventListener("click", openPalette);
 $("#wsCmdInput").addEventListener("input", () => { state.cmdIndex = 0; renderPalette(); });
