@@ -1,0 +1,75 @@
+/* 任务板顶部：本轮运行概览与决策闸门（Orca 式 Run / Decision Gates）。 */
+.ws-panel-view > .ws-orch-wrap {
+	width: 100%;
+	max-width: 1120px;
+	margin: 0 auto;
+	display: flex;
+	flex-direction: column;
+	gap: 18px;
+}
+.ws-orch-run, .ws-orch-gates {
+	border: 1px solid var(--line);
+	border-radius: 14px;
+	background: var(--panel);
+	padding: 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.ws-orch-head {
+	display: flex;
+	justify-content: space-between;
+	align-items: flex-start;
+	gap: 12px;
+	flex-wrap: wrap;
+}
+.ws-orch-head h2 { margin: 4px 0 6px; font-size: 18px; font-weight: 650; letter-spacing: -0.01em; color: var(--ink); }
+.ws-orch-head h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: var(--ink); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ws-orch-head p { margin: 0; color: var(--ink-2); font-size: 12px; line-height: 1.6; max-width: 700px; }
+.ws-orch-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ws-orch-cards {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 10px;
+}
+.ws-orch-gate-count { font-size: 11px; font-weight: 500; padding: 1px 8px; border-radius: 99px; background: var(--panel-2); border: 1px solid var(--line); color: var(--ink-3); }
+.ws-orch-gate-count[data-tone="warn"] { color: var(--warn); border-color: rgba(251, 191, 36, 0.28); background: var(--warn-soft); }
+.ws-orch-gate-count[data-tone="ok"] { color: var(--ok); border-color: rgba(52, 211, 153, 0.28); background: var(--ok-soft); }
+.ws-orch-gate-list { display: flex; flex-direction: column; gap: 8px; }
+.ws-orch-gate {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 11px 12px;
+	border: 1px solid var(--line);
+	border-radius: 11px;
+	background: var(--panel-2);
+	flex-wrap: wrap;
+}
+.ws-orch-gate[data-tone="bad"] { border-color: rgba(248, 113, 113, 0.28); }
+.ws-orch-gate[data-tone="warn"] { border-color: rgba(251, 191, 36, 0.26); }
+.ws-orch-gate-dot { width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--ink-3); flex: 0 0 auto; }
+.ws-orch-gate[data-tone="bad"] .ws-orch-gate-dot { background: var(--danger); }
+.ws-orch-gate[data-tone="warn"] .ws-orch-gate-dot { background: var(--warn); }
+.ws-orch-gate[data-tone="info"] .ws-orch-gate-dot { background: var(--signal); }
+.ws-orch-gate-main { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 3px; }
+.ws-orch-gate-title { font-size: 12.5px; font-weight: 600; color: var(--ink); line-height: 1.45; }
+.ws-orch-gate-detail { margin: 0; font-size: 12px; color: var(--ink-2); line-height: 1.5; overflow-wrap: anywhere; }
+.ws-orch-gate-meta { margin: 0; font-size: 11px; color: var(--ink-3); overflow-wrap: anywhere; }
+.ws-orch-gate-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ws-orch-gate-empty {
+	border: 1px dashed var(--line-strong);
+	border-radius: 11px;
+	padding: 16px;
+	text-align: center;
+	font-size: 12px;
+	color: var(--ink-3);
+	background: var(--panel-2);
+}
+@media (max-width: 1100px) {
+	.ws-orch-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 767px) {
+	.ws-orch-cards { grid-template-columns: 1fr 1fr; }
+	.ws-orch-gate-actions { width: 100%; }
+}

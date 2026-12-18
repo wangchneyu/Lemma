@@ -2,10 +2,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { startAdmin } from "../src/admin.ts";
 import { openApp } from "../src/app.ts";
 import { Board } from "../src/board.ts";
@@ -44,6 +45,8 @@ git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init");
 
 let config = loadConfig(configPath);
 const orchestrator = fauxOrchestrator();
+const twoModelProvider = fauxProvider({ provider: "faux", models: [{ id: "faux-orchestrator" }, { id: "faux-two" }] });
+orchestrator.models.setProvider(twoModelProvider.provider);
 let app = await openApp(config, orchestrator, BACKGROUND_CONTEXT);
 let busy = false;
 const notes: string[] = [];
@@ -75,7 +78,7 @@ const makeAdminOptions = () => ({
 const admin = await startAdmin(makeAdminOptions());
 
 async function call(path: string, body?: unknown, headers: Record<string, string> = {}) {
-	return new Promise<{ status: number; data: any; raw: string }>((resolve, reject) => {
+	return new Promise<{ status: number; data: any; raw: string; headers?: Record<string, string | string[] | undefined> }>((resolve, reject) => {
 		const req = request(admin.url + path, {
 			method: body === undefined ? "GET" : "POST",
 			headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
@@ -85,7 +88,7 @@ async function call(path: string, body?: unknown, headers: Record<string, string
 			res.on("end", () => {
 				let parsed: any;
 				try { parsed = JSON.parse(text); } catch { parsed = null; }
-				resolve({ status: res.statusCode!, data: parsed, raw: text });
+				resolve({ status: res.statusCode!, data: parsed, raw: text, headers: res.headers as Record<string, string | string[] | undefined> });
 			});
 		});
 		req.on("error", reject);
@@ -96,7 +99,17 @@ async function call(path: string, body?: unknown, headers: Record<string, string
 try {
 	assert.equal((await call("/js/dag.js")).status, 200);
 	assert.equal((await call("/js/editors.js")).status, 200);
+	const asset = await call("/workspace.html");
+	assert.equal(asset.status, 200);
+	assert(asset.headers?.etag, "静态资源需要 ETag");
+	assert.equal(asset.headers?.["x-content-type-options"], "nosniff");
+	assert(String(asset.headers?.["content-security-policy"] ?? "").includes("script-src 'self'"), "需要 CSP");
+	assert.equal((await call("/workspace.html", undefined, { "if-none-match": String(asset.headers?.etag) })).status, 304, "ETag 命中应返回 304");
 	assert.equal((await call("/api/message", { text: "hi" })).status, 404);
+	assert.equal((await call("/api/workbench/message", { expectedSession: "s1", text: "" , intent: "steer" })).status, 400);
+	assert.equal((await call("/api/workbench/message", { expectedSession: "s1", text: "说明", intent: "invalid" })).status, 400);
+	assert.equal((await call("/api/workbench/message", { expectedSession: "stale", text: "说明", intent: "steer" })).status, 409);
+	assert.equal((await call("/api/workbench/message", { expectedSession: "s1", text: "说明", intent: "steer" }, { origin: "https://evil.example" })).status, 403);
 	assert.equal((await call("/api/agents", { id: "x" }, { origin: "https://evil.example" })).status, 403);
 	assert.equal((await call("/api/workflow", { action: "pause" }, { origin: "https://evil.example" })).status, 403);
 	check(true, "静态资源、任务只走终端(404)与跨站控制拒止(403)正常");
@@ -190,6 +203,127 @@ try {
 	assert.deepEqual(config.autonomy.checks, []);
 	check(true, "网页端快捷启停、API 成员编辑、并发预算、自动验收与总控修改生效且忙碌保护 (409) 正常");
 
+	// 2.4 总控模型目录与线程内切换（只写 Durable 模型选择，历史保留）
+	const modelState = (await call("/api/state")).data.orchestrator;
+	assert.deepEqual([...modelState.models].sort(), ["faux-orchestrator", "faux-two"], "状态接口暴露当前提供商的模型目录");
+	assert.equal(modelState.currentModel, "faux-orchestrator");
+	const switchRes = await call("/api/model", { expectedSession: "s1", modelId: "faux-two" });
+	assert.equal(switchRes.status, 200);
+	assert.equal(switchRes.data.modelId, "faux-two");
+	assert.equal((await app.root.agent(BACKGROUND_CONTEXT)).model?.modelId, "faux-two");
+	assert.equal((await call("/api/state")).data.orchestrator.currentModel, "faux-two");
+	assert.equal((await call("/api/model", { expectedSession: "s1", modelId: "missing-model" })).status, 404);
+	assert.equal((await call("/api/model", { expectedSession: "s1", modelId: "" })).status, 400);
+	assert.equal((await call("/api/model", { expectedSession: "s1", modelId: "faux-orchestrator" })).status, 200, "可切回原模型");
+	check(true, "总控模型目录下发、线程内切换与非法模型拒绝正常");
+
+	// 2.5 本地网关偏好（资源中心）与多 Key API 成员
+	const proxyOn = await call("/api/proxy", { expectedSession: "s1", enabled: true, captureCli: { claude: true, gemini: false }, redactAction: "block" });
+	assert.equal(proxyOn.status, 200);
+	assert.equal(config.proxy?.enabled, true);
+	assert.equal(config.proxy?.captureCli.claude, true);
+	assert.equal(config.proxy?.captureCli.gemini, false);
+	assert.equal(config.proxy?.redact.action, "block");
+	assert.equal((await call("/api/proxy", { expectedSession: "s1", enabled: "yes" })).status, 400);
+	assert.equal((await call("/api/proxy", { expectedSession: "s1", captureCli: { codex: 1 } })).status, 400);
+	const stateAfterProxy = (await call("/api/state")).data;
+	assert.equal(stateAfterProxy.proxyStatus.enabled, true);
+	assert.equal(stateAfterProxy.proxyStatus.captureCli.gemini, false);
+	assert.equal(stateAfterProxy.proxyStatus.redactAction, "block");
+	assert.ok(stateAfterProxy.proxyStatus.upstreams?.openai, "状态接口提供上游与 Key 数量概览");
+
+	const multiKeyRes = await call("/api/agents", {
+		expectedSession: "s1",
+		id: "relay_coder",
+		name: "中转编码",
+		description: "中转站编码成员",
+		type: "openai-compatible",
+		baseUrl: "https://relay.invalid/v1",
+		defaultModel: "relay-model",
+		workspace: "code",
+		tools: ["read", "write"],
+		secret: "RELAY_KEY_ONE\nRELAY_KEY_TWO",
+	});
+	assert.equal(multiKeyRes.status, 200);
+	const relayCreds = config.agents.relay_coder!.api!.credentials ?? [];
+	assert.equal(relayCreds.length, 2, "多把 Key 落盘为本机凭据池");
+	assert.equal(readCredential(relayCreds[0]), "RELAY_KEY_ONE");
+	assert.equal(readCredential(relayCreds[1]), "RELAY_KEY_TWO");
+	const relayState = (await call("/api/state")).data;
+	assert.equal(relayState.agents.find((a: any) => a.kind === "relay_coder").api.keyCount, 2);
+	assert(!JSON.stringify(relayState).includes("RELAY_KEY_ONE"), "多 Key 同样不泄漏明文");
+	check(true, "网关偏好启停/接管/脱敏与多 Key API 成员资源接入生效且零明文泄漏");
+
+	// 2.6 上游分组/中转目标编辑 + 连通性探测（本地假服务，不请求外网）
+	const probeHits: string[] = [];
+	const probeServer = createServer((req, res) => {
+		probeHits.push(`${req.url}|${String(req.headers.authorization ?? "")}`);
+		if (req.url === "/v1/models") {
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(JSON.stringify({ data: [{ id: "probe-model-1" }, { id: "probe-model-2" }] }));
+			return;
+		}
+		if (req.url === "/unauth/v1/models") {
+			res.writeHead(401, { "content-type": "application/json" });
+			res.end(JSON.stringify({ error: "unauthorized" }));
+			return;
+		}
+		res.writeHead(404, { "content-type": "text/plain" });
+		res.end("not found");
+	});
+	await new Promise<void>((resolve) => probeServer.listen(0, "127.0.0.1", resolve));
+	const probePort = (probeServer.address() as { port: number }).port;
+	try {
+		const addRoute = await call("/api/proxy/routes", {
+			expectedSession: "s1",
+			action: "save-target",
+			protocol: "openai",
+			target: { name: "local-relay", baseUrl: `http://127.0.0.1:${probePort}/v1`, model: "probe-model-1", secret: "PROBE_KEY_ONE\nPROBE_KEY_TWO" },
+		});
+		assert.equal(addRoute.status, 200);
+		const groupTarget = config.proxy?.groups?.openai?.targets[0];
+		assert.equal(groupTarget?.name, "local-relay");
+		assert.equal(groupTarget?.baseUrl, `http://127.0.0.1:${probePort}/v1`);
+		assert.equal(config.proxy?.groups?.openai?.strategy, "rotate");
+		assert.equal(groupTarget?.credentials?.length, 2);
+		assert(!readFileSync(configPath, "utf8").includes("PROBE_KEY_ONE"), "路由目标密钥不入配置文件");
+		const stateWithGroup = (await call("/api/state")).data;
+		const stateTarget = stateWithGroup.proxyStatus.groups.openai.targets[0];
+		assert.equal(stateTarget.baseUrl, `http://127.0.0.1:${probePort}/v1`);
+		assert.equal(stateTarget.keyCount, 2);
+		assert(!JSON.stringify(stateWithGroup).includes("PROBE_KEY_ONE"), "状态接口不泄漏路由目标密钥");
+		const probeOk = await call("/api/proxy/probe", { expectedSession: "s1", kind: "group", protocol: "openai", index: 0 });
+		assert.equal(probeOk.status, 200);
+		assert.equal(probeOk.data.ok, true);
+		assert.equal(probeOk.data.modelCount, 2);
+		assert.deepEqual(probeOk.data.models, ["probe-model-1", "probe-model-2"]);
+		assert(probeHits.some((hit) => hit === "/v1/models|Bearer PROBE_KEY_ONE"), "探测只请求模型列表，并使用首个 Key");
+		const strategyRes = await call("/api/proxy/routes", { expectedSession: "s1", action: "set-strategy", protocol: "openai", strategy: "order" });
+		assert.equal(strategyRes.status, 200);
+		assert.equal(config.proxy?.groups?.openai?.strategy, "order");
+		const editRoute = await call("/api/proxy/routes", { expectedSession: "s1", action: "save-target", protocol: "openai", index: 0, target: { name: "local-relay-2", baseUrl: `http://127.0.0.1:${probePort}/unauth/v1` } });
+		assert.equal(editRoute.status, 200);
+		assert.equal(config.proxy?.groups?.openai?.targets[0]?.name, "local-relay-2");
+		assert.equal(config.proxy?.groups?.openai?.targets[0]?.credentials?.length, 2, "留空密钥保留 Key 池");
+		const probeDenied = await call("/api/proxy/probe", { expectedSession: "s1", kind: "group", protocol: "openai", index: 0 });
+		assert.equal(probeDenied.status, 200);
+		assert.equal(probeDenied.data.ok, false);
+		assert.equal(probeDenied.data.status, 401);
+		assert(String(probeDenied.data.detail).includes("鉴权失败"));
+		assert.equal((await call("/api/proxy/routes", { expectedSession: "s1", action: "save-target", protocol: "openai", target: { baseUrl: "ftp://bad" } })).status, 400);
+		assert.equal((await call("/api/proxy/routes", { expectedSession: "s1", action: "save-target", protocol: "bad", target: { baseUrl: "https://x" } })).status, 400);
+		assert.equal((await call("/api/proxy/routes", { expectedSession: "s1", action: "remove-target", protocol: "openai", index: 9 })).status, 400);
+		const removeRoute = await call("/api/proxy/routes", { expectedSession: "s1", action: "remove-target", protocol: "openai", index: 0 });
+		assert.equal(removeRoute.status, 200);
+		assert.equal(config.proxy?.groups?.openai, undefined, "删除最后一个目标后分组自动移除");
+		const probeMissing = await call("/api/proxy/probe", { expectedSession: "s1", kind: "group", protocol: "openai", index: 0 });
+		assert.equal(probeMissing.status, 200);
+		assert.equal(probeMissing.data.ok, false);
+		check(true, "中转分组/目标编辑、多 Key 凭据池与连通性探测（仅模型列表 GET）正常");
+	} finally {
+		await new Promise<void>((resolve) => { probeServer.close(() => resolve()); probeServer.closeAllConnections(); });
+	}
+
 	// 3. workflow pause/resume + /api/topology 任务图字段
 	assert.equal((await call("/api/workflow", { expectedSession: "s1", action: "pause" })).data.paused, true);
 	assert.equal((await call("/api/state")).data.workflow.paused, true);
@@ -249,6 +383,12 @@ try {
 		id: "c1", agent: "claude", callId: "call-1", task: "更新版本号", root: dir, subdir: ".", path: wtPath, branch,
 		base, head, files, add: files.reduce((s, f) => s + f.add, 0), del: files.reduce((s, f) => s + f.del, 0), status: "pending", createdAt: Date.now(), updatedAt: Date.now(),
 	});
+	const snapBeforeApply = (await call("/api/workbench/snapshot")).data;
+	const wtSummary = snapBeforeApply.changes.find((ch: any) => ch.id === "c1");
+	assert.equal(wtSummary.path, wtPath, "工作树快照包含 worktree 路径供工作树视图使用");
+	assert.equal(wtSummary.branch, branch);
+	assert.equal(wtSummary.base, base);
+	assert.equal(wtSummary.head, head);
 	const applyRes = await call("/api/changes/c1/apply", { expectedSession: "s1" });
 	assert.equal(applyRes.status, 200);
 	assert.equal(readFileSync(join(dir, "app.ts"), "utf8").trim(), "export const v = 2;");

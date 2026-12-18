@@ -203,7 +203,11 @@ export function confirmDialog({ title = "确认操作", message = "", details = 
 let conversationScope;
 let conversationVersion = 0;
 export function setConversationScope(id) {
-	if (id !== conversationScope) { conversationScope = id; conversationVersion++; }
+	if (id === conversationScope) return;
+	// 首次确定会话范围不应让已发出但尚未带范围的请求作废。
+	const hadScope = conversationScope !== undefined;
+	conversationScope = id;
+	if (hadScope) conversationVersion++;
 }
 export async function getJson(path) {
 	const version = conversationVersion;

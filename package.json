@@ -1,81 +1,95 @@
 {
-  "name": "lemma-agent",
-  "version": "1.3.0",
-  "description": "Lemma: durable local multi-agent coding orchestration with isolated worktrees, blind review, and verified integration",
-  "bin": {
-    "lemma": "bin/lemma.mjs"
-  },
-  "files": [
-    "bin/",
-    "dist/",
-    "web/",
-    "README.md",
-    "package.json"
-  ],
-  "publishConfig": {
-    "access": "public",
-    "registry": "https://registry.npmjs.org/"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/wangchneyu/Lemma.git"
-  },
-  "scripts": {
-    "start": "node --no-warnings src/main.ts --tui",
-    "tui": "node --no-warnings src/main.ts --tui",
-    "build": "node --no-warnings -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc -p tsconfig.build.json",
-    "prepack": "npm run typecheck && npm run build",
-    "check": "node --no-warnings scripts/check-agents.ts",
-    "bench:context": "node --no-warnings scripts/benchmark-context.ts",
-    "bench:collaboration": "node --no-warnings scripts/benchmark-collaboration.ts",
-    "bench:coding": "node --no-warnings scripts/benchmark-coding.ts",
-    "bench:ood": "node --no-warnings scripts/benchmark-ood.ts",
-    "bench:chart": "node --no-warnings scripts/render-bench-charts.mjs",
-    "test:security": "node --no-warnings test/guardrail-security.ts",
-    "test:chaos-durable": "node --no-warnings test/chaos-durable.ts",
-    "test:cli-replay": "node --no-warnings test/cli-replay.ts",
-    "test:ux": "node --no-warnings test/ux-telemetry.ts",
-    "test:proxy": "node --no-warnings test/proxy.ts",
-    "test:ood": "node --no-warnings test/ood-benchmark.ts",
-    "test:projects": "node --no-warnings test/projects.ts",
-    "test:collaboration": "node --no-warnings test/integrations.ts && node --no-warnings test/task-workflow.ts && node --no-warnings test/task-workflow-api.ts && node --no-warnings test/task-workflow-code.ts && node --no-warnings test/task-recovery.ts && node --no-warnings test/context-handoff.ts && node --no-warnings test/collaboration-controls.ts && node --no-warnings test/collaboration-upgrades.ts && node --no-warnings test/issue-workflow.ts && node --no-warnings test/repo-map.ts && node --no-warnings test/complexity-router.ts && node --no-warnings test/lagrangian-router.ts && node --no-warnings test/ast-and-monorepo.ts && node --no-warnings test/sandbox-and-learning.ts && node --no-warnings test/profiles-and-doctor.ts && node --no-warnings test/mcp.ts && node --no-warnings test/collaboration-benchmark.ts && node --no-warnings test/fast-path.ts && node --no-warnings test/coding-benchmark-suite.ts && npm run test:security && npm run test:chaos-durable && npm run test:cli-replay && npm run test:ux && npm run test:ood",
-    "test:metrics": "node --no-warnings test/selector-metadata.ts && node --no-warnings test/model-discovery.ts && node --no-warnings test/context-benchmark.ts",
-    "typecheck": "tsc -p .",
-    "test:dialogue": "node --no-warnings test/conversation.ts",
-    "test:harness": "node --no-warnings test/sessions.ts && node --no-warnings test/repair.ts && node --no-warnings test/sessions-cli.ts",
-    "test:conversations": "node --no-warnings test/conversations-web.ts && node --no-warnings test/admin-rebind.ts && node --no-warnings test/web-controls.ts && node --no-warnings test/git-workbench.ts",
-    "test:terminal": "node --no-warnings test/terminal.ts && node --no-warnings test/terminal-state.ts && node --no-warnings test/model-selection.ts && npm run test:metrics && node --no-warnings test/terminal-cli.ts && node --no-warnings test/terminal-child-view.ts && node --no-warnings test/terminal-model-selection.ts",
-    "test": "npm run test:business && npm run test:proxy && npm run test:collaboration && npm run test:settings && npm run test:custom-agents && npm run test:results && npm run test:dialogue && npm run test:projects && node --no-warnings test/smoke.ts && node --no-warnings test/crash.ts && node --no-warnings test/isolation.ts && node --no-warnings test/steer.ts && node --no-warnings test/board.ts && node --no-warnings test/jobs.ts && node --no-warnings test/api-member.ts && node --no-warnings test/lead.ts && node --no-warnings test/conventions.ts && node --no-warnings test/web.ts && npm run test:terminal && npm run test:harness && npm run test:conversations",
-    "test:business": "node --no-warnings test/business.ts && node --no-warnings test/settlement.ts",
-    "test:results": "node --no-warnings test/result-retrieval.ts",
-    "test:custom-agents": "node --no-warnings test/custom-agent-config.ts && node --no-warnings test/custom-agents.ts",
-    "test:settings": "node --no-warnings test/member-settings.ts"
-  },
-  "keywords": [
-    "ai-agent",
-    "multi-agent",
-    "coding-agent",
-    "orchestration",
-    "cli",
-    "pi-durable"
-  ],
-  "author": "wangchneyu",
-  "license": "ISC",
-  "type": "module",
-  "devDependencies": {
-    "@types/node": "^26.6.6",
-    "typescript": "^7.0.2"
-  },
-  "dependencies": {
-    "@earendil-works/chord": "1.6.0",
-    "@earendil-works/pi-ai": "1.6.0",
-    "@earendil-works/pi-coding-agent": "1.6.0",
-    "@earendil-works/pi-durable": "1.6.0",
-    "@earendil-works/pi-schema": "1.6.0",
-    "@earendil-works/pi-tui": "1.6.0",
-    "@modelcontextprotocol/sdk": "1.32.2"
-  },
-  "engines": {
-    "node": ">=22.19.0"
-  }
+	"name": "lemma-agent",
+	"version": "1.4.0",
+	"description": "Lemma: durable local multi-agent coding orchestration with isolated worktrees, blind review, and verified integration",
+	"bin": {
+		"lemma": "bin/lemma.mjs"
+	},
+	"files": [
+		"bin/",
+		"dist/",
+		"web/",
+		"desktop/",
+		"README.md",
+		"package.json"
+	],
+	"publishConfig": {
+		"access": "public",
+		"registry": "https://registry.npmjs.org/"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/wangchneyu/Lemma.git"
+	},
+	"scripts": {
+		"start": "node --no-warnings bin/lemma.mjs",
+		"build": "node --no-warnings -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc -p tsconfig.build.json",
+		"prepack": "npm run typecheck && npm run build",
+		"check": "node --no-warnings scripts/check-agents.ts",
+		"check:web": "node --no-warnings scripts/check-web.mjs",
+		"visual:workspace": "node --no-warnings scripts/workspace-visual.mjs",
+		"bench:context": "node --no-warnings scripts/benchmark-context.ts",
+		"bench:collaboration": "node --no-warnings scripts/benchmark-collaboration.ts",
+		"bench:coding": "node --no-warnings scripts/benchmark-coding.ts",
+		"bench:ood": "node --no-warnings scripts/benchmark-ood.ts",
+		"bench:chart": "node --no-warnings scripts/render-bench-charts.mjs",
+		"test:security": "node --no-warnings test/guardrail-security.ts",
+		"test:chaos-durable": "node --no-warnings test/chaos-durable.ts",
+		"test:cli-replay": "node --no-warnings test/cli-replay.ts",
+		"test:ux": "node --no-warnings test/ux-telemetry.ts",
+		"test:proxy": "node --no-warnings test/proxy.ts",
+		"test:ood": "node --no-warnings test/ood-benchmark.ts",
+		"test:projects": "node --no-warnings test/projects.ts",
+		"test:collaboration": "node --no-warnings test/integrations.ts && node --no-warnings test/task-workflow.ts && node --no-warnings test/task-workflow-api.ts && node --no-warnings test/task-workflow-code.ts && node --no-warnings test/task-recovery.ts && node --no-warnings test/context-handoff.ts && node --no-warnings test/collaboration-controls.ts && node --no-warnings test/collaboration-upgrades.ts && node --no-warnings test/issue-workflow.ts && node --no-warnings test/repo-map.ts && node --no-warnings test/complexity-router.ts && node --no-warnings test/lagrangian-router.ts && node --no-warnings test/ast-and-monorepo.ts && node --no-warnings test/sandbox-and-learning.ts && node --no-warnings test/profiles-and-doctor.ts && node --no-warnings test/mcp.ts && node --no-warnings test/collaboration-benchmark.ts && node --no-warnings test/fast-path.ts && node --no-warnings test/coding-benchmark-suite.ts && npm run test:security && npm run test:chaos-durable && npm run test:cli-replay && npm run test:ux && npm run test:ood",
+		"test:metrics": "node --no-warnings test/selector-metadata.ts && node --no-warnings test/model-discovery.ts && node --no-warnings test/context-benchmark.ts",
+		"typecheck": "tsc -p .",
+		"typecheck:web": "tsc -p tsconfig.web.json",
+		"test:dialogue": "node --no-warnings test/conversation.ts",
+		"test:harness": "node --no-warnings test/sessions.ts && node --no-warnings test/repair.ts && node --no-warnings test/sessions-cli.ts",
+		"test:web": "npm run -s typecheck:web && node --no-warnings test/workspace-dom.ts && node --no-warnings test/workspace-resources.ts && node --no-warnings test/workspace-worktrees.ts && node --no-warnings test/workspace-orchestration.ts && node --no-warnings test/workspace-onboarding.ts && node --no-warnings test/workspace-collaboration.mjs",
+		"test:conversations": "node --no-warnings test/conversations-web.ts && node --no-warnings test/admin-rebind.ts && node --no-warnings test/web-controls.ts && node --no-warnings test/git-workbench.ts && node --no-warnings test/workbench-messages.ts && node --no-warnings test/portable-handoff.ts && node test/workspace-collaboration.mjs && node --no-warnings test/service-mode.ts",
+		"test:terminal": "node --no-warnings test/terminal.ts && node --no-warnings test/terminal-state.ts && node --no-warnings test/model-selection.ts && npm run test:metrics && node --no-warnings test/terminal-cli.ts && node --no-warnings test/terminal-child-view.ts && node --no-warnings test/terminal-model-selection.ts",
+		"test": "npm run check:web && npm run test:business && npm run test:proxy && npm run test:collaboration && npm run test:settings && npm run test:custom-agents && npm run test:results && npm run test:dialogue && npm run test:projects && node --no-warnings test/smoke.ts && node --no-warnings test/crash.ts && node --no-warnings test/isolation.ts && node --no-warnings test/steer.ts && node --no-warnings test/board.ts && node --no-warnings test/jobs.ts && node --no-warnings test/api-member.ts && node --no-warnings test/lead.ts && node --no-warnings test/conventions.ts && node --no-warnings test/web.ts && npm run test:terminal && npm run test:harness && npm run test:conversations && npm run test:web",
+		"test:business": "node --no-warnings test/business.ts && node --no-warnings test/settlement.ts",
+		"test:results": "node --no-warnings test/result-retrieval.ts",
+		"test:custom-agents": "node --no-warnings test/custom-agent-config.ts && node --no-warnings test/custom-agents.ts",
+		"test:settings": "node --no-warnings test/member-settings.ts",
+		"app": "electron desktop/main.cjs",
+		"dist:app": "npm run build && electron-builder --win",
+		"dist:app:dir": "npm run build && electron-builder --dir --win"
+	},
+	"keywords": [
+		"ai-agent",
+		"multi-agent",
+		"coding-agent",
+		"orchestration",
+		"cli",
+		"pi-durable"
+	],
+	"author": "wangchneyu",
+	"license": "ISC",
+	"type": "module",
+	"devDependencies": {
+		"@types/node": "^26.6.6",
+		"happy-dom": "^21.0.4",
+		"typescript": "^7.0.2",
+		"electron-builder": "26.18.0"
+	},
+	"dependencies": {
+		"@earendil-works/chord": "1.6.0",
+		"@earendil-works/pi-ai": "1.6.0",
+		"@earendil-works/pi-coding-agent": "1.6.0",
+		"@earendil-works/pi-durable": "1.6.0",
+		"@earendil-works/pi-schema": "1.6.0",
+		"@earendil-works/pi-tui": "1.6.0",
+		"@modelcontextprotocol/sdk": "1.32.2"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"main": "desktop/main.cjs",
+	"optionalDependencies": {
+		"electron": "45.8.2",
+		"electron-updater": "6.8.11"
+	}
 }

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<title>Lemma · 应用首页</title>
+	<link rel="stylesheet" href="/home.css?v=h1" />
+</head>
+<body data-page="home">
+	<header class="home-topbar">
+		<div class="home-brand">
+			<span class="home-logo">λ</span>
+			<div>
+				<div class="home-title">Lemma</div>
+				<div class="home-sub">本地优先 · 多 Agent 研发工作台</div>
+			</div>
+		</div>
+		<div class="home-topbar-actions">
+			<span class="home-pill" id="homeInstancePill" hidden>实例已连接</span>
+			<button class="btn ghost" id="homeRefreshBtn" title="刷新">⟳ 刷新</button>
+			<a class="btn primary" href="/workspace">进入工作区 →</a>
+		</div>
+	</header>
+
+	<main class="home-main">
+		<section id="homeSetupCard" class="home-card home-card-warn" hidden>
+			<div>
+				<div class="home-kicker">GETTING STARTED</div>
+				<div class="home-card-title">首次使用：接入本地资源</div>
+				<div class="home-card-text">配置总调度模型与 API 凭据（或复用本机 Claude 登录态），即可开始协同开发。</div>
+			</div>
+			<a class="btn primary" href="/workspace">开始配置 →</a>
+		</section>
+
+		<section class="home-grid">
+			<div class="home-col">
+				<div class="home-section-head">
+					<div>
+						<div class="home-kicker">CONVERSATIONS</div>
+						<div class="home-card-title">最近对话</div>
+					</div>
+					<button class="btn ghost" id="homeNewConvBtn">＋ 新建对话</button>
+				</div>
+				<div id="homeConvList" class="home-list"></div>
+			</div>
+
+			<div class="home-col">
+				<div class="home-section-head">
+					<div>
+						<div class="home-kicker">PROJECTS</div>
+						<div class="home-card-title">纳管项目</div>
+					</div>
+				</div>
+				<div id="homeProjectList" class="home-list"></div>
+				<div class="home-open-project">
+					<input id="homeOpenPath" type="text" placeholder="输入项目目录路径并打开…" spellcheck="false" />
+					<button class="btn ghost" id="homeOpenBtn">打开</button>
+				</div>
+			</div>
+		</section>
+
+		<section class="home-strip" id="homeStatusStrip" hidden></section>
+	</main>
+
+	<footer class="home-foot">
+		<span id="homeFootLeft">Lemma</span>
+		<span>会话与改动只留在本机 · 后台观测页 <a href="/">/ops</a></span>
+	</footer>
+
+	<div class="home-toast" id="homeToast" hidden></div>
+	<script src="/js/home.js?v=h1"></script>
+</body>
+</html>

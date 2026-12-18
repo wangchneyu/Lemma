@@ -61,6 +61,12 @@ export interface WorkbenchChangeSummary {
 	agent: string;
 	model?: string;
 	branch: string;
+	/** 隔离 worktree 的本地路径（用于工作树视图与审阅定位；只在本机界面展示） */
+	path: string;
+	subdir: string;
+	base: string;
+	head: string;
+	appliedHead?: string;
 	status: ChangeStatus;
 	filesCount: number;
 	add: number;
@@ -68,6 +74,7 @@ export interface WorkbenchChangeSummary {
 	task: string;
 	verification?: ChangeRecord["verification"];
 	basedOn?: string;
+	message?: string;
 	createdAt: number;
 	updatedAt: number;
 }
@@ -215,6 +222,11 @@ export function buildWorkbenchSnapshot(input: {
 			agent: ch.agent,
 			...(ch.model ? { model: ch.model } : {}),
 			branch: ch.branch,
+			path: ch.path,
+			subdir: ch.subdir,
+			base: ch.base,
+			head: ch.head,
+			...(ch.appliedHead ? { appliedHead: ch.appliedHead } : {}),
 			status: ch.status,
 			filesCount: ch.files.length,
 			add: ch.add,
@@ -222,6 +234,7 @@ export function buildWorkbenchSnapshot(input: {
 			task: ch.task,
 			...(ch.verification ? { verification: ch.verification } : {}),
 			...(ch.basedOn ? { basedOn: ch.basedOn } : {}),
+			...(ch.message ? { message: ch.message } : {}),
 			createdAt: ch.createdAt,
 			updatedAt: ch.updatedAt,
 		})),

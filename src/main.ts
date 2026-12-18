@@ -64,6 +64,8 @@ import { liveDigest, storedDigest } from "./digest.ts";
 import { formatDoctorReport, runDoctorCheck } from "./doctor.ts";
 import { applyWorkflowProfile, isWorkflowProfileId, profileToRoutingBudgetMode, WORKFLOW_PROFILES } from "./profiles.ts";
 import { formatContextLens } from "./context-lens.ts";
+import { spawn } from "node:child_process";
+import { parseBatchRequest, type BatchRequest, type BatchResult } from "./batch-api.ts";
 
 const APP_VERSION = (() => {
 	try { return String(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version ?? "1.1.4"); }
@@ -74,11 +76,35 @@ export interface MainOverrides {
 	config?: (base: AppConfig) => AppConfig;
 	createOrchestrator?: (config: AppConfig) => OrchestratorModel;
 	onOrchestrator?: (model: OrchestratorModel) => void;
+	/** 显式指定命令行参数（默认取 process.argv.slice(2)；应用壳宿主进程的 argv 不是 Lemma 参数时使用） */
+	argv?: string[];
+	/** 应用模式：只启动服务与网页，不进 TUI/REPL，进程驻留直到 stop() 被调用 */
+	webOnly?: boolean;
+	/** 服务就绪（或停止）回调；stop() 调用后 startMain 才会返回 */
+	onWebReady?: (info: MainWebInfo) => void;
+	/** 为 false 时 shutdown 不强制 process.exit，由宿主控制退出（应用壳用） */
+	autoExit?: boolean;
+}
+
+export interface MainWebInfo {
+	url: string;
+	port: number;
+	sessionId: string;
+	configPath: string;
+	workdir: string;
+	needsOnboarding: boolean;
+	stop(): Promise<void>;
 }
 
 export async function startMain(overrides?: MainOverrides): Promise<void> {
 const context = BACKGROUND_CONTEXT;
-const argv = process.argv.slice(2);
+/** 启动期致命错误：CLI 直接退出；应用壳（autoExit=false）抛给宿主处理 */
+function failStartup(message: string): Error {
+	console.error(message);
+	if (overrides?.autoExit !== false) process.exit(1);
+	return new Error(message);
+}
+const argv = overrides?.argv ?? process.argv.slice(2);
 const flags = new Set(argv.filter((a) => a.startsWith("--")));
 const configEq = argv.find((a) => a.startsWith("--config="))?.slice(9);
 const configFlagIdx = argv.indexOf("--config");
@@ -114,15 +140,15 @@ const profileArg = profileEq || (profileValIdx >= 0 ? argv[profileValIdx] : unde
 let config = sessionCatalog.config(sessionId);
 if (profileArg) {
 	if (!isWorkflowProfileId(profileArg)) {
-		console.error(`无效的 --profile=${profileArg}（支持：economy、strict、overnight）。`);
-		process.exit(1);
+		throw failStartup(`无效的 --profile=${profileArg}（支持：economy、strict、overnight）。`);
 	}
 	config = applyWorkflowProfile(config, profileArg);
 }
 let orchestrator = overrides?.createOrchestrator ? overrides.createOrchestrator(config) : createOrchestratorModel(config.orchestrator, `${config.storage}.models.json`);
 let app = await openApp(config, orchestrator, context).catch((error: Error) => {
-	console.error(`启动失败：${error.message}`);
-	process.exit(1);
+	// 应用壳宿主（autoExit=false）由宿主弹窗/退出；CLI 直接失败退出。
+	// 不能用 process.exit 兜底：Electron 主进程里它不会终止，会带着 undefined 继续执行。
+	throw failStartup(error.message);
 });
 let { harness, root, agents } = app;
 sessionCatalog.select(sessionId);
@@ -195,6 +221,9 @@ let webPort: number | undefined;
 let closing = false;
 let switchingSession = false;
 let configuring = false;
+/** 应用模式下驻留的 keep-alive Promise 的释放函数；被调用后 startMain 返回 */
+let serviceRelease: (() => void) | undefined;
+let batchRunning = false;
 let plainQuestion: { resolve(value: string): void; reject(error: Error): void; secret: boolean } | undefined;
 
 async function assertConfigIdle(): Promise<void> {
@@ -302,6 +331,18 @@ async function startWeb() {
 			assertIdle: assertConfigIdle,
 			commit: commitSettings,
 		},
+		projects: {
+			list: () => projectCatalog.list(),
+			async open(targetPath: string) {
+				const targetRoot = findRepoRoot(targetPath);
+				const id = `proj-${projectIdForPath(targetRoot)}`;
+				const entry = projectCatalog.touch(targetRoot);
+				if (sessionCatalog.list().some((s) => s.id === id)) await sessionCommand(`/session use ${id}`);
+				else await sessionCommand(`/session new ${id} "${targetRoot}"`);
+				return { id, path: targetRoot, name: entry.name };
+			},
+			remove: (idOrPath: string) => Boolean(projectCatalog.remove(idOrPath)),
+		},
 		conversations: {
 			list: conversationList,
 			busy: () => switchingSession || configuring || closing || activeTerminalCommands > 0,
@@ -319,6 +360,7 @@ async function startWeb() {
 			},
 		},
 		notify: (line: string) => { clearPromptLine(); log(c.yellow(`\n[${line}]`)); rl?.prompt(true); },
+		batch: runBatchRequest,
 	};
 	if (admin) await admin.rebind(options);
 	else admin = await startAdmin(options).catch((error: Error) => { log(c.red(`后台网页没能启动：${error.message}（终端照常可用）`)); return undefined; });
@@ -420,8 +462,9 @@ async function shutdown(code = 0): Promise<void> {
 	if (closing) return;
 	closing = true;
 	process.exitCode = code;
+	const allowExit = overrides?.autoExit !== false;
 	// 即使切换会话时某个资源已关闭或关闭失败，也必须最终退出并释放其余运行时。
-	setTimeout(() => process.exit(code), 4000).unref();
+	if (allowExit) setTimeout(() => process.exit(code), 4000).unref();
 	for (const runtime of sessions.values()) runtime.app.jobs.closing = true;
 	stopTerminalStatus();
 	const hadTui = Boolean(terminalUI);
@@ -437,9 +480,35 @@ async function shutdown(code = 0): Promise<void> {
 	await stopFollowing().catch(() => {});
 	// 关闭时被打断的后台派工不收尾，下次启动续接它的会话接着做
 	await Promise.allSettled([...sessions.values()].map((runtime) => runtime.app.harness.close(context)));
+	// 应用模式：释放驻留，由宿主（Electron 壳）决定何时退出。
+	serviceRelease?.();
+	if (!allowExit) return;
 	// 不直接 process.exit()：Windows 上句柄未关完就退出会触发 libuv 断言。
 	// 让事件循环自然结束；万一有残留句柄，2 秒后兜底退出。
 	setTimeout(() => process.exit(code), 2000).unref();
+}
+
+/** 把 writeLine 输出转发为逐行回调（HTTP 批处理流式回传用）；返回恢复函数 */
+function captureLog(onLine: (line: string) => void): () => void {
+	let buffer = "";
+	setOutputSink((text) => {
+		buffer += `${text}\n`;
+		let i: number;
+		while ((i = buffer.indexOf("\n")) >= 0) {
+			onLine(buffer.slice(0, i));
+			buffer = buffer.slice(i + 1);
+		}
+	});
+	return () => { setOutputSink(undefined); if (buffer) onLine(buffer); };
+}
+
+/** 桌面壳不可用时降级为浏览器模式：起服务后打开系统默认浏览器 */
+function openDefaultBrowser(url: string) {
+	try {
+		if (process.platform === "win32") spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+		else if (process.platform === "darwin") spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
+		else spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
+	} catch { /* 打开失败不阻塞服务 */ }
 }
 
 /**
@@ -648,7 +717,7 @@ async function changeCommand(line: string): Promise<boolean> {
 			log(`#${ch.id}  ${ch.branch}  ${STATUS_TEXT[ch.status] ?? ch.status}${ch.basedOn ? c.dim(`  基于 #${ch.basedOn}`) : ""}`);
 			if (ch.integration) log(c.dim(`联合检查：${ch.integration.status}；/integrate show ${ch.id} 查看完整记录。`));
 			for (const f of ch.files) log(`  ${c.green(`+${f.add}`.padStart(6))} ${c.red(`−${f.del}`.padEnd(6))} ${f.path}`);
-			if (admin) log(c.dim(`  完整差异：${admin.url}/#/changes/${ch.id}`));
+			if (admin) log(c.dim(`  完整差异：${admin.url}/#/changes/${ch.id} · 工作区审阅：${admin.url}/workspace#/change/${ch.id}`));
 			return true;
 		}
 		case "/apply":
@@ -1743,20 +1812,29 @@ const oneShot = argv
 	.filter((a, idx) => !a.startsWith("--") && idx !== configValIdx && idx !== projectValIdx && idx !== resumeValIdx && idx !== sessionValIdx && idx !== issueValIdx && idx !== issuesValIdx && idx !== prSyncValIdx && idx !== profileValIdx)
 	.join(" ")
 	.trim();
-if (issuesArg) {
-	await ensureProxyServer();
-	stopFollowing = await follow(root, context);
-	harness.resume();
-	await printBanner();
-	const refs = parseBatchIssueRefs(issuesArg);
-	if (!refs.length) {
-		log(c.red(`未解析到有效 Issue 编号：${issuesArg}`));
-		await shutdown(1);
-	} else {
-		const strict = !flags.has("--no-strict");
-		const draftPr = flags.has("--draft-pr");
-		const forceIssue = flags.has("--force-issue");
-		log(c.cyan(`\n正在启动批量无人值守队列（共 ${refs.length} 个 Issue：${refs.join("、")}）…`));
+async function runBatchRequest(req: BatchRequest, onLog?: (line: string) => void): Promise<BatchResult> {
+	if (batchRunning) throw new Error("已有批处理任务正在执行，请稍后重试。");
+	batchRunning = true;
+	const restoreSink = onLog ? captureLog(onLog) : undefined;
+	try {
+		if (!admin) {
+			// 独立无头进程：自己起代理、跟读输出、从断点续跑
+			await ensureProxyServer();
+			stopFollowing = await follow(root, context);
+			harness.resume();
+			await printBanner();
+		}
+		if (req.kind === "issues") {
+			const issuesArg = req.issues;
+			const strict = req.strict !== false;
+			const draftPr = !!req.draftPr;
+			const forceIssue = !!req.forceIssue;
+			const refs = parseBatchIssueRefs(issuesArg);
+			if (!refs.length) {
+				log(c.red(`未解析到有效 Issue 编号：${issuesArg}`));
+				return { ok: false, exitCode: 1, message: `未解析到有效 Issue 编号：${issuesArg}` };
+			}
+			log(c.cyan(`\n正在启动批量无人值守队列（共 ${refs.length} 个 Issue：${refs.join("、")}）…`));
 		const results = await runIssueBatchQueue({
 			refs,
 			runSingle: async (ref, idx, total) => {
@@ -1807,31 +1885,31 @@ if (issuesArg) {
 				};
 			},
 		});
-		const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
-		const brief = buildBatchMorningBrief({ results, costUsd: ledger?.totalUsd });
-		const { path } = app.project.writeMorningBrief(brief);
-		log(c.cyan(`\n已生成批量晨间简报：${path}`));
-		await shutdown(results.some((r) => r.status === "failed") ? 1 : 0);
-	}
-} else if (issueArg) {
-	await ensureProxyServer();
-	stopFollowing = await follow(root, context);
-	harness.resume();
-	await printBanner();
-	try {
-		const policy = flags.has("--draft-pr") && !flags.has("--force-issue")
-			? checkRepoContributionPolicy(issueArg, { cwd: config.workdir })
-			: undefined;
-		if (policy?.blockedReason) {
-			log(c.yellow(`\n前置预检已拦截 Issue ${issueArg}：${policy.blockedReason}（如只做本地研究，可去掉 --draft-pr 或加 --force-issue）`));
-			await shutdown(0);
-		} else {
-			log(c.cyan(`\n正在导入 GitHub Issue ${issueArg} 并启动无人值守闭环…`));
-			const issue = await fetchGithubIssue(issueArg, { cwd: config.workdir });
-			lastIngestedIssue = issue;
-			app.project.writeGoal(formatIssueGoal(issue), true);
-			log(c.green(`✓ 已导入 Issue #${issue.number}：${issue.title}（${issue.url}）`));
-			const prompt = buildIssueAutonomousPrompt(issue, { strict: !flags.has("--no-strict") });
+			const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
+			const brief = buildBatchMorningBrief({ results, costUsd: ledger?.totalUsd });
+			const { path } = app.project.writeMorningBrief(brief);
+			log(c.cyan(`\n已生成批量晨间简报：${path}`));
+			const failed = results.some((r) => r.status === "failed");
+			return { ok: !failed, exitCode: failed ? 1 : 0, message: `批量队列执行结束（${results.filter((r) => r.status === "passed").length}/${results.length} 成功）。`, briefPath: path };
+		} else if (req.kind === "issue") {
+			const issueArg = req.issue;
+			const strict = req.strict !== false;
+			const draftPr = !!req.draftPr;
+			const forceIssue = !!req.forceIssue;
+			try {
+				const policy = draftPr && !forceIssue
+					? checkRepoContributionPolicy(issueArg, { cwd: config.workdir })
+					: undefined;
+				if (policy?.blockedReason) {
+					log(c.yellow(`\n前置预检已拦截 Issue ${issueArg}：${policy.blockedReason}（如只做本地研究，可去掉 --draft-pr 或加 --force-issue）`));
+					return { ok: true, exitCode: 0, message: `前置预检已拦截 Issue ${issueArg}：${policy.blockedReason}` };
+				}
+				log(c.cyan(`\n正在导入 GitHub Issue ${issueArg} 并启动无人值守闭环…`));
+				const issue = await fetchGithubIssue(issueArg, { cwd: config.workdir });
+				lastIngestedIssue = issue;
+				app.project.writeGoal(formatIssueGoal(issue), true);
+				log(c.green(`✓ 已导入 Issue #${issue.number}：${issue.title}（${issue.url}）`));
+				const prompt = buildIssueAutonomousPrompt(issue, { strict });
 			const settled = await ask(prompt);
 			await untilSettled();
 			const boardDoc = (await harness.snapshot(Board, context)) as BoardState | undefined;
@@ -1839,7 +1917,7 @@ if (issuesArg) {
 			const ledger = (await harness.snapshot(CostLedger, context)) as { totalUsd?: number } | undefined;
 			const stalls = boardDoc ? detectWorkflowStalls(boardDoc, jobsDoc, String(root.id), Date.now()) : [];
 			let prResult: ReturnType<typeof createDraftPr> | undefined;
-			if (flags.has("--draft-pr")) {
+			if (draftPr) {
 				const all = app.changes.list();
 				const primary = all.findLast((ch) => ch.integration?.status === "passed" && ch.status !== "dropped") ?? all.findLast((ch) => ch.status === "pending" && ch.files.length > 0);
 				if (primary) {
@@ -1858,17 +1936,14 @@ if (issuesArg) {
 			});
 			const { path } = app.project.writeMorningBrief(brief);
 			log(c.cyan(`\n已生成晨间简报：${path}`));
-			await shutdown(settled.status === "done" ? 0 : 1);
-		}
-	} catch (err) {
+			return { ok: settled.status === "done", exitCode: settled.status === "done" ? 0 : 1, message: settled.status === "done" ? "Issue 无人值守闭环完成。" : `Issue 执行未完成：${settled.status}`, briefPath: path, prUrl: prResult?.ok ? prResult.prUrl : undefined };
+		} catch (err) {
 		log(c.red(`Issue 无人值守运行失败：${err instanceof Error ? err.message : String(err)}`));
-		await shutdown(1);
+		return { ok: false, exitCode: 1, message: `Issue 无人值守运行失败：${err instanceof Error ? err.message : String(err)}` };
 	}
-} else if (prSyncArg) {
-	await ensureProxyServer();
-	stopFollowing = await follow(root, context);
-	harness.resume();
-	await printBanner();
+} else if (req.kind === "pr-sync") {
+	const prSyncArg = req.pr;
+	const pushFix = !!req.pushFix;
 	try {
 		log(c.cyan(`\n正在拉取 GitHub PR ${prSyncArg} 的 Review 意见与失败 CI 日志…`));
 		const feedback = await fetchPrFeedback(prSyncArg, { cwd: config.workdir });
@@ -1876,7 +1951,7 @@ if (issuesArg) {
 		const prompt = buildPrSyncPrompt(feedback);
 		const settled = await ask(prompt);
 		await untilSettled();
-		if (flags.has("--push-fix") && feedback.headRefName) {
+		if (pushFix && feedback.headRefName) {
 			const all = app.changes.list();
 			const primary = all.findLast((ch) => ch.integration?.status === "passed" && ch.status !== "dropped") ?? all.findLast((ch) => ch.status === "pending" && ch.files.length > 0);
 			if (primary) {
@@ -1884,22 +1959,57 @@ if (issuesArg) {
 				log(pushed.ok ? c.green(pushed.message) : c.red(pushed.message));
 			}
 		}
-		await shutdown(settled.status === "done" ? 0 : 1);
+		return { ok: settled.status === "done", exitCode: settled.status === "done" ? 0 : 1, message: settled.status === "done" ? "PR 反馈同步完成。" : `PR 反馈同步未完成：${settled.status}` };
 	} catch (err) {
 		log(c.red(`PR 反馈同步运行失败：${err instanceof Error ? err.message : String(err)}`));
-		await shutdown(1);
+		return { ok: false, exitCode: 1, message: `PR 反馈同步运行失败：${err instanceof Error ? err.message : String(err)}` };
 	}
-} else if (oneShot) {
-	await ensureProxyServer();
-	stopFollowing = await follow(root, context);
-	harness.resume(); // 上次进程中断时没跑完的任务，从断点继续
-	await printBanner();
+} else if (req.kind === "task") {
+	const oneShot = req.task;
 	log(`\n${c.cyan("你 ›")} ${oneShot}`);
 	const settled = await ask(oneShot);
 	await untilSettled();
-	await shutdown(settled.status === "done" ? 0 : 1);
+	return { ok: settled.status === "done", exitCode: settled.status === "done" ? 0 : 1, message: settled.status === "done" ? "任务完成。" : `任务未完成：${settled.status}` };
+} else {
+	throw new Error(`不支持的批处理类型：${String((req as { kind?: unknown }).kind)}`);
+}
+} finally {
+	batchRunning = false;
+	restoreSink?.();
+}
+}
+
+const batchRequest: BatchRequest | undefined = issuesArg
+	? { kind: "issues", issues: issuesArg, strict: !flags.has("--no-strict"), draftPr: flags.has("--draft-pr"), forceIssue: flags.has("--force-issue") }
+	: issueArg
+		? { kind: "issue", issue: issueArg, strict: !flags.has("--no-strict"), draftPr: flags.has("--draft-pr"), forceIssue: flags.has("--force-issue") }
+		: prSyncArg
+			? { kind: "pr-sync", pr: prSyncArg, pushFix: flags.has("--push-fix") }
+			: oneShot
+				? { kind: "task", task: oneShot }
+				: undefined;
+if (batchRequest) {
+	const result = await runBatchRequest(batchRequest);
+	await shutdown(result.exitCode);
 } else {
 	await startWeb();
+	if (overrides?.webOnly) {
+		harness.resume();
+		const webUrl = admin?.url;
+		overrides.onWebReady?.({
+			url: webUrl ?? "",
+			port: webUrl ? Number(new URL(webUrl).port) : 0,
+			sessionId,
+			configPath,
+			workdir: config.workdir,
+			needsOnboarding: needsFirstRunOnboarding(config, flags),
+			stop: () => shutdown(0),
+		});
+		if (flags.has("--open") && webUrl) openDefaultBrowser(`${webUrl}/workspace`);
+		// 驻留直到宿主调用 stop()（shutdown → serviceRelease）
+		await new Promise<void>((resolve) => { serviceRelease = resolve; });
+		return;
+	}
 	if (needsFirstRunOnboarding(config, flags)) {
 		const prompter = createBootPrompter();
 		configuring = true;

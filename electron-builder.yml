@@ -1,0 +1,28 @@
+appId: com.lemma.agent
+productName: Lemma
+directories:
+  output: release
+files:
+  - dist/**
+  - web/**
+  - desktop/**
+  - package.json
+  - "!node_modules/electron/**"
+  - "!node_modules/electron-builder/**"
+asarUnpack:
+  - desktop/assets/**
+win:
+  target:
+    - nsis
+  icon: desktop/assets/icon.png
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Lemma
+publish:
+  provider: github
+  owner: wangchneyu
+  repo: Lemma
+  releaseType: release

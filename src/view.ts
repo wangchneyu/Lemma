@@ -2,6 +2,8 @@
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { JOB_REPORT_ENTRY } from "./jobs.ts";
 
+export const WORKBENCH_TURN_ENTRY = "lemma.workbench.turn";
+
 export type ViewItem =
 	| { id: number; type: "user"; text: string; at?: number }
 	| {
@@ -16,7 +18,22 @@ export type ViewItem =
 	| { id: number; type: "tool"; callId: string; name: string; text: string; isError: boolean; details?: unknown; at?: number }
 	| { id: number; type: "divider"; label: string }
 	/** 后台派工的结果发回总调度 */
-	| { id: number; type: "job"; job: string; agent: string; status: string; text: string; at?: number };
+	| { id: number; type: "job"; job: string; agent: string; status: string; text: string; at?: number }
+	/** 工作台快路 / 智能路由 / 并行竞速持久化回合 */
+	| {
+			id: number;
+			type: "workbench";
+			mode: string;
+			task: string;
+			answer: string;
+			member?: string;
+			changeId?: string;
+			route?: string;
+			blindReview?: { member: string; verdict: string; reworks: number; evidence: string };
+			race?: { winnerChangeId: string | null; candidatesCount: number; droppedCount: number };
+			isError?: boolean;
+			at?: number;
+	  };
 
 export interface ViewLive {
 	busy: boolean;
@@ -73,6 +90,23 @@ export function toViewItem(entry: EntryRecord): ViewItem | undefined {
 		case JOB_REPORT_ENTRY: {
 			const data = (entry as any).data ?? {};
 			return { id, type: "job", job: String(data.job ?? ""), agent: String(data.agent ?? ""), status: String(data.status ?? ""), text: textOf(message?.content), at: message?.timestamp };
+		}
+		case WORKBENCH_TURN_ENTRY: {
+			const data = (entry as any).data ?? {};
+			return {
+				id,
+				type: "workbench",
+				mode: String(data.mode ?? "fast"),
+				task: String(data.task ?? ""),
+				answer: String(data.answer ?? ""),
+				...(data.member ? { member: String(data.member) } : {}),
+				...(data.changeId ? { changeId: String(data.changeId) } : {}),
+				...(data.route ? { route: String(data.route) } : {}),
+				...(data.blindReview ? { blindReview: data.blindReview } : {}),
+				...(data.race ? { race: data.race } : {}),
+				...(data.isError ? { isError: true } : {}),
+				at: typeof data.at === "number" ? data.at : undefined,
+			};
 		}
 		case "pi.reset":
 			return { id, type: "divider", label: "新的上下文" };

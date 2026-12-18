@@ -8,7 +8,7 @@ import { Operations, unresolved } from "./operations.ts";
 import { agentAdapter } from "./agents.ts";
 import { join } from "node:path";
 
-export type RecoveryRequest = { id: string; action: "resume" | "reassign" | "supply" | "cancel"; member?: string; note: string; result_id?: string };
+export type RecoveryRequest = { id: string; action: "resume" | "reassign" | "supply" | "cancel"; member?: string; model?: string; note: string; result_id?: string };
 export const pendingRecovery = (task: BoardTask) => task.recoveries?.findLast((recovery) => ["prepared", "running"].includes(recovery.status));
 export function recoveryDispatch(task: BoardTask, recovery: NonNullable<BoardTask["recoveries"]>[number]): DispatchArgs {
 	return { task: recovery.originalTask, task_id: task.id, recovery_id: recovery.id, ...(recovery.sessionId ? { session_id: recovery.sessionId } : {}), ...(recovery.basedOn ? { based_on: recovery.basedOn } : {}), ...(recovery.cwd ? { cwd: recovery.cwd } : {}), ...(recovery.model ? { model: recovery.model } : {}), ...(recovery.structured ? { structured: true } : {}), ...(recovery.originalInputs?.length ? { inputs: recovery.originalInputs } : {}) };
@@ -42,6 +42,10 @@ export async function prepareRecovery(tx: Tx, controller: ConversationId, config
 	const previous = task.lastAttempt, member = args.action === "reassign" ? args.member : previous.member;
 	const target = member && Object.hasOwn(config.agents, member) ? config.agents[member] : undefined;
 	if (!member || !target?.enabled) throw new Error("目标成员未配置或已停用；/agents 查看成员。");
+	if (args.model !== undefined && args.model !== "") {
+		if (args.action !== "reassign") throw new Error("只有换成员（reassign）时才能指定模型。");
+		if (!target.models.some((option) => option.id === args.model)) throw new Error(`目标成员 ${member} 没有配置模型 ${args.model}。`);
+	}
 	if (task.reviewer?.member === member) throw new Error("不能把执行任务恢复给它自己的独立复核成员。");
 	if (args.action !== "reassign" && args.member && args.member !== member) throw new Error("换成员请使用 reassign。");
 	if (Object.values((await tx.doc(Operations)).operations).some((operation) => operation.conversationId === previous.sessionId && operation.method === "POST" && unresolved(operation))) throw new Error("原派工仍有状态未知的外部写操作；先 /operations 核对远端，不能通过换人绕过。");
@@ -52,7 +56,9 @@ export async function prepareRecovery(tx: Tx, controller: ConversationId, config
 	if (change?.status === "dropped") throw new Error("原工作副本已丢弃，请明确重新建任务；恢复不会静默丢掉已有工作。");
 	const basedOn = !sessionId && target.workspace !== "none" && change ? change.id : undefined;
 	if (!sessionId && previous.changeId && target.workspace === "none") throw new Error("原任务有代码改动，请选择代码工作区成员接手。");
-	const model = args.action !== "reassign" && previous.model && target.models.some((model) => model.id === previous.model) ? previous.model : target.defaultModel;
+	const model = args.model !== undefined && args.model !== ""
+		? args.model
+		: args.action !== "reassign" && previous.model && target.models.some((model) => model.id === previous.model) ? previous.model : target.defaultModel;
 	const cwd = !sessionId && target.workspace !== "none" ? change ? join(change.root, change.subdir) : previous.cwd : undefined;
 	const recovery = { id: key, controllerId: String(controller), action: args.action, member, note: args.note.trim(), fromResult: task.latestResult ?? null, originalTask: previous.task, ...(cwd ? { cwd } : {}), ...(model ? { model } : {}), ...(previous.inputs ? { originalInputs: previous.inputs } : {}), ...(previous.structured ? { structured: true } : {}), ...(task.review ? { reviewEvidence: task.review.evidence } : {}), ...(sessionId ? { sessionId } : {}), ...(basedOn ? { basedOn } : {}), status: "prepared" as const, at, previousStatus: task.status };
 	task.recoveries = [...(task.recoveries ?? []), recovery]; task.status = "todo"; task.owner = member; task.notes.push(`恢复 ${args.action} → ${member}：${args.note.trim()}`); task.updatedAt = at; board.updatedAt = at;
@@ -60,7 +66,7 @@ export async function prepareRecovery(tx: Tx, controller: ConversationId, config
 	return { task: task.id, recovery: snapshot, dispatch: recoveryDispatch(task, snapshot) };
 }
 export function createTaskRecoveryTool(project: ProjectFiles, config: AppConfig, changes: ChangeStore) {
-	return defineTool({ name: "recover_task", description: "查看任务与已验收依赖，或准备受阻任务的续接、补资料、换成员计划。计划保留失败证据，不重跑已验收任务；返回的 dispatch 参数交给对应 ask_<成员> 执行。cancel 仅撤销未执行计划。不会调用成员或自动核销未知外部操作。", parameters: obj({ id: str(), action: oneOf(["inspect", "resume", "reassign", "supply", "cancel"]), member: opt(str()), note: opt(str()), result_id: opt(str()) }), replay: "safe", execute: async (args, api, context) => {
+	return defineTool({ name: "recover_task", description: "查看任务与已验收依赖，或准备受阻任务的续接、补资料、换成员计划。计划保留失败证据，不重跑已验收任务；返回的 dispatch 参数交给对应 ask_<成员> 执行。cancel 仅撤销未执行计划。不会调用成员或自动核销未知外部操作。", parameters: obj({ id: str(), action: oneOf(["inspect", "resume", "reassign", "supply", "cancel"]), member: opt(str()), model: opt(str({ description: "reassign 时可指定目标成员清单里的模型；不传入该成员默认" })), note: opt(str()), result_id: opt(str()) }), replay: "safe", execute: async (args, api, context) => {
 		try {
 			if (args.action === "inspect") return { output: [{ type: "text" as const, text: JSON.stringify(taskRecoveryView(await api.snapshot(Board, context), args.id, String(api.conversationId))) }] };
 			const out = await api.commit(async (tx) => { const result = await prepareRecovery(tx, api.conversationId, config, changes, { ...args, action: args.action as RecoveryRequest["action"], note: args.note ?? "" }, api.callId, api.now()); return { result, board: JSON.parse(JSON.stringify(await tx.doc(Board))) as BoardState }; }, context);

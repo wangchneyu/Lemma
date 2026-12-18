@@ -5,3 +5,7 @@ data/
 *.tgz
 
 
+release/
+desktop/node_modules
+.nyc_output/
+output/

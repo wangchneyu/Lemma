@@ -41,7 +41,7 @@ try {
 		if (!ready) await sleep(150);
 	}
 	check(ready, "终端启动时后台网页随之启动");
-	check(terminalOutput.includes(`后台网页：`) && terminalOutput.includes(String(port)), "终端横幅里显示后台地址");
+	check(terminalOutput.includes(`工作区（主入口）：`) && terminalOutput.includes(String(port)), "终端横幅里显示工作区地址");
 
 	const state = await json("/api/state");
 	check(state.demo === undefined && state.agents.length === 4 && state.agents.every((a: any) => a.available), "/api/state 返回四个可用成员且不含演示模式标志");

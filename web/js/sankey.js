@@ -21,7 +21,7 @@ const outcomeOf = (status) => (status === "interrupted" ? "aborted" : OUTCOMES.s
 
 function elapsed(d) {
 	if (d.status !== "running") return d.durationMs ?? 0;
-	const started = slotStart.get(d.callId);
+	const started = d.at ?? slotStart.get(d.callId);
 	return started ? Date.now() - started : 0;
 }
 
@@ -63,11 +63,19 @@ const COLUMNS = [
 let uid = 0;
 
 export class Sankey {
+	/** @type {number | undefined} */
+	height;
+	/** @type {number | undefined} */
+	minHeight;
 	constructor() {
 		this.id = `sk${++uid}`;
 		this.mode = "member";
 		this.metric = "count";
 		this.range = "all";
+		// 外壳可注入会话内的派工投影与详情入口，默认仍使用 /web 的数据与路由。
+		this.getRows = dispatchRows;
+		this.onSelect = null;
+		this.emptyMessage = null;
 		this.node = el("div", "sankey");
 		this.svg = document.createElementNS(SVG_NS, "svg");
 		this.svg.setAttribute("class", "sk-svg");
@@ -100,7 +108,7 @@ export class Sankey {
 	compute() {
 		const now = Date.now();
 		const window = RANGES[this.range].ms;
-		const rows = dispatchRows().filter((d) => window === Infinity || !d.at || now - d.at <= window);
+		const rows = this.getRows().filter((d) => window === Infinity || !d.at || now - d.at <= window);
 		const value = METRICS[this.metric].value;
 		const nodes = new Map();
 		const links = new Map();
@@ -154,14 +162,14 @@ export class Sankey {
 		const list = [...nodes.values()].sort((x, y) => x.col - y.col || order(x) - order(y));
 		const grand = list.filter((n) => n.col === 1).reduce((s, n) => s + n.value, 0);
 		for (const n of list) n.share = grand ? n.value / grand : 0;
-		return { nodes: list, links: [...links.values()], rows: rows.length, totals };
+		return { nodes: list, links: [...links.values()], rows: rows.length, dispatches: rows, totals };
 	}
 
 	// ---------------- 布局 ----------------
 	layout(model, width) {
 		const narrow = width < 620;
 		const barW = narrow ? 8 : 10;
-		const H = this.height ? Math.max(narrow ? 300 : 340, this.height) : narrow ? 300 : 340;
+		const H = this.height ? Math.max(this.minHeight ?? (narrow ? 300 : 340), this.height) : narrow ? 300 : 340;
 		const padT = 4;
 		const padB = 30; // 底部列名
 		const gap = narrow ? 14 : 18;
@@ -273,6 +281,7 @@ export class Sankey {
 		if (!has) {
 			this.signature = "";
 			this.empty.innerHTML =
+				this.emptyMessage && model.rows === 0 ? this.emptyMessage :
 				model.rows === 0
 					? this.range === "all"
 						? `<strong>还没有派工</strong><span>在终端里下发任务后，这里显示任务从总调度流向各成员、再到结果的分布。</span>`
@@ -284,6 +293,7 @@ export class Sankey {
 		const fmt = METRICS[this.metric].fmt;
 		// 执行中的连续流线跨越中间列，因此活动链路集合也是结构的一部分
 		const signature = `${width}x${g.H}|${g.nodes.map((n) => n.id).join(",")}|${g.links.map((l) => `${l.id}${l.hot ? "*" : ""}`).join(",")}|${g.flows.map((f) => f.id).join(",")}`;
+		this.svg.classList.toggle("narrow", g.narrow);
 		this.svg.setAttribute("aria-label", `派工流向：${g.nodes.map((n) => `${n.label} ${fmt(n.value)}`).join("，")}`);
 
 		if (force || signature !== this.signature) {
@@ -299,7 +309,7 @@ export class Sankey {
 				.join("");
 			const nodes = g.nodes
 				.map(
-					(n) => `<g class="sk-node${n.href ? " link" : ""}${n.stats.running ? " hot" : ""}" data-node="${esc(n.id)}" style="--c:${n.color}">
+					(n) => `<g class="sk-node${n.href ? " link" : ""}${n.stats.running ? " hot" : ""}" data-node="${esc(n.id)}" ${this.onSelect ? `tabindex="0" role="button" aria-label="${esc(n.label)}，${esc(fmt(n.value))}，查看执行记录"` : ""} style="--c:${n.color}">
 						<rect class="sk-bar" x="${n.x}" width="${n.w}" rx="1.5" style="y:${n.y}px;height:${n.h}px"/>
 					</g>`,
 				)
@@ -312,10 +322,19 @@ export class Sankey {
 					</g>`,
 				)
 				.join("");
+			// 窄屏把标签放到节点上方居中，避免三列标签横向相撞；数值留在宽屏与图例里。
 			const labels = g.nodes
-				.map(
-					(n) => `<text class="sk-label" data-label="${esc(n.id)}" x="${n.lx}" y="0" text-anchor="${n.anchor}" dominant-baseline="central" style="transform:translateY(${n.ly}px)"><tspan class="sk-name">${esc(n.label)}</tspan><tspan class="sk-val" dx="6">${esc(fmt(n.value))}</tspan></text>`,
-				)
+				.map((n) => {
+					if (g.narrow) {
+						const y = Math.max(9, n.y - 6);
+						const atLeft = n.x < 1;
+						const atRight = n.x + n.w >= width - 1;
+						const anchor = atLeft ? "start" : atRight ? "end" : "middle";
+						const x = atLeft ? n.x + n.w + 6 : atRight ? n.x - 6 : n.x + n.w / 2;
+						return `<text class="sk-label" data-label="${esc(n.id)}" x="${x}" y="${y}" text-anchor="${anchor}" dominant-baseline="central"><tspan class="sk-name">${esc(n.label)}</tspan></text>`;
+					}
+					return `<text class="sk-label" data-label="${esc(n.id)}" x="${n.lx}" y="0" text-anchor="${n.anchor}" dominant-baseline="central" style="transform:translateY(${n.ly}px)"><tspan class="sk-name">${esc(n.label)}</tspan><tspan class="sk-val" dx="6">${esc(fmt(n.value))}</tspan></text>`;
+				})
 				.join("");
 			const axis = g.axis.map((a) => `<text class="sk-axis" x="${a.x}" y="${g.H - 6}" text-anchor="${a.anchor}">${a.label}</text>`).join("");
 			this.svg.innerHTML = `<g class="sk-links">${links}</g><g class="sk-nodes">${nodes}</g><g class="sk-flows">${flows}</g><g class="sk-labels">${labels}</g>${axis}`;
@@ -346,8 +365,9 @@ export class Sankey {
 				bar.style.height = `${n.h}px`;
 				const label = this.svg.querySelector(`[data-label="${CSS.escape(n.id)}"]`);
 				if (label) {
-					label.style.transform = `translateY(${n.ly}px)`;
-					label.querySelector(".sk-val").textContent = fmt(n.value);
+					label.style.transform = g.narrow ? "" : `translateY(${n.ly}px)`;
+					const val = label.querySelector(".sk-val");
+					if (val) val.textContent = fmt(n.value);
 				}
 			}
 		}
@@ -370,9 +390,27 @@ export class Sankey {
 		this.svg.addEventListener("click", (e) => {
 			const target = e.target instanceof Element ? e.target.closest("[data-link],[data-node]") : null;
 			if (!target) return;
+			if (this.onSelect) { this.select(target); return; }
 			const href = target.hasAttribute("data-node") ? this.nodeHref(target.getAttribute("data-node")) : this.linkHref(target.getAttribute("data-link"));
 			if (href) location.hash = href;
 		});
+		this.svg.addEventListener("keydown", (e) => {
+			if (!this.onSelect || !["Enter", " "].includes(e.key)) return;
+			const target = e.target.closest("[data-node]");
+			if (target) { e.preventDefault(); this.select(target); }
+		});
+	}
+
+	select(target) {
+		const ids = (target.getAttribute("data-link") || target.getAttribute("data-node")).split(">");
+		const rows = (this.model?.dispatches ?? []).filter((d) => ids.every((id) => {
+			const role = roleOfDispatch(d);
+			if (id.startsWith("a:")) return d.agent === id.slice(2);
+			if (id.startsWith("r:")) return role.id === id.slice(2);
+			if (id.startsWith("o:")) return outcomeOf(d.status) === id.slice(2);
+			return id === (this.mode === "role" && ["workflow", "checker", "repair"].includes(role.id) ? "durable" : "orch");
+		}));
+		this.onSelect(rows);
 	}
 
 	nodeHref(id) {

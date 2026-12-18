@@ -3,193 +3,303 @@
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
-	<title>Lemma Workspace · 多智能体研发工作区</title>
-	<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Crect x='8' y='7' width='4.5' height='18' rx='1.5' fill='%236c8cff'/%3E%3Crect x='12.5' y='13.5' width='12' height='5' rx='1.5' fill='%2338bdf8'/%3E%3C/svg%3E" />
+	<title>Lemma Workspace</title>
+	<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0f17'/%3E%3Crect x='8' y='7' width='4.5' height='18' rx='1.5' fill='%236c8cff'/%3E%3Crect x='12.5' y='13.5' width='12' height='5' rx='1.5' fill='%2338bdf8'/%3E%3C/svg%3E" />
 	<link rel="preconnect" href="https://fonts.googleapis.com" />
 	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-	<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@400;500;700&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet" />
-	<link rel="stylesheet" href="/workspace.css" />
+	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+	<link rel="stylesheet" href="/workspace.css?v=w13" />
+	<link rel="stylesheet" href="/collaboration.css?v=w13" />
+	<link rel="stylesheet" href="/studio.css?v=w13" />
+	<link rel="stylesheet" href="/sankey.css?v=w13" />
+	<link rel="stylesheet" href="/resources.css?v=w13" />
+	<link rel="stylesheet" href="/worktrees.css?v=w13" />
+	<link rel="stylesheet" href="/orchestration.css?v=w13" />
+	<link rel="stylesheet" href="/setup.css?v=w13" />
 </head>
 <body>
-	<div class="ws-shell" id="wsShell">
-		<aside class="ws-rail" aria-label="工作区导航">
+	<div class="ws-shell review-collapsed" id="wsShell">
+		<!-- 左侧极简导航栏 -->
+		<aside class="ws-rail" id="wsRail" aria-label="工作区导航" tabindex="-1">
 			<header class="ws-brand">
-				<div class="brand-mark" aria-hidden="true"><i class="d c"></i><i class="d x"></i><i class="d g"></i></div>
+				<div class="ws-logo" aria-hidden="true"><span></span></div>
 				<div class="ws-brand-text">
-					<h1>Lemma Workspace</h1>
-					<p>内核驱动 · 研发操作外壳</p>
+					<h1>Lemma</h1>
+					<p>多智能体开发工作台</p>
 				</div>
+				<span class="ws-conn-dot" id="wsConn" data-state="connecting" title="内核连接状态"></span>
+				<button type="button" class="ws-mini-btn ws-rail-close" id="wsRailClose" aria-label="关闭列表">×</button>
 			</header>
 
-			<div class="ws-guard-strip" id="wsGuardStrip">
-				<span class="ws-guard-chip" data-tone="info" title="每个写改动都在独立 Git Worktree 中运行">Worktree 隔离</span>
-				<span class="ws-guard-chip" data-tone="ok" title="主工作区仅在人工显式确认后合并">人工合并闸门</span>
-			</div>
+			<!-- 项目选择器（对标 Codex / Cursor Agent 侧栏项目切换） -->
+			<button type="button" class="ws-project-card" id="wsProjectBtn" title="点击选择或切换本机项目目录">
+				<span class="ws-project-icon" aria-hidden="true">⌘</span>
+				<span class="ws-project-info">
+					<strong id="wsProjectName">选择项目…</strong>
+					<span class="mono" id="wsProjectPath">点击浏览本机文件夹</span>
+				</span>
+				<span class="ws-project-caret">▾</span>
+			</button>
 
-			<section class="ws-rail-block">
+			<button type="button" class="ws-new-chat" id="wsNewChat">＋ <span>新建对话</span><kbd>Alt N</kbd></button>
+			<section class="ws-rail-block ws-conversations-block">
 				<div class="ws-block-head">
-					<span>对话会话</span>
-					<button type="button" class="ws-mini-btn" id="wsNewConvBtn">＋ 新会话</button>
+					<span>最近对话</span>
+					<button type="button" class="ws-mini-btn" id="wsNewConvBtn" title="新建隔离会话">＋</button>
 				</div>
+				<div class="ws-conv-search"><input type="search" id="wsConvSearch" placeholder="搜索对话标题或内容…" aria-label="搜索对话" autocomplete="off" /></div>
 				<div class="ws-conv-list" id="wsConvList">
 					<div class="ws-muted">加载中…</div>
 				</div>
 			</section>
 
+			<section class="ws-rail-block ws-branches-block">
+				<div class="ws-block-head">
+					<span>待审分支</span>
+					<span class="ws-count-badge mono" id="wsChangeCount">0</span>
+				</div>
+				<div class="ws-change-list" id="wsChanges">
+					<div class="ws-muted">暂无隔离改动</div>
+				</div>
+			</section>
+
 			<section class="ws-rail-block">
-				<div class="ws-block-head"><span>编码成员</span><span class="mono ws-muted" id="wsMemberCount"></span></div>
+				<div class="ws-block-head">
+					<span>编码成员</span>
+					<span class="mono ws-muted" id="wsMemberCount">0</span>
+				</div>
 				<div class="ws-member-list" id="wsMembers"></div>
 			</section>
 
-			<section class="ws-rail-block ws-rail-grow">
-				<div class="ws-block-head"><span>待审分支与改动</span><span class="mono ws-muted" id="wsChangeCount"></span></div>
-				<div class="ws-change-list" id="wsChanges">
-					<div class="ws-muted">暂无分支改动</div>
-				</div>
-			</section>
-
 			<footer class="ws-rail-foot">
-				<span class="ws-conn" id="wsConn" data-state="connecting">连接中</span>
-				<a class="ws-admin-link" href="/" title="打开只读运营观测后台">运营后台 ↗</a>
+				<span class="ws-guard-label mono" title="所有写操作落独立 Git Worktree，人工确认后合并">Worktree · 人工闸门</span>
+				<a class="ws-ops-link" href="/ops" title="打开只读运维观测后台">运维 ↗</a>
 			</footer>
 		</aside>
+		<div class="ws-rail-backdrop" id="wsRailBackdrop" hidden></div>
 
-		<main class="ws-center">
+		<!-- 中央主工作区 -->
+		<main class="ws-center chat-empty" id="wsCenter">
 			<header class="ws-topbar">
 				<div class="ws-top-left">
-					<span class="ws-repo-chip mono" id="wsRepoName" title="">加载仓库…</span>
-					<select id="wsProfileSelect" class="ws-select mono" aria-label="研发档位" title="切换研发档位：省费快路 / 严谨盲审 / 长程过夜">
-						<option value="economy">economy · 省费快路</option>
-						<option value="strict">strict · 严谨盲审</option>
-						<option value="overnight">overnight · 长程过夜</option>
-					</select>
-					<span class="ws-pill mono" id="wsCostMeter" title="本轮花费 / 预算熔断上限">$0</span>
-					<button type="button" class="ws-pill ws-pill-btn mono" id="wsCacheMeter" title="点击打开玻璃箱上下文透视 (/context)">上下文</button>
+					<button type="button" class="ws-icon-btn ws-rail-toggle" id="wsRailToggle" aria-label="会话与改动列表" aria-expanded="false" aria-controls="wsRail" title="会话与改动列表">☰</button>
+					<span id="wsConversationTitle" class="ws-conversation-title" title="当前对话">新对话</span>
+					<button type="button" class="ws-title-edit" id="wsRenameTitleBtn" title="重命名当前对话" aria-label="重命名当前对话">✎</button>
+					<nav class="ws-seg-tabs" id="wsCenterTabs" role="tablist" aria-label="工作区视图">
+						<button type="button" class="ws-seg on" role="tab" id="wsTabFeed" aria-controls="wsFeed" aria-selected="true" data-center-tab="feed">对话</button>
+						<button type="button" class="ws-seg" role="tab" id="wsTabCollaboration" aria-controls="wsCollaboration" aria-selected="false" tabindex="-1" data-center-tab="collaboration">协作详情</button>
+						<button type="button" class="ws-seg" role="tab" id="wsTabTasks" aria-controls="wsTasksView" aria-selected="false" tabindex="-1" data-center-tab="tasks">任务板 <em class="ws-ctab-badge mono" id="wsTasksBadge" hidden>0</em></button>
+						<button type="button" class="ws-seg" role="tab" id="wsTabWorktrees" aria-controls="wsWorktreesView" aria-selected="false" tabindex="-1" data-center-tab="worktrees">工作树</button>
+						<button type="button" class="ws-seg" role="tab" id="wsTabResources" aria-controls="wsResourcesView" aria-selected="false" tabindex="-1" data-center-tab="resources">资源</button>
+					</nav>
 				</div>
+
 				<div class="ws-top-right">
-					<div class="ws-status" id="wsStatus" data-state="idle">
+					<div class="ws-status" id="wsStatus" data-state="idle" role="status" aria-live="polite">
 						<span class="ws-dot"></span>
 						<span id="wsStatusText">待命</span>
 					</div>
-					<button type="button" class="ws-btn ws-cmd-trigger" id="wsCmdBtn" title="打开快捷命令面板 (Ctrl+K)">命令 <kbd>⌘K</kbd></button>
-					<button type="button" class="ws-btn" id="wsExportBtn" title="导出可移植会话记录 (Markdown)">导出</button>
+					<button type="button" class="ws-btn ws-review-open" id="wsOpenReviewBtn" hidden title="打开改动审阅栏">审阅 <span class="mono" id="wsReviewOpenCount">0</span></button>
+					<button type="button" class="ws-btn ws-connect-btn" id="wsConnectBtn" title="接入 API / 中转资源">＋ 接入</button>
+					<button type="button" class="ws-btn ws-team-toggle" id="wsTeamToggle" aria-expanded="false" aria-controls="wsTeamPanel">协作 <span id="wsTeamBadge">0</span></button>
 					<button type="button" class="ws-btn ws-btn-danger" id="wsStopBtn" hidden>中止</button>
-					<button type="button" class="ws-btn" id="wsResetBtn" title="清空当前模型上下文，保留改动与历史">重置上下文</button>
-					<button type="button" class="ws-btn" id="wsToggleReview" title="展开/收起右侧 Diff 审阅面板">审阅栏</button>
-					<button type="button" class="ws-btn" id="wsThemeBtn" aria-label="切换明暗主题" title="切换明暗主题">☀/☾</button>
+					<div class="ws-more-wrap">
+						<button type="button" class="ws-btn ws-icon-btn" id="wsMoreBtn" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" title="更多操作">⋯</button>
+						<div class="ws-dropdown" id="wsMoreMenu" role="menu" hidden>
+							<button type="button" class="ws-drop-item" data-menu-action="project" role="menuitem">切换项目…</button>
+							<button type="button" class="ws-drop-item" data-menu-action="conversations" role="menuitem">会话与改动列表…</button>
+							<button type="button" class="ws-drop-item" data-menu-action="new-chat" role="menuitem">新建对话</button>
+							<div class="ws-drop-sep"></div>
+							<button type="button" class="ws-drop-item" id="wsCmdBtn" data-menu-action="command" role="menuitem">命令面板 <kbd>⌘K</kbd></button>
+							<button type="button" class="ws-drop-item" data-menu-action="copy-link" role="menuitem">复制当前视图链接</button>
+							<button type="button" class="ws-drop-item" data-menu-action="context" role="menuitem">上下文透视 <span class="mono">/context</span></button>
+							<div class="ws-drop-sep"></div>
+							<button type="button" class="ws-drop-item" data-menu-action="context" role="menuitem"><span>本轮花费</span><span class="mono" id="wsCostMeter">$0</span></button>
+							<button type="button" class="ws-drop-item" data-menu-action="context" role="menuitem"><span>提示缓存</span><span class="mono" id="wsCacheMeter">—</span></button>
+							<div class="ws-drop-sep"></div>
+							<button type="button" class="ws-drop-item" data-menu-action="fork" role="menuitem">分叉会话 <span class="mono">/fork</span></button>
+							<button type="button" class="ws-drop-item" data-menu-action="export-md" role="menuitem">导出会话 (Markdown)</button>
+							<button type="button" class="ws-drop-item" data-menu-action="export-json" role="menuitem">导出会话 (JSON)</button>
+							<div class="ws-drop-sep"></div>
+							<button type="button" class="ws-drop-item" data-menu-action="toggle-review" role="menuitem">显示 / 隐藏审阅栏</button>
+							<button type="button" class="ws-drop-item" data-menu-action="worktrees" role="menuitem">线程与工作树</button>
+							<button type="button" class="ws-drop-item" data-menu-action="resources" role="menuitem">资源中心 <span class="mono">/resources</span></button>
+							<button type="button" class="ws-drop-item" data-menu-action="team" role="menuitem">团队协作面板</button>
+							<button type="button" class="ws-drop-item" id="wsPresentBtn" data-menu-action="present" aria-pressed="false" role="menuitem">投屏视图 <span aria-hidden="true">⛶</span></button>
+							<button type="button" class="ws-drop-item" data-menu-action="theme" role="menuitem">切换明暗主题</button>
+							<div class="ws-drop-sep"></div>
+							<button type="button" class="ws-drop-item" data-menu-action="ops" role="menuitem">运维观测后台</button>
+							<button type="button" class="ws-drop-item ws-drop-danger" data-menu-action="reset" role="menuitem">重置模型上下文</button>
+						</div>
+					</div>
 				</div>
 			</header>
 
-			<div class="ws-subbar">
-				<nav class="ws-center-tabs" id="wsCenterTabs" aria-label="工作区视图">
-					<button type="button" class="ws-ctab on" data-center-tab="feed">对话与决策流</button>
-					<button type="button" class="ws-ctab" data-center-tab="tasks">任务分工板 <em class="ws-ctab-badge mono" id="wsTasksBadge" hidden>0</em></button>
-					<button type="button" class="ws-ctab" data-center-tab="capabilities">核心能力指南</button>
-				</nav>
-				<div class="ws-pipeline" id="wsPipeline" aria-label="多智能体协作闭环">
-					<button type="button" class="ws-pipe-step" data-pipe="route" data-jump-cap="route" title="零 Token 评估任务复杂度并选择执行路径"><i>1</i><span>零 Token 路由</span></button>
-					<span class="ws-pipe-arrow">→</span>
-					<button type="button" class="ws-pipe-step" data-pipe="exec" data-jump-cap="race" title="在独立 Git Worktree 中执行或并行竞速"><i>2</i><span>隔离执行 / 竞速</span></button>
-					<span class="ws-pipe-arrow">→</span>
-					<button type="button" class="ws-pipe-step" data-pipe="review" data-jump-cap="review" title="不透传自述，仅审客观 Diff 与可执行反例"><i>3</i><span>黑盒反例盲审</span></button>
-					<span class="ws-pipe-arrow">→</span>
-					<button type="button" class="ws-pipe-step" data-pipe="gate" data-jump-cap="gate" title="人工确认后才合并到主工作区"><i>4</i><span>人类闸门合并</span></button>
-				</div>
+			<div class="ws-banner" id="wsConnBanner" data-tone="warn" role="status" hidden>
+				<span class="ws-banner-text">内核连接已断开，正在自动重连…</span>
+				<button type="button" class="ws-mini-btn" id="wsConnRetry">重新加载</button>
+			</div>
+			<div class="ws-banner" id="wsErrorBanner" data-tone="error" role="alert" hidden>
+				<span class="ws-banner-text" id="wsErrorText">页面出现异常</span>
+				<button type="button" class="ws-mini-btn" id="wsErrorReload">刷新页面</button>
+				<button type="button" class="ws-mini-btn" id="wsErrorClose" aria-label="关闭错误提示">关闭</button>
 			</div>
 
-			<section class="ws-feed" id="wsFeed" aria-label="研发执行与协作决策流">
+			<div class="ws-main-stage">
+			<div class="ws-thread-column">
+			<section class="ws-collaboration" id="wsCollaboration" role="tabpanel" aria-labelledby="wsTabCollaboration" aria-label="多智能体实时协作现场" hidden></section>
+
+			<section class="ws-feed" id="wsFeed" role="tabpanel" aria-labelledby="wsTabFeed" aria-label="研发执行与协作决策流">
 				<div class="ws-empty" id="wsEmpty">
-					<span class="ws-hero-kicker mono">MULTI-AGENT CODING HARNESS</span>
-					<h2>在隔离 Worktree 中探索、对抗盲审与安全交付</h2>
-					<p>V3 零 Token 路由自动分流任务难度；并行竞速按验收与最小 Diff 选优；同源/异构盲审以只读反例探针拦住伪通过，主目录始终等待你确认合入。</p>
-					<div class="ws-presets" id="wsPresets">
-						<button type="button" class="ws-preset" data-preset="auto">
-							<strong>🧭 智能路由 · 零 Token 分流</strong>
-							<span>先评估代码拓扑与 AST 复杂度，按风险自动匹配执行路径</span>
-						</button>
-						<button type="button" class="ws-preset" data-preset="race">
-							<strong>🏁 并行 Best-of-N 隔离竞速</strong>
-							<span>2~3 路独立分支同时攻坚，按验收通过与最小 Diff 自动选优</span>
-						</button>
-						<button type="button" class="ws-preset" data-preset="blind">
-							<strong>🛡 黑盒盲审 + 可执行反例</strong>
-							<span>不看执行者自述、只审客观 Diff，支持只读反例探针推翻误判</span>
-						</button>
-						<button type="button" class="ws-preset" data-preset="orchestrate">
-							<strong>🧩 全量 DAG 编排与联合集成</strong>
-							<span>拆分跨模块依赖、强制路径契约与多分支联合测试</span>
-						</button>
+					<div class="ws-chat-avatar" aria-hidden="true">λ<span class="ws-avatar-orbit"></span></div>
+					<div class="ws-empty-label">LEMMA / 新对话</div>
+					<h2>开始一起开发。</h2>
+					<p>提问、修复问题，或让多个成员一起实现功能。</p>
+					<div id="wsSetupGuide" class="ws-setup-host" hidden></div>
+					<div class="ws-chat-shortcuts" id="wsPresets">
+						<button type="button" data-preset="inspect">读懂这个项目 <span>↗</span></button>
+						<button type="button" data-preset="orchestrate">一起实现功能 <span>↗</span></button>
+						<button type="button" data-preset="blind">定位并修复问题 <span>↗</span></button>
 					</div>
 				</div>
 			</section>
 
-			<section class="ws-panel-view" id="wsTasksView" hidden aria-label="任务分工板"></section>
-			<section class="ws-panel-view" id="wsCapabilitiesView" hidden aria-label="Lemma 核心能力指南"></section>
+			<section class="ws-panel-view" id="wsTasksView" role="tabpanel" aria-labelledby="wsTabTasks" hidden aria-label="任务分工板"></section>
+
+			<section class="ws-panel-view" id="wsWorktreesView" role="tabpanel" aria-labelledby="wsTabWorktrees" hidden aria-label="线程与工作树"></section>
+
+			<section class="ws-panel-view" id="wsResourcesView" role="tabpanel" aria-labelledby="wsTabResources" hidden aria-label="资源中心"></section>
 
 			<div class="ws-composer-wrap" id="wsComposerWrap">
+				<button type="button" id="wsJumpLatest" class="ws-jump-latest" hidden>回到最新消息 ↓</button>
 				<form class="ws-composer-dock" id="wsComposer">
+					<div class="ws-composer-context" id="wsComposerContext" hidden><span class="ws-dot"></span><span id="wsComposerContextText"></span><select id="wsMessageIntent" aria-label="运行中消息处理方式"><option value="steer">补充本轮</option><option value="followUp">下一轮处理</option></select></div>
 					<div class="ws-composer-bar">
 						<div class="ws-modes" id="wsModes" role="radiogroup" aria-label="执行模式">
-							<button type="button" class="ws-mode on" data-mode="auto" title="Alt+1 · 先走 V3 零 Token 路由，高风险自动升级">智能路由</button>
-							<button type="button" class="ws-mode" data-mode="fast" title="Alt+2 · 单跳直通单个编码成员">单跳快路</button>
-							<button type="button" class="ws-mode" data-mode="race" title="Alt+3 · 并行启动多 Worktree 成员竞速">并行竞速</button>
-							<button type="button" class="ws-mode" data-mode="orchestrate" title="Alt+4 · 总调度 DAG 拆解与联合集成">全量编排</button>
+							<button type="button" class="ws-mode" data-mode="auto" title="Alt+1">自动</button>
+							<button type="button" class="ws-mode" data-mode="fast" title="Alt+2">单成员</button>
+							<button type="button" class="ws-mode" data-mode="race" title="Alt+3">并行竞速</button>
+							<button type="button" class="ws-mode on" data-mode="orchestrate" title="Alt+4">协同开发</button>
 						</div>
-						<div class="ws-composer-opts">
+						<div class="ws-composer-tools">
+						<details class="ws-run-settings" id="wsRunSettings">
+							<summary title="成员、独立审查与研发档位" aria-label="执行设置"><span aria-hidden="true">☷</span><span>执行设置</span></summary>
+							<div class="ws-composer-opts">
+							<strong class="ws-settings-title">执行设置</strong>
 							<label class="ws-opt" id="wsReviewWrap">
 								<input type="checkbox" id="wsBlindReview" checked />
-								<span>黑盒盲审</span>
+								<span><strong>独立盲审</strong><small>由另一位成员复核代码改动</small></span>
 							</label>
+							<label class="ws-opt" id="wsThreadContextWrap">
+								<input type="checkbox" id="wsThreadContext" checked />
+								<span><strong>带线程上下文</strong><small>单成员 / 快路 / 竞速时附带本线程近期对话摘要（便携交接）</small></span>
+							</label>
+							<label class="ws-setting-row" id="wsMemberSetting"><span>执行成员</span>
 							<select id="wsMemberSelect" class="ws-select" aria-label="指定成员">
 								<option value="">自动选成员</option>
 							</select>
+							</label>
+							<label class="ws-setting-row" id="wsModelSetting" hidden><span>执行模型</span>
+							<select id="wsModelSelect" class="ws-select" aria-label="指定执行模型">
+								<option value="">成员默认</option>
+							</select>
+							</label>
+							<label class="ws-setting-row"><span>研发档位</span><select id="wsProfileSelect" class="ws-select" aria-label="研发档位" title="切换研发档位"><option value="economy">经济</option><option value="strict">严格</option><option value="overnight">长任务</option></select></label>
+							<label class="ws-setting-row" id="wsControllerModelSetting"><span>总控模型</span><select id="wsControllerModel" class="ws-select" aria-label="切换总控模型" title="切换当前会话的总控模型（保留历史）"><option value="">当前模型</option></select></label>
+							<p id="wsSettingsNote">总控会根据任务安排成员与审查。</p>
+							</div>
+						</details>
 						</div>
 					</div>
 					<div class="ws-race-picks" id="wsRacePicks" hidden></div>
 					<div class="ws-input-row">
-						<textarea id="wsInput" rows="2" placeholder="描述你要实现的改动、修复的 Bug 或重构目标…" autocomplete="off"></textarea>
-						<button type="submit" class="ws-run-btn" id="wsRunBtn">运行</button>
+						<textarea id="wsInput" rows="2" placeholder="描述任务，或向团队提问…" aria-label="给 Lemma 的消息" autocomplete="off"></textarea>
+						<button type="submit" class="ws-run-btn" id="wsRunBtn" aria-label="发送消息" title="发送消息 (Enter)">↑</button>
 					</div>
 					<div class="ws-composer-foot">
-						<span class="ws-mode-hint" id="wsModeHint">V3 零 Token 图与 AST 风险评估后执行，默认启用黑盒盲审</span>
-						<span class="ws-shortcuts mono">Enter 运行 · Shift+Enter 换行 · Alt+1..4 切模式</span>
+						<span class="ws-mode-hint" id="wsModeHint">总控协调分工 · 独立执行 · 审查交付</span>
 					</div>
 				</form>
+				<div class="ws-composer-caption"><span>Enter 发送 <span>·</span> Shift + Enter 换行</span><span>改动由你确认合入</span></div>
 			</div>
+			</div>
+			</div>
+			<nav class="ws-mobile-nav" id="wsMobileNav" aria-label="工作区导航">
+				<button type="button" class="ws-mobile-tab on" data-mobile-view="feed" aria-pressed="true">对话</button>
+				<button type="button" class="ws-mobile-tab" data-mobile-view="collaboration" aria-pressed="false">协作</button>
+				<button type="button" class="ws-mobile-tab" data-mobile-view="tasks" aria-pressed="false">任务</button>
+				<button type="button" class="ws-mobile-tab" data-mobile-view="worktrees" aria-pressed="false">工作树</button>
+				<button type="button" class="ws-mobile-tab" data-mobile-view="resources" aria-pressed="false">资源</button>
+				<button type="button" class="ws-mobile-tab" data-mobile-view="review" aria-pressed="false">审阅 <em class="mono" id="wsMobileReviewCount" hidden>0</em></button>
+			</nav>
 		</main>
 
+		<!-- 可拖拽分栏手柄 -->
+		<div class="ws-resizer" id="wsResizer" role="separator" aria-orientation="vertical" aria-label="调节审阅栏宽度" aria-valuemin="340" aria-valuemax="1100" aria-valuenow="460" tabindex="0" title="拖拽或按 ←/→ 调节审阅栏宽度"></div>
+
+				<aside class="ws-team-panel" id="wsTeamPanel" aria-label="团队协作" hidden>
+				<header class="ws-team-panel-head"><div><span class="ws-section-kicker">当前对话</span><h2>团队协作</h2></div><button type="button" class="ws-mini-btn" id="wsTeamClose" aria-label="收起团队协作">×</button></header>
+				<div id="wsTeamBody" class="ws-team-body"></div>
+				<section id="wsTeamInspector" class="ws-team-inspector" hidden><header><strong id="wsInspectorTitle">执行详情</strong><button type="button" class="ws-mini-btn" id="wsInspectorClose" aria-label="收起执行详情">×</button></header><div id="wsInspectorBody"></div></section>
+			</aside>
+		<!-- 右侧改动审阅与合并闸门 -->
 		<aside class="ws-review" id="wsReview" aria-label="改动审阅与合并闸门">
 			<header class="ws-review-head">
 				<div class="ws-review-title-wrap">
-					<h2 id="wsReviewTitle">改动审阅</h2>
-					<p class="ws-muted mono" id="wsReviewSub">点击左侧改动或竞速候选查看客观 Diff</p>
+					<div class="ws-review-title-row">
+						<h2 id="wsReviewTitle">改动审阅</h2>
+						<span class="ws-pill" id="wsReviewStatus" hidden></span>
+					</div>
+					<p class="ws-muted mono" id="wsReviewSub">选择改动分支或竞速候选查看客观 Diff</p>
 				</div>
-				<span class="ws-pill" id="wsReviewStatus" hidden></span>
+				<div class="ws-review-tools">
+					<button type="button" class="ws-mini-btn" id="wsSplitToggle" aria-pressed="false" title="并排显示 Diff">并排</button>
+					<button type="button" class="ws-mini-btn" id="wsFoldAll" title="折叠或展开全部文件">折叠全部</button>
+					<span class="ws-read-progress mono" id="wsReadProgress" hidden></span>
+					<button type="button" class="ws-mini-btn" id="wsWrapToggle" aria-pressed="false" title="横向滚动 / 自动折行">折行</button>
+					<button type="button" class="ws-mini-btn" id="wsFocusReviewBtn" title="专注审阅 Diff（展开/还原）">专注</button>
+					<button type="button" class="ws-mini-btn" id="wsCollapseReviewBtn" title="收起审阅栏">×</button>
+				</div>
 			</header>
+
+			<!-- 竞速候选快速对比切换条 -->
+			<div class="ws-race-switcher" id="wsRaceSwitcher" hidden></div>
+
 			<div class="ws-review-meta" id="wsReviewMeta" hidden></div>
-			<div class="ws-review-tabs" id="wsReviewTabs" hidden>
-				<button type="button" class="ws-rtab on" data-review-tab="diff">客观 Diff</button>
-				<button type="button" class="ws-rtab" data-review-tab="draft">提交 / PR 草稿</button>
+
+			<div class="ws-review-tabs" id="wsReviewTabs" role="tablist" aria-label="改动审阅视图" hidden>
+				<button type="button" class="ws-rtab on" role="tab" aria-controls="wsDiffContainer" aria-selected="true" data-review-tab="diff">客观 Diff</button>
+				<button type="button" class="ws-rtab" role="tab" aria-controls="wsDraftContainer" aria-selected="false" tabindex="-1" data-review-tab="draft">提交 / PR 草稿</button>
+				<span class="ws-rtab-hint mono" id="wsDiffHint">悬停代码行点击 + 添加行级批注</span>
 			</div>
-			<div class="ws-diff-container" id="wsDiffContainer">
-				<div class="ws-diff-placeholder">选择任意分支改动后，这里会按文件呈现带行号的客观 Git Diff；确认无误后通过安全闸门合并。</div>
+
+			<!-- 文件快速跳转条 -->
+			<div class="ws-file-jump" id="wsFileJump" hidden></div>
+
+			<div class="ws-diff-container" id="wsDiffContainer" role="tabpanel" aria-label="客观 Diff">
+				<div class="ws-diff-placeholder">选择任意隔离分支后，这里会按文件呈现带行号的客观 Git Diff；支持悬停行号添加行级批注并打包打回返工。</div>
 			</div>
-			<div class="ws-diff-container" id="wsDraftContainer" hidden></div>
+			<div class="ws-diff-container" id="wsDraftContainer" role="tabpanel" aria-label="提交与 PR 草稿" hidden></div>
+
 			<div class="ws-revise-box" id="wsReviseBox" hidden>
-				<input type="text" id="wsReviseInput" placeholder="输入打回修改意见（例如：补充空值边界处理）…" />
-				<button type="button" class="ws-btn ws-btn-primary" id="wsReviseSubmit">发送返工</button>
+				<div class="ws-revise-summary mono" id="wsReviseSummary" hidden></div>
+				<div class="ws-revise-row">
+					<input type="text" id="wsReviseInput" placeholder="补充整体修改意见（可留空仅发送行级批注）…" />
+					<button type="button" class="ws-btn ws-btn-primary" id="wsReviseSubmit">发送返工</button>
+				</div>
 			</div>
+
 			<footer class="ws-review-actions" id="wsReviewActions" hidden>
 				<button type="button" class="ws-btn ws-btn-ok" id="wsApplyBtn">确认合并到主目录</button>
 				<button type="button" class="ws-btn" id="wsReviseBtn">打回修改</button>
-				<button type="button" class="ws-btn ws-btn-danger" id="wsDropBtn">丢弃分支</button>
+				<button type="button" class="ws-btn ws-btn-danger" id="wsDropBtn">丢弃</button>
 			</footer>
 		</aside>
 	</div>
 
 	<dialog id="wsCmdPalette" class="ws-cmd-dialog" aria-label="快捷命令面板">
 		<div class="ws-cmd-head">
-			<input type="search" id="wsCmdInput" class="ws-cmd-input" placeholder="输入命令或搜索操作：切换模式、跳转改动、切换主题…" autocomplete="off" />
+			<input type="search" id="wsCmdInput" class="ws-cmd-input" placeholder="输入命令或搜索改动：切换模式、上下文透视、分叉会话、导出…" autocomplete="off" />
 			<kbd class="ws-kbd">Esc</kbd>
 		</div>
 		<div class="ws-cmd-list" id="wsCmdList"></div>
@@ -198,7 +308,7 @@
 	<dialog id="wsContextDialog" class="ws-cmd-dialog ws-ctx-dialog" aria-label="上下文透视">
 		<div class="ws-cmd-head">
 			<strong class="mono">上下文透视 · /context</strong>
-			<div style="display:flex;gap:8px;align-items:center;">
+			<div class="ws-dialog-actions">
 				<button type="button" class="ws-btn" id="wsCtxForkBtn" title="从当前最新节点无损分叉新对话">分叉会话 (/fork)</button>
 				<button type="button" class="ws-btn" id="wsCtxCloseBtn">关闭</button>
 			</div>
@@ -208,7 +318,82 @@
 		</div>
 	</dialog>
 
+	<dialog id="wsMemberDialog" class="ws-cmd-dialog ws-ctx-dialog" aria-label="成员执行过程">
+		<div class="ws-cmd-head"><strong id="wsMemberDialogTitle">成员执行过程</strong><button type="button" class="ws-btn" id="wsMemberDialogClose">关闭</button></div>
+		<div class="ws-member-process" id="wsMemberDialogBody"></div>
+	</dialog>
+
+	<!-- 本机项目目录选择器弹窗 -->
+	<dialog id="wsProjectDialog" class="ws-cmd-dialog ws-proj-dialog" aria-label="选择本机项目目录">
+		<div class="ws-cmd-head">
+			<strong>打开本机项目</strong>
+			<button type="button" class="ws-btn" id="wsProjCloseBtn">关闭</button>
+		</div>
+		<form class="ws-proj-bar" id="wsProjPathForm">
+			<input type="text" id="wsProjPathInput" class="ws-proj-input mono" placeholder="粘贴或输入本机项目绝对路径（例如 D:\my-project）…" autocomplete="off" />
+			<button type="submit" class="ws-btn ws-btn-primary">打开此路径</button>
+		</form>
+		<div class="ws-proj-roots" id="wsProjRoots"></div>
+		<div class="ws-proj-body">
+			<div class="ws-proj-recent" id="wsProjRecent" hidden>
+				<div class="ws-proj-sec-title">最近项目</div>
+				<div class="ws-proj-recent-list" id="wsProjRecentList"></div>
+			</div>
+			<div class="ws-proj-browser">
+				<div class="ws-proj-browser-head">
+					<button type="button" class="ws-mini-btn" id="wsProjUpBtn" title="返回上级目录">↑ 上级</button>
+					<span class="ws-proj-cur mono" id="wsProjCurPath">—</span>
+					<span class="ws-pill" id="wsProjGitBadge" data-tone="ok" hidden>Git 仓库</span>
+					<button type="button" class="ws-btn ws-btn-ok ws-proj-open-cur" id="wsProjOpenCurBtn">选择当前目录</button>
+				</div>
+				<input type="search" id="wsProjFilter" class="ws-proj-filter" placeholder="筛选当前目录下的子文件夹…" autocomplete="off" />
+				<div class="ws-proj-dir-list" id="wsProjDirList">
+					<div class="ws-diff-placeholder">正在读取本机目录…</div>
+				</div>
+			</div>
+		</div>
+	</dialog>
+
+	<dialog id="wsEvidenceDialog" class="ws-cmd-dialog ws-evidence-dialog" aria-label="审查证据">
+		<div class="ws-cmd-head">
+			<div><strong id="wsEvidenceTitle">审查证据 · 本会话</strong><span class="ws-evidence-scope mono" id="wsEvidenceScope"></span></div>
+			<div class="ws-evidence-head-tools"><input type="search" id="wsEvidenceSearch" class="ws-evidence-search" placeholder="搜索任务 / 证据…" autocomplete="off" /><div class="ws-dialog-actions"><button type="button" class="ws-btn" id="wsEvidenceCopy">复制摘要</button><button type="button" class="ws-btn" id="wsEvidenceExportAll">导出全部</button><button type="button" class="ws-btn" id="wsEvidenceExport">导出当前</button><button type="button" class="ws-btn" id="wsEvidenceCloseBtn">关闭</button></div></div>
+		</div>
+		<div class="ws-evidence-body" id="wsEvidenceBody"></div>
+	</dialog>
+
+	<div id="wsLiveAnnouncer" class="ws-sr-only" aria-live="polite"></div>
+
+	<dialog id="wsHelpDialog" class="ws-cmd-dialog ws-help-dialog" aria-label="快捷键帮助">
+		<div class="ws-cmd-head"><strong>快捷键与视图</strong><button type="button" class="ws-btn" id="wsHelpClose">关闭</button></div>
+		<div class="ws-help-body">
+			<section><h4>视图</h4><dl><dt><kbd>g</kbd> <kbd>c</kbd></dt><dd>协作详情</dd><dt><kbd>g</kbd> <kbd>t</kbd></dt><dd>任务板</dd><dt><kbd>g</kbd> <kbd>w</kbd></dt><dd>线程与工作树</dd><dt><kbd>g</kbd> <kbd>r</kbd></dt><dd>资源中心</dd><dt><kbd>g</kbd> <kbd>e</kbd></dt><dd>审查证据</dd><dt><kbd>/</kbd></dt><dd>搜索对话</dd><dt><kbd>⌘K</kbd></dt><dd>命令面板</dd><dt><kbd>?</kbd></dt><dd>本帮助</dd></dl></section>
+			<section><h4>审阅 Diff</h4><dl><dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>下一个 / 上一个文件</dd><dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>上一个 / 下一个 hunk</dd><dt><kbd>c</kbd></dt><dd>对当前行添加批注</dd><dt><kbd>Esc</kbd></dt><dd>关闭弹窗或面板</dd></dl></section>
+		</div>
+	</dialog>
+
+	<dialog id="wsResourceDialog" class="ws-cmd-dialog ws-res-dialog" aria-label="接入 API / 中转资源"></dialog>
+	<dialog id="wsProxyTargetDialog" class="ws-cmd-dialog ws-res-dialog" aria-label="编辑中转 / 上游目标"></dialog>
+
+	<dialog id="wsTaskDialog" class="ws-cmd-dialog ws-task-dialog" aria-label="任务详情">
+		<div class="ws-cmd-head">
+			<div><strong id="wsTaskDetailTitle">任务详情</strong><span class="ws-evidence-scope mono" id="wsTaskDetailSub"></span></div>
+			<button type="button" class="ws-btn" id="wsTaskDetailClose">关闭</button>
+		</div>
+		<div class="ws-task-detail" id="wsTaskDetailBody"></div>
+	</dialog>
+
+	<dialog id="wsRenameDialog" class="ws-cmd-dialog ws-rename-dialog" aria-label="重命名对话">
+		<form id="wsRenameForm">
+			<div class="ws-cmd-head"><div><strong>重命名对话</strong><span class="ws-evidence-scope mono" id="wsRenameTarget"></span></div><button type="button" class="ws-btn" id="wsRenameCloseBtn">取消</button></div>
+			<div class="ws-rename-body">
+				<input type="text" id="wsRenameInput" maxlength="120" placeholder="对话标题…" autocomplete="off" aria-label="对话标题" />
+				<button type="submit" class="ws-btn ws-btn-primary" id="wsRenameSave">保存</button>
+			</div>
+		</form>
+	</dialog>
+
 	<div class="toast" id="toast" role="status" aria-live="polite"></div>
-	<script type="module" src="/js/workspace.js"></script>
+	<script type="module" src="/js/workspace.js?v=w13"></script>
 </body>
 </html>

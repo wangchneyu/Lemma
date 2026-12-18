@@ -12,6 +12,7 @@ import { Results, storeResult } from "../src/results.ts";
 import { Operations } from "../src/operations.ts";
 import { taskCommand } from "../src/task-commands.ts";
 import { check, fakeCalls, fauxOrchestrator, testConfig, toolResults } from "./helpers.ts";
+import { prepareRecovery } from "../src/task-recovery.ts";
 
 const ctx = BACKGROUND_CONTEXT, bounded = () => withAbortSignal(AbortSignal.timeout(15000), ctx);
 const config = testConfig(); config.isolation.enabled = false; config.autonomy.enabled = false;
@@ -82,5 +83,22 @@ try {
 	await wait(async () => resourceSnapshot(await app.harness.snapshot(Resources, ctx)).queued.length === 1);
 	await app.jobs.cancel(queued.id, "orchestrator", ctx); await wait(async () => (await app.harness.snapshot(Jobs, ctx))!.jobs[queued.id]!.status === "cancelled");
 	assert.equal(fakeCalls(config).length, callsBeforeQueued); assert.equal((await board())!.tasks.T2!.recoveries!.at(-1)!.status, "finished"); assert.equal((await board())!.tasks.T2!.status, "todo");
+
+	// 换成员重派时可指定目标成员已配置的模型；非法模型或非 reassign 指定模型必须被拒绝。
+	config.execution = { maxConcurrent: 3, perMember: 2, perService: 2 };
+	await app.harness.commit(async (tx) => { (await tx.doc(Resources)).claims = {}; }, ctx);
+	config.agents.codex.models = [{ id: "codex-fast", tier: "standard" }, { id: "codex-strong", tier: "premium" }];
+	await run("plan_tasks", { tasks: [{ title: "换模型重派", acceptance: "model override honored" }] });
+	const modelTaskId = `T${(await board())!.nextId - 1}`;
+	await run("ask_claude", { task_id: modelTaskId, task: "MODEL_OVERRIDE_SOURCE" });
+	await run("review_task", { id: modelTaskId, action: "block", result_id: (await board())!.tasks[modelTaskId]!.latestResult, evidence: "需要更强模型" });
+	const swapped = JSON.parse(await run("recover_task", { id: modelTaskId, action: "reassign", member: "codex", model: "codex-strong", note: "STRONGER_MODEL_RETRY" }));
+	assert.equal(swapped.dispatch.model, "codex-strong");
+	assert.equal((await board())!.tasks[modelTaskId]!.recoveries!.at(-1)!.model, "codex-strong");
+	await run("recover_task", { id: modelTaskId, action: "cancel", note: "cleanup" });
+	const recoveryError = async (args: any) => { try { await app.harness.commit(async (tx) => { await prepareRecovery(tx, app.root.id, config, app.changes, args, `probe-${Math.random().toString(36).slice(2)}`, Date.now()); }, ctx); return ""; } catch (error) { return error instanceof Error ? error.message : String(error); } };
+	assert.match(await recoveryError({ id: modelTaskId, action: "reassign", member: "codex", model: "missing-model", note: "bad model" }), /没有配置模型/);
+	assert.match(await recoveryError({ id: modelTaskId, action: "resume", model: "codex-fast", note: "model on resume" }), /只有换成员/);
+	check(true, "换成员重派可指定目标成员已配置的模型，非法模型与非 reassign 指定模型均被拒绝");
 	check(true, "恢复派工运行中及排队时均可取消，保留记录、释放资源且不重复启动成员");
 } finally { await app.harness.close(ctx); delete process.env.FAKE_AGENT_DELAY_MS; }

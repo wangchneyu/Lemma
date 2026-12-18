@@ -3,9 +3,12 @@
 // 只监听 127.0.0.1：这个进程能驱动 agent 改文件、执行命令，绝不能暴露给局域网。
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findRepoRoot, ProjectCatalog, type ProjectEntry } from "./projects.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { agentAdapter } from "./agents.ts";
@@ -62,13 +65,98 @@ import { readyTasks } from "./task-readiness.ts";
 import { detectWorkflowStalls, Workflow } from "./task-workflow.ts";
 import { discoverLocalAccounts } from "./account-discovery.ts";
 import { applyOnboardingPlan, ONBOARDING_PRESETS } from "./onboarding.ts";
+import { applyProxySettingsDraft, type ProxySettingsPatch } from "./proxy-settings.ts";
+import { applyProxyRoutesDraft, type ProxyRoutesPatch } from "./proxy-routes.ts";
+import { parseBatchRequest, type BatchRequest, type BatchResult } from "./batch-api.ts";
+import { probeConfiguredEndpoint, type ProbeInput } from "./proxy-probe.ts";
+import { resolveKeyPool } from "./proxy.ts";
 import { orchestratorKeyWarning } from "./models.ts";
-import { parseToolResult, toViewItem, toViewLive, type Dispatch, type ViewItem, type ViewLive } from "./view.ts";
+import { controllerModels, selectControllerModel } from "./model-selection.ts";
+import { buildPortableThreadContext } from "./portable-handoff.ts";
+import { parseToolResult, toViewItem, toViewLive, WORKBENCH_TURN_ENTRY, type Dispatch, type ViewItem, type ViewLive } from "./view.ts";
+
+/** 判断用户输入是否为纯只读问答（无修改/实现/重构/修复意图），避免 auto 模式误建空 Worktree */
+function isReadOnlyWorkbenchQuestion(text: string): boolean {
+	const t = text.trim();
+	if (!t || t.length > 180) return false;
+	const editIntent = /(?:修改|改动|改一下|重构|新增|添加|实现|修复|补齐|补充|删除|移除|替换|升级|优化|编写|写一个|写个|创建|生成|fix|add|update|edit|refactor|implement|create|delete|remove|write|patch|change)/i;
+	if (editIntent.test(t)) return false;
+	const questionIntent = /(?:[?？]$|在哪|什么目录|当前目录|什么项目|干什么|做什么|介绍|解释|说明|列出|查看|看看|有哪些|怎么用|为什么|hello|hi|你好|在吗)/i;
+	return questionIntent.test(t);
+}
 
 const WEB_DIR = fileURLToPath(new URL("../web/", import.meta.url));
 const HOST = "127.0.0.1";
 
+/** 返回本机常用根目录列表（Windows 探测可用盘符 + 用户目录；POSIX 返回用户目录与 /） */
+function listLocalRoots(): string[] {
+	const out: string[] = [];
+	const home = homedir();
+	if (home && existsSync(home)) out.push(home);
+	if (process.platform === "win32") {
+		for (const letter of ["C", "D", "E", "F", "G", "H"]) {
+			const drive = `${letter}:\\`;
+			try {
+				if (existsSync(drive)) out.push(drive);
+			} catch {}
+		}
+	} else {
+		out.push("/");
+	}
+	return [...new Set(out)];
+}
+
+class HttpError extends Error {
+	readonly status: number;
+	constructor(status: number, message: string) {
+		super(message);
+		this.status = status;
+	}
+}
+
+/** 安全只读列举指定目录下的子文件夹（绝不读取任何文件内容，仅返回目录名与是否为 Git 仓库） */
+function listLocalSubdirs(rawPath: string | null | undefined, fallbackDir: string) {
+	const target = rawPath?.trim() ? resolve(rawPath.trim().replace(/^["']|["']$/g, "")) : resolve(fallbackDir);
+	if (!existsSync(target)) throw new HttpError(404, `目录不存在：${target}`);
+	let st;
+	try {
+		st = statSync(target);
+	} catch {
+		throw new HttpError(403, `无法访问目录：${target}`);
+	}
+	if (!st.isDirectory()) throw new HttpError(400, `该路径不是文件夹：${target}`);
+	const parent = dirname(target);
+	const dirs: Array<{ name: string; path: string; isGit: boolean }> = [];
+	try {
+		for (const entry of readdirSync(target, { withFileTypes: true })) {
+			if (!entry.isDirectory()) continue;
+			if (entry.name === "." || entry.name === ".." || entry.name === "node_modules" || entry.name === "$RECYCLE.BIN" || entry.name === "System Volume Information") continue;
+			const full = join(target, entry.name);
+			let isGit = false;
+			try { isGit = existsSync(join(full, ".git")); } catch {}
+			dirs.push({ name: entry.name, path: full, isGit });
+		}
+	} catch {
+		throw new HttpError(403, `没有权限读取目录：${target}`);
+	}
+	dirs.sort((a, b) => Number(b.isGit) - Number(a.isGit) || a.name.localeCompare(b.name));
+	let isGit = false;
+	try { isGit = existsSync(join(target, ".git")); } catch {}
+	return {
+		path: target,
+		parent: parent !== target ? parent : null,
+		isGit,
+		roots: listLocalRoots(),
+		dirs: dirs.slice(0, 150),
+	};
+}
+
 export interface AdminOptions {
+	projects?: {
+		list(): ProjectEntry[];
+		open(targetPath: string): Promise<{ id: string; path: string; name: string }>;
+		remove(idOrPath: string): boolean;
+	};
 	conversations?: {
 		list(): Promise<unknown[]>;
 		create(title: string): Promise<{ id: string }>;
@@ -83,6 +171,8 @@ export interface AdminOptions {
 		commit(draft: SettingsDraft, next: AppConfig, controller: boolean): Promise<void>;
 	};
 	session?: { id: string; title: string; controllerId?: string };
+	/** 无头批处理执行器：`lemma --headless` 通过 HTTP 投递到运行中的实例 */
+	batch?: (req: BatchRequest, onLog: (line: string) => void) => Promise<BatchResult>;
 	app: App;
 	config: AppConfig;
 	configPath: string;
@@ -463,9 +553,18 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 
 	// ---------- 实时状态：一个 watch，广播给所有浏览器 ----------
 	const clients = new Set<ServerResponse>();
+	// 网页重连时恢复正在运行的快路/竞速输出，仅是实时视图投影。
+	let workbenchStream: { id: string; mode: string; task: string; status: "running"; startedAt: number; output: string } | null = null;
 	cleanup.push(() => { for (const res of clients) res.end(); clients.clear(); });
 	const broadcast = (event: string, data: unknown) => {
 		if (disposed) return;
+		if (event === "workbench_stream") {
+			const update = data as { id: string; mode?: string; task?: string; status: string; startedAt?: number; delta?: string };
+			if (update.status === "running") {
+				if (workbenchStream?.id !== update.id) workbenchStream = { id: update.id, mode: update.mode ?? "auto", task: update.task ?? "", status: "running", startedAt: update.startedAt ?? Date.now(), output: "" };
+				if (update.delta) workbenchStream.output = `${workbenchStream.output}${update.delta}`.slice(-12000);
+			} else if (workbenchStream?.id === update.id) workbenchStream = null;
+		}
 		const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 		for (const res of clients) res.write(payload);
 	};
@@ -624,6 +723,7 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 			return {
 				key: d.key,
 				lane: laneId,
+				callId: d.callId,
 				agent: d.agent,
 				start: d.at!,
 				end,
@@ -811,6 +911,9 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				describe: controller.model ? `${controller.model.provider}/${controller.model.modelId}` : orchestrator.describe,
 				type: orchestrator.info?.type ?? o.type,
 				modelId: controller.model?.modelId ?? o.modelId,
+				currentModel: controller.model?.modelId ?? o.modelId,
+				modelProvider: controller.model?.provider ?? orchestrator.ref?.provider ?? null,
+				models: controllerModels(orchestrator.models, orchestrator.ref.provider).map((item) => item.id),
 				baseUrl: o.baseUrl ?? null,
 				host: orchestrator.info?.host,
 				keySource: orchestrator.info?.keySource ?? "",
@@ -831,6 +934,13 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				captureCli: config.proxy?.captureCli ?? { claude: true, codex: true, gemini: true },
 				compactModel: config.proxy?.compactModel ?? null,
 				modelMapCount: Object.keys(config.proxy?.modelMap ?? {}).length,
+				modelMap: config.proxy?.modelMap ?? {},
+				upstreams: Object.fromEntries(
+					(["anthropic", "openai", "gemini"] as const).map((protocol) => {
+						const up = config.proxy?.upstreams?.[protocol];
+						return [protocol, { baseUrl: up?.baseUrl ?? null, keyCount: up ? resolveKeyPool(up).length : 0 }];
+					}),
+				),
 				relayUrl: config.proxy?.mode === "relay" ? (config.proxy?.relay.url ?? null) : null,
 				groups: Object.fromEntries(
 					Object.entries(config.proxy?.groups ?? {}).map(([key, g]) => [
@@ -844,8 +954,9 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 									name: t.name ?? host,
 									protocol: t.protocol ?? (key === "anthropic" || key === "openai" || key === "gemini" ? key : "openai"),
 									host,
+									baseUrl: t.baseUrl,
 									model: t.model ?? null,
-									keyCount: (t.apiKeys?.length ?? 0) + (t.credentials?.length ?? 0),
+									keyCount: resolveKeyPool(t).length,
 								};
 							}),
 						},
@@ -883,14 +994,17 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 					maxOutputChars: c.maxOutputChars,
 					canResume: agentAdapter(a.kind, c).canResume,
 					models: c.models,
+					modelCount: c.models.length,
 					defaultModel: c.defaultModel ?? null,
+					price: (c.models.find((m) => m.id === (c.defaultModel ?? "")) ?? c.models[0])?.price ?? null,
 					api: c.api
 						? {
 								type: c.api.type,
 								baseUrl: c.api.baseUrl,
 								host: hostOf(c.api.baseUrl),
 								keySource: memberKey(c.api).source,
-								hasCredential: !!c.api.credential,
+								keyCount: resolveKeyPool(c.api).length,
+								hasCredential: !!c.api.credential || Boolean(c.api.credentials?.length) || Boolean(c.api.apiKeys?.length),
 								builtinTools: memberToolNames(c.api),
 								bash: c.api.bash,
 								bashAllow: c.api.bashAllow,
@@ -970,13 +1084,7 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 		res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
 		res.end(JSON.stringify(body));
 	};
-	class HttpError extends Error {
-		readonly status: number;
-		constructor(status: number, message: string) {
-			super(message);
-			this.status = status;
-		}
-	}
+	// HttpError 已提升至模块顶层供辅助函数复用
 	async function readJson(req: IncomingMessage, maxBytes = 4096): Promise<Record<string, unknown>> {
 		let size = 0;
 		const chunks: Buffer[] = [];
@@ -1027,18 +1135,43 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 		}));
 	};
 	let changingConversation = false;
-	async function serveStatic(pathname: string, res: ServerResponse) {
+	let batchInFlight = false;
+	async function serveStatic(req: IncomingMessage, pathname: string, res: ServerResponse) {
 		const rel =
 			pathname === "/" || pathname === "/ops" || pathname === "/ops/"
 				? "index.html"
 				: pathname === "/workspace" || pathname === "/workspace/"
 					? "workspace.html"
-					: decodeURIComponent(pathname).slice(1);
+					: pathname === "/home" || pathname === "/home/"
+						? "home.html"
+						: decodeURIComponent(pathname).slice(1);
 		const file = normalize(join(WEB_DIR, rel));
 		if (!file.startsWith(normalize(WEB_DIR))) return sendJson(res, 403, { error: "forbidden" });
 		try {
+			const info = await stat(file);
+			const etag = `"W/\"${info.size.toString(16)}-${Math.floor(info.mtimeMs).toString(16)}\""`;
+			const headers: Record<string, string> = {
+				"content-type": MIME[extname(file)] ?? "application/octet-stream",
+				"cache-control": "no-cache",
+				etag,
+				"x-content-type-options": "nosniff",
+				"referrer-policy": "no-referrer",
+				"x-frame-options": "DENY",
+				"content-security-policy": [
+					"default-src 'self'",
+					"script-src 'self'",
+					"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+					"font-src 'self' https://fonts.gstatic.com data:",
+					"img-src 'self' data: blob:",
+					"connect-src 'self'",
+					"object-src 'none'",
+					"base-uri 'none'",
+					"frame-ancestors 'none'",
+				].join("; "),
+			};
+			if (req.headers["if-none-match"] === etag) { res.writeHead(304, headers); res.end(); return; }
 			const body = await readFile(file);
-			res.writeHead(200, { "content-type": MIME[extname(file)] ?? "application/octet-stream", "cache-control": "no-cache" });
+			res.writeHead(200, headers);
 			res.end(body);
 		} catch {
 			sendJson(res, 404, { error: "not found" });
@@ -1059,6 +1192,92 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 			if (requestedConversation && requestedConversation !== (options.session?.id ?? "default")) return sendJson(res, 409, { error: "对话已切换，不能读取另一个对话的数据" });
 			if (url.pathname === "/api/conversations" && req.method === "GET") {
 				return sendJson(res, 200, { current: options.session?.id ?? "default", conversations: options.conversations ? await options.conversations.list() : [] });
+			}
+			if (url.pathname === "/api/projects" && req.method === "GET") {
+				const catalog = options.projects ? undefined : new ProjectCatalog();
+				const list = options.projects ? options.projects.list() : catalog!.list();
+				const curNorm = process.platform === "win32" ? resolve(config.workdir).toLowerCase() : resolve(config.workdir);
+				return sendJson(res, 200, {
+					current: resolve(config.workdir),
+					roots: listLocalRoots(),
+					projects: list.map((p) => ({
+						...p,
+						active: (process.platform === "win32" ? resolve(p.path).toLowerCase() : resolve(p.path)) === curNorm,
+					})),
+				});
+			}
+			if (url.pathname === "/api/fs/dirs" && req.method === "GET") {
+				return sendJson(res, 200, listLocalSubdirs(url.searchParams.get("path"), config.workdir));
+			}
+			if (url.pathname === "/api/ping" && req.method === "GET") {
+				return sendJson(res, 200, { ok: true, name: "lemma", session: options.session?.id ?? "default", needsOnboarding: Boolean(orchestratorKeyWarning(config.orchestrator)) });
+			}
+			if (url.pathname === "/api/workflow" && req.method === "POST") {
+				const body = await readControlBody(req, 1024);
+				if (body.action !== "pause" && body.action !== "resume") throw new HttpError(400, "action 需要为 pause 或 resume");
+				const stateDoc = await app.workflow(body.action, context);
+				return sendJson(res, 200, { paused: stateDoc.paused });
+			}
+			if (url.pathname === "/api/batch" && req.method === "POST") {
+				if (!options.batch) return sendJson(res, 503, { error: "batch_unavailable" });
+				if (batchInFlight) return sendJson(res, 409, { error: "batch_busy" });
+				let requestInput: BatchRequest;
+				try {
+					requestInput = parseBatchRequest(await readJson(req, 16384));
+				} catch (error) {
+					return sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+				}
+				batchInFlight = true;
+				res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" });
+				try {
+					const result = await options.batch(requestInput, (line) => { if (!res.writableEnded) res.write(`${JSON.stringify({ log: line })}\n`); });
+					if (!res.writableEnded) res.write(`${JSON.stringify({ result })}\n`);
+				} catch (error) {
+					if (!res.writableEnded) res.write(`${JSON.stringify({ error: error instanceof Error ? error.message : String(error) })}\n`);
+				} finally {
+					batchInFlight = false;
+					res.end();
+				}
+				return;
+			}
+			if (url.pathname === "/api/projects/open" && req.method === "POST") {
+				const body = await readControlBody(req, 4096);
+				const rawPath = typeof body.path === "string" ? body.path.trim().replace(/^["']|["']$/g, "") : "";
+				if (!rawPath) throw new HttpError(400, "请输入或选择本机项目目录路径");
+				const resolved = resolve(rawPath);
+				if (!existsSync(resolved)) throw new HttpError(404, `找不到该目录：${resolved}`);
+				let st;
+				try { st = statSync(resolved); } catch { throw new HttpError(403, `无法访问目录：${resolved}`); }
+				if (!st.isDirectory()) throw new HttpError(400, `目标不是目录：${resolved}`);
+				const targetRoot = body.exact === true ? resolved : findRepoRoot(resolved);
+				if (options.projects) {
+					if (changingConversation || options.conversations?.busy()) {
+						throw new HttpError(409, "当前正在切换会话或配置中，请稍后重试");
+					}
+					changingConversation = true;
+					res.once("finish", () => setImmediate(() => {
+						if (disposed) return;
+						void options.projects!.open(targetRoot)
+							.catch((error) => options.notify?.(`切换项目失败：${error instanceof Error ? error.message : String(error)}`))
+							.finally(() => { changingConversation = false; });
+					}));
+					options.notify?.(`工作台：正在切换项目到 ${targetRoot}`);
+					return sendJson(res, 202, { ok: true, path: targetRoot, name: basename(targetRoot) || targetRoot, reload: true });
+				}
+				// 独立测试/预览模式：就地切换 workdir 并同步到总控与项目列表
+				config.workdir = targetRoot;
+				await app.root.configure({ cwd: targetRoot }, context).catch(() => {});
+				try { new ProjectCatalog().touch(targetRoot); } catch {}
+				options.notify?.(`工作台：已切换当前工作目录为 ${targetRoot}`);
+				return sendJson(res, 200, { ok: true, path: targetRoot, name: basename(targetRoot) || targetRoot, reload: false });
+			}
+			if (url.pathname === "/api/projects/remove" && req.method === "POST") {
+				const body = await readControlBody(req, 4096);
+				const target = typeof body.id === "string" ? body.id.trim() : typeof body.path === "string" ? body.path.trim() : "";
+				if (!target) throw new HttpError(400, "缺少要移除的项目标识");
+				const removed = options.projects ? options.projects.remove(target) : Boolean(new ProjectCatalog().remove(target));
+				if (!removed) throw new HttpError(404, "项目列表中找不到该项目");
+				return sendJson(res, 200, { ok: true });
 			}
 			if (url.pathname === "/api/doctor" && req.method === "GET") {
 				return sendJson(res, 200, runDoctorCheck(config));
@@ -1118,7 +1337,7 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive" });
 				const { items, hasMore } = await history(400);
 				if (disposed || res.destroyed) { res.end(); return; }
-				res.write(`event: snapshot\ndata: ${JSON.stringify({ items, hasMore, live: lastLive, conversation: { id: options.session?.id ?? "default", controllerId: String(root.id), storage: config.storage } })}\n\n`);
+				res.write(`event: snapshot\ndata: ${JSON.stringify({ items, hasMore, live: lastLive, workbenchStream, conversation: { id: options.session?.id ?? "default", controllerId: String(root.id), storage: config.storage } })}\n\n`);
 				clients.add(res);
 				req.on("close", () => clients.delete(res));
 				return;
@@ -1225,6 +1444,15 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 					diff,
 				});
 			}
+			if (url.pathname === "/api/workbench/message" && req.method === "POST") {
+				const body = await readControlBody(req, 32768);
+				const text = typeof body.text === "string" ? body.text.trim().slice(0, 8000) : "";
+				if (!text) throw new HttpError(400, "请输入补充说明");
+				if (body.intent !== "steer" && body.intent !== "followUp") throw new HttpError(400, "消息处理方式需要为 steer 或 followUp");
+				if (workbenchStream) throw new HttpError(409, "独立成员正在执行，请等待当前任务结束后再发送");
+				await app.root.submit({ type: "input", content: text, whenBusy: body.intent }, context);
+				return sendJson(res, 200, { ok: true, accepted: true, intent: body.intent });
+			}
 			if (url.pathname === "/api/workbench/run" && req.method === "POST") {
 				const body = await readControlBody(req, 32768);
 				const taskText = typeof body.task === "string" ? body.task.trim().slice(0, 8000) : "";
@@ -1235,60 +1463,116 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				}
 				const mode = modeRaw as "auto" | "fast" | "race" | "orchestrate";
 				const member = typeof body.member === "string" && body.member.trim() ? body.member.trim() : undefined;
-				if (mode === "orchestrate") {
-					await root.submit({ type: "input", content: taskText, whenBusy: "followUp" }, context);
-					options.notify?.(`工作台：已下发全量编排任务`);
-					return sendJson(res, 200, { ok: true, mode, accepted: true });
+				const requestedModel = typeof body.model === "string" && body.model.trim() ? body.model.trim().slice(0, 120) : undefined;
+				const includeThreadContext = body.includeThreadContext === true;
+				let handoffContext = "";
+				if (includeThreadContext) {
+					try { handoffContext = buildPortableThreadContext((await history(40)).items); } catch {}
 				}
-				if (mode === "race") {
-					const rawCandidates = Array.isArray(body.candidates) ? body.candidates : undefined;
-					const resolvedCandidates = rawCandidates
-						? rawCandidates
-								.map((c) => {
-									if (!c || typeof c !== "object") return undefined;
-									const rec = c as Record<string, unknown>;
-									const candMember = typeof rec.member === "string" ? rec.member.trim() : "";
-									if (!candMember) return undefined;
-									return {
-										member: candMember,
-										...(typeof rec.model === "string" && rec.model.trim() ? { model: rec.model.trim() } : {}),
-										...(typeof rec.hint === "string" && rec.hint.trim() ? { hint: rec.hint.trim() } : {}),
-									};
-								})
-								.filter((x): x is NonNullable<typeof x> => Boolean(x))
-						: agents
-								.filter((a) => a.available && config.agents[a.kind]?.workspace !== "none")
-								.slice(0, 2)
-								.map((a, idx) => ({
-									member: a.kind,
-									hint: idx === 0 ? "侧重稳健与严格边界处理" : "侧重最小局部修改与快速通过验收",
-								}));
-					if (resolvedCandidates.length < 2) {
-						throw new HttpError(400, "并行竞速至少需要 2 个可用编码成员（或显式传入 candidates）");
+				const dispatchTask = handoffContext ? `${taskText}\n\n${handoffContext}` : taskText;
+				// 全量编排 或 auto 模式下的纯只读问答：直接走总控原生对话流（流式输出 + 只读感知，绝不建空 Worktree）
+				if (mode === "orchestrate" || (mode === "auto" && isReadOnlyWorkbenchQuestion(taskText))) {
+					await app.root.submit({ type: "input", content: taskText, whenBusy: "followUp" }, context);
+					options.notify?.(mode === "orchestrate" ? "工作台：已下发全量编排任务" : "工作台：已转入总控只读直答");
+					return sendJson(res, 200, { ok: true, mode, accepted: true, directChat: mode === "auto" });
+				}
+				const runId = `wb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+				const writeWorkbenchTurn = async (data: Record<string, unknown>) => {
+					await app.root.submit(
+						{ type: "write", entry: { kind: WORKBENCH_TURN_ENTRY, data: data as any } },
+						context,
+					).catch(() => {});
+				};
+				broadcast("workbench_stream", { id: runId, mode, task: taskText, status: "running", startedAt: Date.now() });
+				try {
+					if (mode === "race") {
+						const rawCandidates = Array.isArray(body.candidates) ? body.candidates : undefined;
+						const resolvedCandidates = rawCandidates
+							? rawCandidates
+									.map((c) => {
+										if (!c || typeof c !== "object") return undefined;
+										const rec = c as Record<string, unknown>;
+										const candMember = typeof rec.member === "string" ? rec.member.trim() : "";
+										if (!candMember) return undefined;
+										return {
+											member: candMember,
+											...(typeof rec.model === "string" && rec.model.trim() ? { model: rec.model.trim() } : {}),
+											...(typeof rec.hint === "string" && rec.hint.trim() ? { hint: rec.hint.trim() } : {}),
+										};
+									})
+									.filter((x): x is NonNullable<typeof x> => Boolean(x))
+							: agents
+									.filter((a) => a.available && config.agents[a.kind]?.workspace !== "none")
+									.slice(0, 2)
+									.map((a, idx) => ({
+										member: a.kind,
+										hint: idx === 0 ? "侧重稳健与严格边界处理" : "侧重最小局部修改与快速通过验收",
+									}));
+						if (resolvedCandidates.length < 2) {
+							broadcast("workbench_stream", { id: runId, status: "done" });
+							throw new HttpError(400, "并行竞速至少需要 2 个可用编码成员（或显式传入 candidates）");
+						}
+						const outcome = await app.raceDispatch(app.root.id, dispatchTask, {
+							candidates: resolvedCandidates.slice(0, 3),
+							dropLosers: body.dropLosers !== false,
+							onOutput: (chunk) => broadcast("workbench_stream", { id: runId, status: "running", delta: chunk }),
+						});
+						const winner = outcome.winner;
+						const answerText = winner
+							? `并行 ${outcome.ranked.length} 路竞速完成：胜出成员 **${winner.member}**（改动 \`#${winner.changeId}\`，${winner.filesCount} 文件 +${winner.add}/-${winner.del}），已自动清理 ${outcome.droppedIds.length} 路落选分支。\n\n${winner.summary.slice(0, 1200)}`
+							: `并行 ${outcome.ranked.length} 路竞速未产生通过全部自动验收的候选，请检查各候选结果。`;
+						await writeWorkbenchTurn({
+							mode,
+							task: taskText,
+							answer: answerText,
+							member: winner?.member,
+							changeId: winner?.changeId,
+							race: {
+								winnerChangeId: winner?.changeId ?? null,
+								candidatesCount: outcome.ranked.length,
+								droppedCount: outcome.droppedIds.length,
+							},
+							at: Date.now(),
+						});
+						broadcast("workbench_stream", { id: runId, status: "done" });
+						options.notify?.(`工作台：并行竞速完成${winner?.changeId ? `（胜出 #${winner.changeId}）` : ""}`);
+						return sendJson(res, 200, { ok: true, mode, outcome });
 					}
-					const outcome = await app.raceDispatch(root.id, taskText, {
-						candidates: resolvedCandidates.slice(0, 3),
-						dropLosers: body.dropLosers !== false,
+					const autoRoute = mode === "auto";
+					const blindReview = mode === "auto" ? body.blindReview !== false : body.blindReview === true;
+					const outcome = await app.fastDispatch(app.root.id, dispatchTask, {
+						...(member ? { member } : {}),
+						...(requestedModel ? { model: requestedModel } : {}),
+						autoRoute,
+						blindReview,
+						budgetMode: profileToRoutingBudgetMode(config.profile),
+						autoConfirmApply: false,
+						onOutput: (chunk) => broadcast("workbench_stream", { id: runId, status: "running", delta: chunk }),
 					});
-					options.notify?.(`工作台：并行竞速完成${outcome.winner?.changeId ? `（胜出 #${outcome.winner.changeId}）` : ""}`);
-					return sendJson(res, 200, { ok: true, mode, outcome });
+					if (autoRoute && outcome.escalated && outcome.routing?.route === "full_orchestration") {
+						broadcast("workbench_stream", { id: runId, status: "done" });
+						await app.root.submit({ type: "input", content: taskText, whenBusy: "followUp" }, context);
+						options.notify?.(`工作台：Ego-Graph 路由升级为全量编排并已启动`);
+						return sendJson(res, 200, { ok: true, mode, escalatedToOrchestrator: true, outcome });
+					}
+					await writeWorkbenchTurn({
+						mode,
+						task: taskText,
+						answer: outcome.result.text || "执行已完成。",
+						member: outcome.member,
+						...(outcome.changeId && outcome.filesCount > 0 ? { changeId: outcome.changeId } : {}),
+						...(outcome.routing ? { route: outcome.routing.route } : {}),
+						...(outcome.blindReview ? { blindReview: outcome.blindReview } : {}),
+						...(outcome.result.isError ? { isError: true } : {}),
+						at: Date.now(),
+					});
+					broadcast("workbench_stream", { id: runId, status: "done" });
+					options.notify?.(`工作台：${mode === "auto" ? "智能路由" : "单跳快路"}执行完成${outcome.changeId ? `（改动 #${outcome.changeId}）` : ""}`);
+					return sendJson(res, 200, { ok: true, mode, escalatedToOrchestrator: false, outcome });
+				} catch (error) {
+					broadcast("workbench_stream", { id: runId, status: "done" });
+					throw error;
 				}
-				const autoRoute = mode === "auto";
-				const blindReview = mode === "auto" ? body.blindReview !== false : body.blindReview === true;
-				const outcome = await app.fastDispatch(root.id, taskText, {
-					...(member ? { member } : {}),
-					autoRoute,
-					blindReview,
-					budgetMode: profileToRoutingBudgetMode(config.profile),
-					autoConfirmApply: false,
-				});
-				if (autoRoute && outcome.escalated && outcome.routing?.route === "full_orchestration") {
-					await root.submit({ type: "input", content: taskText, whenBusy: "followUp" }, context);
-					options.notify?.(`工作台：Ego-Graph 路由升级为全量编排并已启动`);
-					return sendJson(res, 200, { ok: true, mode, escalatedToOrchestrator: true, outcome });
-				}
-				options.notify?.(`工作台：${mode === "auto" ? "智能路由" : "单跳快路"}执行完成${outcome.changeId ? `（改动 #${outcome.changeId}）` : ""}`);
-				return sendJson(res, 200, { ok: true, mode, escalatedToOrchestrator: false, outcome });
 			}
 			if (url.pathname === "/api/history" && req.method === "GET") {
 				const before = Number(url.searchParams.get("before"));
@@ -1491,6 +1775,89 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				} catch (error) {
 					return sendJson(res, 200, { text: "", truncated: false, error: error instanceof Error ? error.message : String(error) });
 				}
+			}
+			if (url.pathname === "/api/model" && req.method === "POST") {
+				const body = await readControlBody(req, 4096);
+				const modelId = typeof body.modelId === "string" ? body.modelId.trim() : "";
+				if (!modelId) throw new HttpError(400, "请提供要切换的模型 ID");
+				const provider = orchestrator.ref.provider;
+				try {
+					await selectControllerModel(harness, root, orchestrator.models, provider, { provider, id: modelId }, context);
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					throw new HttpError(/运行中/.test(message) ? 409 : /目录/.test(message) ? 404 : 400, message);
+				}
+				broadcast("state", await state());
+				options.notify?.(`后台网页：已切换总控模型为 ${provider}/${modelId}（当前会话保存，历史与后台任务保留）`);
+				return sendJson(res, 200, { ok: true, provider, modelId });
+			}
+			if (url.pathname === "/api/proxy/routes" && req.method === "POST") {
+				const out = await mutateSettings(req, false, (body, draft, current) => {
+					const action = body.action;
+					if (action !== "set-strategy" && action !== "save-target" && action !== "remove-target") {
+						throw new Error("action 需要为 set-strategy、save-target 或 remove-target。");
+					}
+					if (body.target !== undefined && (!body.target || typeof body.target !== "object" || Array.isArray(body.target))) {
+						throw new Error("target 需要为对象。");
+					}
+					const patch: ProxyRoutesPatch = {
+						action,
+						protocol: body.protocol as ProxyRoutesPatch["protocol"],
+						...(body.strategy !== undefined ? { strategy: body.strategy as ProxyRoutesPatch["strategy"] } : {}),
+						...(body.index !== undefined ? { index: Number(body.index) } : {}),
+						...(body.target !== undefined ? { target: body.target as ProxyRoutesPatch["target"] } : {}),
+					};
+					const { next, summary } = applyProxyRoutesDraft(draft, current, patch);
+					return { next, notify: `后台网页：${summary}`, result: { summary } };
+				});
+				return sendJson(res, 200, out);
+			}
+			if (url.pathname === "/api/proxy/probe" && req.method === "POST") {
+				const body = await readControlBody(req, 4096);
+				const input: ProbeInput = {
+					kind: typeof body.kind === "string" ? body.kind : undefined,
+					protocol: typeof body.protocol === "string" ? body.protocol : undefined,
+					index: body.index === undefined ? undefined : Number(body.index),
+					member: typeof body.member === "string" ? body.member : undefined,
+					baseUrl: typeof body.baseUrl === "string" ? body.baseUrl : undefined,
+					type: typeof body.type === "string" ? body.type : undefined,
+					secret: typeof body.secret === "string" ? body.secret : undefined,
+					model: typeof body.model === "string" ? body.model : undefined,
+				};
+				const result = await probeConfiguredEndpoint(config, input);
+				return sendJson(res, 200, result);
+			}
+			if (url.pathname === "/api/proxy" && req.method === "POST") {
+				const out = await mutateSettings(req, false, (body, draft, current) => {
+					const capture = body.captureCli;
+					if (capture !== undefined && (!capture || typeof capture !== "object" || Array.isArray(capture))) throw new Error("captureCli 需要为对象");
+					const capturePatch: Partial<Record<"claude" | "codex" | "gemini", boolean>> = {};
+					if (capture && typeof capture === "object") {
+						for (const key of ["claude", "codex", "gemini"] as const) {
+							const value = (capture as Record<string, unknown>)[key];
+							if (value !== undefined) {
+								if (typeof value !== "boolean") throw new Error(`captureCli.${key} 需要为布尔值`);
+								capturePatch[key] = value;
+							}
+						}
+					}
+					const patch: ProxySettingsPatch = {
+						enabled: body.enabled === undefined ? undefined : (body.enabled as boolean),
+						redactEnabled: body.redactEnabled === undefined ? undefined : (body.redactEnabled as boolean),
+						redactAction: body.redactAction === undefined ? undefined : (body.redactAction as "mask" | "warn" | "block"),
+						compactModel: body.compactModel === undefined ? undefined : body.compactModel === null ? null : String(body.compactModel),
+						captureCli: capture === undefined ? undefined : capturePatch,
+					};
+					const { next } = applyProxySettingsDraft(draft, current, patch);
+					const nextProxy = next.proxy!;
+					const captured = Object.entries(nextProxy.captureCli).filter(([, enabled]) => enabled).map(([key]) => key).join(" / ") || "无";
+					return {
+						next,
+						notify: `后台网页：本地网关已${nextProxy.enabled ? "启用" : "停用"}（CLI 接管：${captured}）`,
+						result: { enabled: nextProxy.enabled, captureCli: nextProxy.captureCli, redactAction: nextProxy.redact.action },
+					};
+				});
+				return sendJson(res, 200, out);
 			}
 			if (url.pathname === "/api/agents" && req.method === "POST") {
 				const out = await mutateSettings(req, false, (body, draft, current) => {
@@ -1826,6 +2193,7 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 					action: action as RecoveryRequest["action"],
 					note: typeof body.note === "string" ? body.note : "",
 					...(typeof body.member === "string" && body.member.trim() ? { member: body.member.trim() } : {}),
+					...(typeof body.model === "string" && body.model.trim() ? { model: body.model.trim() } : {}),
 				};
 				if (args.action === "cancel") {
 					const board = await harness.commit(async (tx) => {
@@ -1987,7 +2355,7 @@ async function createAdminBinding(options: AdminOptions, startedAt: number): Pro
 				return sendJson(res, 200, { ok: true });
 			}
 			if (url.pathname.startsWith("/api/")) return sendJson(res, 404, { error: "unknown api" });
-			if (req.method === "GET") return serveStatic(url.pathname, res);
+			if (req.method === "GET") return serveStatic(req, url.pathname, res);
 			sendJson(res, 405, { error: "method not allowed" });
 		} catch (error) {
 			if (error instanceof HttpError) return sendJson(res, error.status, { error: error.message });

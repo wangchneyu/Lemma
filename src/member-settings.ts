@@ -173,8 +173,19 @@ export function applyApiMemberDraft(draft: SettingsDraft, path: string, current:
 	// Validate everything except optional credentials before writing a local secret.
 	normalizeConfig({ ...current, agents: { ...current.agents, [id]: member } }, path);
 	const secret = input.secret?.trim();
-	member.api!.credential = secret ? saveCredential(secret) : previous?.api?.credential;
-	if (member.api!.credential && secret) member.api!.apiKeyEnv = [];
+	const secretParts = secret ? [...new Set(secret.split(/[\r\n,;]+/).map((part) => part.trim()).filter(Boolean))] : [];
+	if (secretParts.length > 1) {
+		// 多把 Key 自动组成本机凭据池（按会话粘性轮转，遇 429 切换）。
+		member.api!.credentials = secretParts.map((part) => saveCredential(part));
+		delete member.api!.credential;
+		member.api!.apiKeyEnv = [];
+	} else if (secretParts.length === 1) {
+		member.api!.credential = saveCredential(secretParts[0]!);
+		delete member.api!.credentials;
+		member.api!.apiKeyEnv = [];
+	} else if (previous?.api?.credential && !member.api!.credentials?.length) {
+		member.api!.credential = previous.api.credential;
+	}
 	const next = draft.apply((raw) => { raw.agents = { ...raw.agents, [id]: member }; });
 	return { next, member, id };
 }
